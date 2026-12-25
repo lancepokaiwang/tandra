@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use rusqlite::{Row, params};
 use serde::Serialize;
 
@@ -35,6 +37,14 @@ pub struct Decision {
     pub content: String,
     pub reason: String,
     pub at: String,
+}
+
+/// A task as listed, with the handoff to continue from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TaskWithHandoff {
+    #[serde(flatten)]
+    pub task: Task,
+    pub latest_handoff: Option<Handoff>,
 }
 
 /// What an agent needs to resume work. Every list is newest first.
@@ -76,6 +86,9 @@ impl Store {
     /// Records a handoff. With a target agent, the task is also assigned to
     /// that agent and goes back to `todo`.
     pub fn add_handoff(&self, project_id: i64, h: NewHandoff) -> Result<Handoff> {
+        if h.done.trim().is_empty() && h.next.trim().is_empty() {
+            return Err(Error::Invalid("handoff has no text in `done` or `next`".into()));
+        }
         let tx = self.write_tx()?;
         find_task(&tx, project_id, h.task_id)?;
         let at = now(&tx)?;
@@ -93,6 +106,28 @@ impl Store {
         tx.commit()?;
         let NewHandoff { task_id, from, to, done, next } = h;
         Ok(Handoff { id, task_id, from, to, done, next, at })
+    }
+
+    /// Newest task first. `context` only holds the project's latest handoffs,
+    /// so this is how the handoff of an older open task stays readable.
+    pub fn list_tasks_with_handoff(
+        &self,
+        project_id: i64,
+        include_done: bool,
+    ) -> Result<Vec<TaskWithHandoff>> {
+        let mut latest: HashMap<i64, Handoff> = self
+            .conn
+            .prepare(
+                "SELECT * FROM handoffs WHERE id IN
+                 (SELECT max(id) FROM handoffs WHERE project_id = ?1 GROUP BY task_id)",
+            )?
+            .query_map([project_id], |r| Handoff::from_row(r).map(|h| (h.task_id, h)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let tasks = self.list_tasks(project_id, include_done)?;
+        Ok(tasks
+            .into_iter()
+            .map(|task| TaskWithHandoff { latest_handoff: latest.remove(&task.id), task })
+            .collect())
     }
 
     pub fn add_decision(&self, project_id: i64, content: &str, reason: &str) -> Result<Decision> {

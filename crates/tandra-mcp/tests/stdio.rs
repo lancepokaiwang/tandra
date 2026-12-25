@@ -201,3 +201,40 @@ fn bad_arguments_do_not_stop_the_server() {
     assert!(r["error"].is_object() || r["result"]["isError"] == true, "{r}");
     assert!(s.request("tools/list", json!({}))["result"]["tools"].is_array());
 }
+
+#[test]
+fn list_tasks_includes_the_latest_handoff() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let task = s.ok("create_task", json!({ "project_path": PROJECT, "title": "a" }));
+    let list = s.ok("list_tasks", json!({ "project_path": PROJECT }));
+    assert_eq!((&list[0]["title"], &list[0]["latest_handoff"]), (&json!("a"), &Value::Null));
+    s.ok(
+        "add_handoff",
+        json!({
+            "project_path": PROJECT, "task_id": task["id"], "from": "codex",
+            "done": "d", "next": "n"
+        }),
+    );
+    let list = s.ok("list_tasks", json!({ "project_path": PROJECT }));
+    assert_eq!(list[0]["latest_handoff"]["next"], "n");
+}
+
+/// Every agent runs its own server process against the same database.
+#[test]
+fn concurrent_processes_do_not_lock() {
+    let dir = data_dir_with_project();
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let mut s = Server::start(dir.path());
+                for i in 0..25 {
+                    s.ok("create_task", json!({ "project_path": PROJECT, "title": i.to_string() }));
+                }
+            });
+        }
+    });
+    let mut s = Server::start(dir.path());
+    let list = s.ok("list_tasks", json!({ "project_path": PROJECT }));
+    assert_eq!(list.as_array().unwrap().len(), 100);
+}

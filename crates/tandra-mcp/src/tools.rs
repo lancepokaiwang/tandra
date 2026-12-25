@@ -90,10 +90,12 @@ impl Tandra {
         self.run(&p.project_path, |store, project| store.context(project.id))
     }
 
-    #[tool(description = "List the project's tasks, newest first.")]
+    #[tool(
+        description = "List the project's tasks, newest first, each with its latest handoff. Use this when get_project_context shows a task but not its handoff."
+    )]
     fn list_tasks(&self, Parameters(p): Parameters<ListTasksParams>) -> ToolResult {
         self.run(&p.project_path, |store, project| {
-            store.list_tasks(project.id, p.include_done.unwrap_or(false))
+            store.list_tasks_with_handoff(project.id, p.include_done.unwrap_or(false))
         })
     }
 

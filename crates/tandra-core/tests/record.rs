@@ -90,3 +90,37 @@ fn blank_decision_is_rejected() {
     let (s, p) = store_with_project();
     assert!(matches!(s.add_decision(p, " ", "r"), Err(Error::Invalid(_))));
 }
+
+#[test]
+fn every_task_keeps_its_latest_handoff_readable() {
+    let (s, p) = store_with_project();
+    let old = s.create_task(p, "old", "", None).unwrap();
+    let busy = s.create_task(p, "busy", "", None).unwrap();
+    let fresh = s.create_task(p, "fresh", "", None).unwrap();
+    for next in ["first", "second"] {
+        s.add_handoff(p, NewHandoff { next: next.into(), ..handoff(old.id, None) }).unwrap();
+    }
+    for _ in 0..6 {
+        s.add_handoff(p, handoff(busy.id, None)).unwrap();
+    }
+    assert!(s.context(p).unwrap().handoffs.iter().all(|h| h.task_id == busy.id));
+    let list = s.list_tasks_with_handoff(p, false).unwrap();
+    let ids: Vec<_> = list.iter().map(|t| t.task.id).collect();
+    assert_eq!(ids, vec![fresh.id, busy.id, old.id]);
+    assert_eq!(list[0].latest_handoff, None);
+    assert_eq!(list[2].latest_handoff.as_ref().unwrap().next, "second");
+}
+
+#[test]
+fn handoff_without_any_text_is_rejected() {
+    let (s, p) = store_with_project();
+    let t = s.create_task(p, "x", "", None).unwrap();
+    let with = |done: &str, next: &str| NewHandoff {
+        done: done.into(),
+        next: next.into(),
+        ..handoff(t.id, Some(Agent::Codex))
+    };
+    assert!(matches!(s.add_handoff(p, with("", " \n")), Err(Error::Invalid(_))));
+    assert_eq!(s.context(p).unwrap().tasks, vec![t.clone()]);
+    s.add_handoff(p, with("", "start here")).unwrap();
+}
