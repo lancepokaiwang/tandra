@@ -10,6 +10,7 @@ export const PRICES_AT = '2026-12-25'
 /**
  * https://platform.claude.com/docs/en/about-claude/pricing
  * https://developers.openai.com/api/docs/pricing
+ * https://ai.google.dev/gemini-api/docs/pricing
  */
 const PRICES: Record<string, [number, number, number]> = {
   'claude-fable-5-2': [8, 0.2, 40],
@@ -34,6 +35,12 @@ const PRICES: Record<string, [number, number, number]> = {
   'gpt-6.2-sol': [2, 0.1, 10],
   'gpt-6.1-terra': [1, 0.05, 5],
   'gpt-6-luna': [0.1, 0.01, 0.5],
+  'gemini-4-carbon': [4, 0.2, 20],
+  'gemini-4-neon': [3, 0.15, 15],
+  'gemini-helium': [1.5, 0.075, 7.5],
+  // Antigravity calls it like this.
+  'gemini-4-helium': [1.5, 0.075, 7.5],
+  'gemini-4-hydrogen': [1.5, 0.075, 7.5],
 }
 
 export type Prices = Record<string, Price>

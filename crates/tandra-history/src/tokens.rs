@@ -14,7 +14,7 @@ use memchr::memmem;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::{Homes, Tool, paths};
+use crate::{Homes, Tool, antigravity, paths};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS files (
@@ -121,6 +121,8 @@ struct Source {
     /// Stays the same when the tool moves or packs the file.
     name: String,
     path: PathBuf,
+    /// If it is known before the file is read.
+    folder: Option<String>,
     modified: i64,
     size: i64,
 }
@@ -142,6 +144,7 @@ impl Ledger {
     pub fn update(&mut self, homes: &Homes) -> rusqlite::Result<()> {
         let mut sources = claude_files(&homes.claude);
         sources.extend(codex_files(&homes.codex));
+        sources.extend(antigravity_files(&homes.gemini));
         let known = self.known()?;
         sources.retain(|s| {
             known.get(&(name_of(s.tool), s.name.clone())) != Some(&(s.modified, s.size))
@@ -240,7 +243,8 @@ fn read_all(sources: &[Source]) -> Vec<Read1> {
                 {
                     let read = match source.tool {
                         Tool::Claude => read_claude(&source.path),
-                        _ => read_codex(&source.path),
+                        Tool::Codex => read_codex(&source.path),
+                        Tool::Antigravity => read_antigravity(source),
                     };
                     if let (Ok(read), Ok(mut done)) = (read, done.lock()) {
                         done[i] = Some(read);
@@ -321,7 +325,8 @@ fn source(tool: Tool, name: String, path: PathBuf) -> Option<Source> {
     let about = path.metadata().ok()?;
     let modified = about.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     let modified = i64::try_from(modified.as_millis()).ok()?;
-    Some(Source { tool, name, path, modified, size: i64::try_from(about.len()).ok()? })
+    let size = i64::try_from(about.len()).ok()?;
+    Some(Source { tool, name, path, folder: None, modified, size })
 }
 
 /// `projects/<folder>/<conversation>.jsonl`, and more below for subagents.
@@ -352,6 +357,39 @@ fn codex_files(home: &Path) -> Vec<Source> {
         names.insert(name.to_owned()).then(|| source(Tool::Codex, name.to_owned(), file))?
     });
     found.collect()
+}
+
+/// One database for each conversation.
+fn antigravity_files(home: &Path) -> Vec<Source> {
+    let mut sources: HashMap<String, Source> = HashMap::new();
+    for folder in antigravity::FOLDERS {
+        let folder = home.join(folder);
+        let places = antigravity::places(&folder.join("conversation_summaries.db"));
+        for file in fs::read_dir(folder.join("conversations")).into_iter().flatten().flatten() {
+            let file = file.path();
+            let Some(name) = file.file_stem().map(|name| name.to_string_lossy().into_owned())
+            else {
+                continue;
+            };
+            if file.extension().is_none_or(|e| e != "db") {
+                continue;
+            }
+            // What is new may be in the log beside it.
+            let mut log = file.as_os_str().to_owned();
+            log.push("-wal");
+            let log = source(Tool::Antigravity, String::new(), log.into());
+            let Some(mut found) = source(Tool::Antigravity, name.clone(), file) else { continue };
+            if let Some(log) = log {
+                found.modified = found.modified.max(log.modified);
+                found.size += log.size;
+            }
+            found.folder = places.get(&name).cloned();
+            if sources.get(&name).is_none_or(|other| other.modified < found.modified) {
+                sources.insert(name, found);
+            }
+        }
+    }
+    sources.into_values().collect()
 }
 
 /// Calls `each` with every line that holds one of the `words`.
@@ -545,4 +583,104 @@ fn read_codex(path: &Path) -> io::Result<(String, Vec<Request>)> {
         lines(file, &words, each)?;
     }
     Ok((folder.unwrap_or_default(), requests))
+}
+
+/// The values of field `number` in a message of Protocol Buffers, as far as it
+/// can be read. Numbers are in the first list, and all else in the second.
+fn field(mut message: &[u8], number: u64) -> (Vec<u64>, Vec<&[u8]>) {
+    fn varint(message: &mut &[u8]) -> Option<u64> {
+        let mut value = 0;
+        for shift in (0..64).step_by(7) {
+            let (byte, rest) = message.split_first()?;
+            *message = rest;
+            value |= u64::from(byte & 127) << shift;
+            if byte & 128 == 0 {
+                return Some(value);
+            }
+        }
+        None
+    }
+    let (mut numbers, mut parts) = (Vec::new(), Vec::new());
+    while let Some(key) = varint(&mut message) {
+        let length = match key & 7 {
+            0 => {
+                let Some(value) = varint(&mut message) else { break };
+                if key >> 3 == number {
+                    numbers.push(value);
+                }
+                continue;
+            }
+            1 => 8,
+            2 => varint(&mut message).and_then(|n| usize::try_from(n).ok()).unwrap_or(usize::MAX),
+            5 => 4,
+            _ => break,
+        };
+        let Some((part, rest)) = message.split_at_checked(length) else { break };
+        message = rest;
+        if key >> 3 == number {
+            parts.push(part);
+        }
+    }
+    (numbers, parts)
+}
+
+/// Input, output, read from the cache, answer and thoughts. The fields have no
+/// names, but these are the numbers that `agy --output-format json` documents:
+/// <https://antigravity.google/docs/cli/headless.md>
+type Usage = [i64; 5];
+
+fn usage(message: &[u8]) -> io::Result<Usage> {
+    let number = |n| field(message, n).0.first().and_then(|n| i64::try_from(*n).ok()).unwrap_or(0);
+    let usage = [2, 3, 5, 9, 10].map(number);
+    // If this no longer adds up, the fields mean something else by now, and no
+    // number is better than a wrong one.
+    let [_, output, _, answer, thoughts] = usage;
+    if answer.checked_add(thoughts) != Some(output) {
+        return Err(io::Error::other("the format is not known"));
+    }
+    Ok(usage)
+}
+
+fn read_antigravity(source: &Source) -> io::Result<(String, Vec<Request>)> {
+    let read = || -> rusqlite::Result<_> {
+        let db = crate::open_database(&source.path)?;
+        let blobs = |sql| -> rusqlite::Result<Vec<Vec<u8>>> {
+            db.prepare(sql)?.query_map([], |row| row.get(0))?.collect()
+        };
+        Ok((
+            blobs("SELECT data FROM gen_metadata WHERE data IS NOT NULL ORDER BY idx")?,
+            blobs("SELECT metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx")?,
+        ))
+    };
+    let (answers, steps) = read().map_err(io::Error::other)?;
+    // Only answers name the model, and only steps have the time.
+    let mut models: HashMap<Usage, Vec<String>> = HashMap::new();
+    for answer in &answers {
+        for answer in field(answer, 1).1 {
+            let model =
+                field(answer, 19).1.first().map(|m| String::from_utf8_lossy(m).into_owned());
+            for part in field(answer, 4).1 {
+                models.entry(usage(part)?).or_default().extend(model.clone());
+            }
+        }
+    }
+    let mut requests = Vec::new();
+    for step in &steps {
+        let time = field(step, 1).1.first().and_then(|time| field(time, 1).0.first().copied());
+        for part in field(step, 9).1 {
+            let usage = usage(part)?;
+            let Some(time) = time else { return Err(io::Error::other("a step has no time")) };
+            let [input, output, cached, ..] = usage;
+            requests.push(Request {
+                id: None,
+                // The Julian day, which SQLite reads like any other time.
+                #[allow(clippy::cast_precision_loss)]
+                at: (time as f64 / 86400.0 + 2_440_587.5).to_string(),
+                model: models.get_mut(&usage).and_then(Vec::pop).unwrap_or("unknown".into()),
+                fast: false,
+                tokens: Tokens { input, cached, output, ..Tokens::default() },
+            });
+        }
+    }
+    Ok((source.folder.clone().unwrap_or_default(), requests))
 }

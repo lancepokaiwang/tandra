@@ -212,7 +212,7 @@ function Bill({ spent, projects }: { spent: Spent[]; projects: Project[] }) {
           <span>{t.billTotal}</span>
           <span>{money.format(total)}</span>
         </p>
-        {unknown.length > 0 && <p className="fine">{t.withoutPrice(unknown.join(', '))}</p>}
+        {unknown.length > 0 && <p className="fine">{t.withoutPrice(unknown.map((model) => label(model, t)).join(', '))}</p>}
         {total >= MILK_TEA && <p className="joke">{t.milkTea(Math.floor(total / MILK_TEA))}</p>}
         <div className="barcode" aria-hidden="true" />
         <footer>
@@ -246,6 +246,9 @@ function Bill({ spent, projects }: { spent: Spent[]; projects: Project[] }) {
   )
 }
 
+/** Antigravity does not always say which one it was. */
+const label = (model: string, t: Texts) => (model === 'unknown' ? t.unknownModel : model)
+
 /** A project can be gone from the list since. */
 const ownerOf = (s: Spent, projects: Project[]) =>
   projects.some((p) => p.id === s.project_id) ? s.project_id : null
@@ -274,7 +277,7 @@ function Lines(props: {
           return (
             <p className="line" key={model}>
               <span>
-                {model} <small>{t.tokenCount(props.count.format(tokens))}</small>
+                {label(model, t)} <small>{t.tokenCount(props.count.format(tokens))}</small>
               </span>
               <span>{priceOf(model, props.own) ? props.money.format(dollars) : t.noPrice}</span>
             </p>
@@ -300,7 +303,7 @@ function PriceRow(props: {
   ] as const
   return (
     <tr>
-      <th scope="row">{model}</th>
+      <th scope="row">{label(model, t)}</th>
       {fields.map(([field, name]) => (
         <td key={field}>
           <PriceInput

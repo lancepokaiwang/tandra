@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use rusqlite::{Connection, params};
 use tandra_history::{Homes, Ledger, Spent, Tokens, Tool};
 
 struct Setup {
@@ -147,4 +148,77 @@ fn codex_files_that_get_packed_count_once() {
     // It can also be the first time that it is read.
     setup.ledger = Ledger::open(&setup.dir.path().join("other.db")).unwrap();
     assert_eq!(setup.spent(), before);
+}
+
+/// A message of Protocol Buffers: numbers below 128 and parts.
+fn message(fields: &[(u8, &[u8])], numbers: &[(u8, u16)]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let key = |number: u8, kind: u8| match number {
+        0..16 => vec![number << 3 | kind],
+        _ => vec![(number & 15) << 3 | kind | 128, number >> 4],
+    };
+    for (number, value) in numbers {
+        bytes.extend(key(*number, 0));
+        bytes.extend([(value & 127) as u8 | 128, (value >> 7) as u8]);
+    }
+    for (number, part) in fields {
+        bytes.extend(key(*number, 2));
+        bytes.push(u8::try_from(part.len()).unwrap());
+        bytes.extend(*part);
+    }
+    bytes
+}
+
+/// A conversation with one answer and one checkpoint, on 2026-12-15.
+fn antigravity(setup: &Setup, output: u16) {
+    let home = setup.dir.path().join("gemini/antigravity-cli");
+    fs::create_dir_all(home.join("conversations")).unwrap();
+    let db = Connection::open(home.join("conversation_summaries.db")).unwrap();
+    db.execute_batch(
+        r#"CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id, workspace_uris);
+           INSERT INTO conversation_summaries VALUES ('a', '["file:///work/web"]')"#,
+    )
+    .unwrap();
+    let file = home.join("conversations/a.db");
+    let _ = fs::remove_file(&file);
+    let db = Connection::open(file).unwrap();
+    db.execute_batch("CREATE TABLE steps (idx, metadata); CREATE TABLE gen_metadata (idx, data)")
+        .unwrap();
+    let usage = message(&[], &[(2, 300), (3, output), (5, 9000), (9, 30), (10, 10)]);
+    let answer = message(&[(4, &usage), (19, b"gemini-4-neon")], &[]);
+    db.execute("INSERT INTO gen_metadata VALUES (0, ?1)", [message(&[(1, &answer)], &[])]).unwrap();
+    // 1797321600 seconds since 1970.
+    let time = [0x08, 0x80, 0xE7, 0x83, 0xD9, 0x06];
+    let checkpoint = message(&[], &[(2, 5), (3, 1), (9, 1)]);
+    for (i, usage) in [(0, &usage), (1, &checkpoint)] {
+        let step = message(&[(1, &time), (9, usage)], &[]);
+        db.execute("INSERT INTO steps VALUES (?1, ?2)", params![i, step]).unwrap();
+    }
+}
+
+#[test]
+fn antigravity_answers_count_with_their_model() {
+    let mut setup = Setup::new();
+    antigravity(&setup, 40);
+    let spent = setup.spent();
+    let found: Vec<_> = spent
+        .iter()
+        .map(|s| (s.project_id, s.month.as_str(), s.model.as_str(), s.tokens))
+        .collect();
+    let answer = Tokens { input: 300, cached: 9000, output: 40, ..Tokens::default() };
+    let checkpoint = Tokens { input: 5, output: 1, ..Tokens::default() };
+    assert_eq!(
+        found,
+        [
+            (Some(1), "2026-12", "gemini-4-neon", answer),
+            (Some(1), "2026-12", "unknown", checkpoint)
+        ]
+    );
+}
+
+#[test]
+fn antigravity_numbers_that_do_not_add_up_are_left_out() {
+    let mut setup = Setup::new();
+    antigravity(&setup, 41);
+    assert_eq!(setup.spent(), []);
 }

@@ -29,6 +29,7 @@ test('every kind of token has its own price', () => {
 test('long prompts cost more', () => {
   const all = { input: M, cached: M, output: M, long: true }
   expect(cost(spent('claude-haiku-5-5', all), {})).toBeCloseTo(0.5 + 0.05 + 2.5)
+  expect(cost(spent('gemini-4-neon', { ...all, long: false }), {})).toBeCloseTo(3 + 0.15 + 15)
   expect(cost(spent('gpt-6.3-astra', all), {})).toBeCloseTo(16 + 0.8 + 60)
 })
 
