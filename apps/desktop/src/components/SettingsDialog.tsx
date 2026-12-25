@@ -1,7 +1,15 @@
 import { useEffect, useRef } from 'react'
 import { useTexts } from '../i18n'
-import { FONT_SIZES, type Settings } from '../settings'
+import { FONT_SIZES, PALETTES, type Palette, type Settings } from '../settings'
 import { Icon } from './Icon'
+
+const PALETTE_SWATCH: Record<Palette, { bg: string; dot: string }> = {
+  indigo: { bg: '#1e2433', dot: '#818cf8' },
+  terracotta: { bg: '#231f1c', dot: '#e88a4a' },
+  steel: { bg: '#161f2c', dot: '#58a6ff' },
+  violet: { bg: '#221c35', dot: '#c4b5fd' },
+  forest: { bg: '#1f5145', dot: '#e8a33d' },
+}
 
 export function SettingsDialog(props: {
   settings: Settings
@@ -46,6 +54,34 @@ export function SettingsDialog(props: {
                   <i />
                 </span>
                 {t.themes[theme]}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>{t.palette}</legend>
+          <div className="palettes">
+            {PALETTES.map((palette) => (
+              <label key={palette} className="palette-option">
+                <input
+                  type="radio"
+                  name="palette"
+                  checked={settings.palette === palette}
+                  onChange={() => onChange({ palette })}
+                />
+                <span
+                  className="palette-chip"
+                  aria-hidden="true"
+                  style={
+                    {
+                      '--chip-bg': PALETTE_SWATCH[palette].bg,
+                      '--chip-dot': PALETTE_SWATCH[palette].dot,
+                    } as React.CSSProperties
+                  }
+                >
+                  <i />
+                </span>
+                {t.palettes[palette]}
               </label>
             ))}
           </div>

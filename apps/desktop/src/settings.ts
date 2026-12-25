@@ -2,9 +2,12 @@ import { createContext, useContext, useEffect, useState } from 'react'
 import { setWindowTheme } from './api'
 import type { Language } from './i18n'
 
+export const PALETTES = ['indigo', 'terracotta', 'steel', 'violet', 'forest'] as const
+export type Palette = (typeof PALETTES)[number]
 export type Settings = {
   language: 'system' | Language
   theme: 'system' | 'light' | 'dark'
+  palette: Palette
   fontSize: number
   motion: boolean
   /** Whether the list of projects shows names, or only icons. */
@@ -19,6 +22,7 @@ const KEY = 'tandra.settings'
 const DEFAULTS: Settings = {
   language: 'system',
   theme: 'system',
+  palette: 'indigo',
   fontSize: 13,
   motion: true,
   sidebar: true,
@@ -38,6 +42,7 @@ function read(): Settings {
   return {
     language: choose(saved.language, ['system', 'zh-TW', 'en'], DEFAULTS.language),
     theme: choose(saved.theme, ['system', 'light', 'dark'], DEFAULTS.theme),
+    palette: choose(saved.palette, PALETTES, DEFAULTS.palette),
     fontSize: choose(saved.fontSize, FONT_SIZES, DEFAULTS.fontSize),
     motion: choose(saved.motion, [true, false], DEFAULTS.motion),
     sidebar: choose(saved.sidebar, [true, false], DEFAULTS.sidebar),
@@ -47,11 +52,14 @@ function read(): Settings {
 
 export function useSettingsStore(): [Settings, (change: Partial<Settings>) => void] {
   const [settings, setSettings] = useState(read)
-  const { theme, motion } = settings
+  const { theme, palette, motion } = settings
   useEffect(() => {
     document.documentElement.dataset.theme = theme
     setWindowTheme(theme === 'system' ? null : theme).catch(() => {})
   }, [theme])
+  useEffect(() => {
+    document.documentElement.dataset.palette = palette
+  }, [palette])
   useEffect(() => {
     document.documentElement.dataset.motion = motion ? 'on' : 'off'
   }, [motion])
