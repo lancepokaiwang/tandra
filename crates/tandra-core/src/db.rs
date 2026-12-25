@@ -50,6 +50,31 @@ CREATE TABLE IF NOT EXISTS decisions (
     at         TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS decisions_by_project ON decisions(project_id);
+CREATE TABLE IF NOT EXISTS dispatches (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES projects(id),
+    task_id    INTEGER NOT NULL REFERENCES tasks(id),
+    kind       TEXT NOT NULL,
+    work_id    INTEGER REFERENCES dispatches(id),
+    from_agent TEXT NOT NULL,
+    to_agent   TEXT NOT NULL,
+    status     TEXT NOT NULL,
+    reason     TEXT,
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    accepted   INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    runner     TEXT,
+    seen_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS dispatches_by_project ON dispatches(project_id);
+CREATE UNIQUE INDEX IF NOT EXISTS dispatches_active ON dispatches(task_id)
+WHERE status IN ('pending', 'queued', 'running', 'waiting');
+CREATE TABLE IF NOT EXISTS dispatch_dependencies (
+    dispatch_id INTEGER NOT NULL REFERENCES dispatches(id),
+    task_id     INTEGER NOT NULL REFERENCES tasks(id),
+    PRIMARY KEY (dispatch_id, task_id)
+);
 ";
 
 #[derive(Debug, thiserror::Error)]
@@ -165,6 +190,7 @@ impl Store {
         let tx = store.write_tx()?;
         tx.execute_batch(SCHEMA)?;
         add_column(&tx, "handoffs", "request", "TEXT")?;
+        add_column(&tx, "projects", "auto_dispatch", "INTEGER NOT NULL DEFAULT 0")?;
         tx.commit()?;
         Ok(store)
     }

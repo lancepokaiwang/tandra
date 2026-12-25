@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::db::now;
 use crate::task::{find_task, patch_task};
-use crate::{Agent, Error, Project, Result, Status, Store, Task, TaskPatch};
+use crate::{Agent, Dispatch, Error, Project, Result, Status, Store, Task, TaskPatch};
 
 const CONTEXT_HANDOFFS: i64 = 5;
 const CONTEXT_DECISIONS: i64 = 10;
@@ -43,12 +43,14 @@ pub struct Decision {
     pub at: String,
 }
 
-/// A task as listed, with the handoff to continue from.
+/// A task as listed, with the handoff to continue from and its dispatch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TaskWithHandoff {
     #[serde(flatten)]
     pub task: Task,
     pub latest_handoff: Option<Handoff>,
+    /// The latest work dispatch, or its review if there is one.
+    pub latest_dispatch: Option<Dispatch>,
 }
 
 /// What an agent needs to resume work. Every list is newest first.
@@ -129,10 +131,15 @@ impl Store {
             )?
             .query_map([project_id], |r| Handoff::from_row(r).map(|h| (h.task_id, h)))?
             .collect::<rusqlite::Result<_>>()?;
+        let mut dispatches = self.latest_dispatches(project_id)?;
         let tasks = self.list_tasks(project_id, include_done)?;
         Ok(tasks
             .into_iter()
-            .map(|task| TaskWithHandoff { latest_handoff: latest.remove(&task.id), task })
+            .map(|task| TaskWithHandoff {
+                latest_handoff: latest.remove(&task.id),
+                latest_dispatch: dispatches.remove(&task.id),
+                task,
+            })
             .collect())
     }
 
@@ -151,7 +158,7 @@ impl Store {
 
     pub fn context(&self, project_id: i64) -> Result<Context> {
         let project = self.conn.query_row(
-            "SELECT id, name, path FROM projects WHERE id = ?1",
+            "SELECT * FROM projects WHERE id = ?1",
             [project_id],
             Project::from_row,
         )?;
