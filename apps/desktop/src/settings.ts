@@ -20,6 +20,7 @@ export type Settings = {
   /** The width of that list in pixels. */
   browseWidth: number
   conversationOrder: ConversationOrder
+  autoUpdate: boolean
 }
 
 export const FONT_SIZES = [11, 12, 13, 14, 15, 16, 18, 20]
@@ -37,6 +38,7 @@ const DEFAULTS: Settings = {
   browse: true,
   browseWidth: BROWSE_WIDTH.normal,
   conversationOrder: 'time',
+  autoUpdate: true,
 }
 
 /** Takes over only what is valid, because the file can come from any version. */
@@ -62,6 +64,7 @@ function read(): Settings {
         ? Math.max(BROWSE_WIDTH.min, Math.min(saved.browseWidth, BROWSE_WIDTH.max))
         : DEFAULTS.browseWidth,
     conversationOrder: choose(saved.conversationOrder, ['time', 'tool'], DEFAULTS.conversationOrder),
+    autoUpdate: choose(saved.autoUpdate, [true, false], DEFAULTS.autoUpdate),
   }
 }
 

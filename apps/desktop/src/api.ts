@@ -372,3 +372,16 @@ export const copyPicture = (png: Blob) =>
   navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
 
 export const readTokens = () => invoke<Tokens>('tokens')
+
+/** `ready` is the version that is downloaded and waits to be installed. */
+export type UpdateStatus = { version: string; supported: boolean; ready: string | null }
+
+export const readUpdate = () => invoke<UpdateStatus>('update_status')
+
+/** Answers when a new version is downloaded, or when there is none. */
+export const checkUpdate = () => invoke<UpdateStatus>('update_check')
+
+/** Whether closing the window installs an update. */
+export const setAutoUpdate = (on: boolean) => invoke<void>('update_auto', { on })
+
+export const restartToUpdate = () => invoke<void>('update_restart')

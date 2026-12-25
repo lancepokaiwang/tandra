@@ -43,6 +43,8 @@ beforeEach(() => {
     agents: () => [],
     tokens: () => ({ spent: [], unread: 0 }),
     subscription_usage: () => [],
+    update_auto: () => null,
+    update_status: () => ({ version: '0.1.0', supported: false, ready: null }),
     project_changes: () => ({ branch: 'main', changes: [] }),
     project_pulls: () => null,
     project_file: () => ({ kind: 'text', text: 'hello\nworld\n', truncated: false }),
@@ -1504,4 +1506,104 @@ test('the project that is opened comes before the others', async () => {
   await openProject('four')
   waiting[0]!()
   await waitFor(() => expect(sent('project_pulls').map(({ projectId }) => projectId)).toEqual([1, 3]))
+})
+
+/** Answers as a Tandra that came with an installer. */
+const installed = (ready: string | null = null) => {
+  const status = { version: '0.1.0', supported: true, ready }
+  answers.update_status = () => ({ ...status, ready: null })
+  answers.update_check = () => status
+}
+const callsOf = (command: string) => calls.filter(([c]) => c === command).map(([, args]) => args)
+const settle = () => act(() => new Promise((done) => setTimeout(done, 20)))
+
+test('looks for an update at the start and every six hours', async () => {
+  installed()
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  try {
+    render(<App />)
+    await waitFor(() => expect(callsOf('update_check')).toHaveLength(1))
+    expect(callsOf('update_auto')).toEqual([{ on: true }])
+    await act(async () => {
+      vi.advanceTimersByTime(6 * 60 * 60 * 1000 - 1)
+    })
+    expect(callsOf('update_check')).toHaveLength(1)
+    await act(async () => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(callsOf('update_check')).toHaveLength(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('without automatic updates it does not look by itself', async () => {
+  localStorage.setItem('tandra.settings', JSON.stringify({ autoUpdate: false }))
+  installed()
+  render(<App />)
+  await click('設定')
+  await screen.findByRole('button', { name: '立即檢查' })
+  await settle()
+  expect(callsOf('update_auto')).toEqual([{ on: false }])
+  expect(callsOf('update_check')).toEqual([])
+})
+
+test('automatic updates can be turned off', async () => {
+  installed()
+  render(<App />)
+  await click('設定')
+  await userEvent.click(await screen.findByLabelText('自動更新'))
+  await waitFor(() => expect(callsOf('update_auto')).toEqual([{ on: true }, { on: false }]))
+  expect(JSON.parse(localStorage.getItem('tandra.settings')!).autoUpdate).toBe(false)
+})
+
+test('a downloaded update can be installed at once', async () => {
+  installed('0.2.0')
+  answers.update_restart = () => {
+    throw { code: 'update', detail: 'disk full' }
+  }
+  render(<App />)
+  const button = await within(screen.getByRole('navigation')).findByRole('button', {
+    name: '重新啟動並更新',
+  })
+  expect(button.title).toContain('0.2.0')
+  await userEvent.click(button)
+  expect(callsOf('update_restart')).toHaveLength(1)
+  expect((await screen.findByRole('alert')).textContent).toBe('無法更新：disk full')
+})
+
+test('there is no button to update without an update', async () => {
+  installed()
+  render(<App />)
+  await waitFor(() => expect(callsOf('update_check')).toHaveLength(1))
+  await settle()
+  expect(screen.queryByRole('button', { name: '重新啟動並更新' })).toBeNull()
+})
+
+test('only a check that the user asked for shows its error', async () => {
+  installed()
+  answers.update_check = () => {
+    throw { code: 'update', detail: 'offline' }
+  }
+  render(<App />)
+  await waitFor(() => expect(callsOf('update_check')).toHaveLength(1))
+  await settle()
+  await click('設定')
+  expect(screen.queryByRole('alert')).toBeNull()
+  await click('立即檢查')
+  expect((await screen.findByRole('alert')).textContent).toBe('無法更新：offline')
+  installed()
+  await click('立即檢查')
+  expect(await screen.findByText('已是最新版')).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('a build from source says that it does not update itself', async () => {
+  render(<App />)
+  await click('設定')
+  expect(await screen.findByText('這是從原始碼編譯的版本，不會自動更新。')).toBeTruthy()
+  expect(screen.getByText('0.1.0')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '立即檢查' })).toBeNull()
+  expect(screen.queryByLabelText('自動更新')).toBeNull()
+  expect(callsOf('update_check')).toEqual([])
 })
