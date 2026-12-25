@@ -1027,3 +1027,14 @@ test('model, effort and permissions can be chosen', async () => {
   expect(screen.getByLabelText<HTMLSelectElement>('權限').value).toBe('ask')
   expect(screen.getByRole('alert').textContent).toContain('not allowed')
 })
+
+test('the colors can be chosen, and stay that way', async () => {
+  const { unmount } = render(<App />)
+  await click('設定')
+  await userEvent.click(screen.getByRole('radio', { name: '鋼藍' }))
+  expect(document.documentElement.dataset.palette).toBe('steel')
+  unmount()
+  delete document.documentElement.dataset.palette
+  render(<App />)
+  await waitFor(() => expect(document.documentElement.dataset.palette).toBe('steel'))
+})

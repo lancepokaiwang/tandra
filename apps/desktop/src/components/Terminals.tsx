@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import { type Conversation, copyText, openTerminal, pasteText, type Program } from '../api'
 import { useSlider } from '../hooks'
 import { describeError, useTexts } from '../i18n'
-import { useDark, useSettings } from '../settings'
+import { type Palette, useDark, useSettings } from '../settings'
 import { Icon } from './Icon'
 import { useMenu } from './Menu'
 
@@ -163,7 +163,7 @@ function Screen(props: {
   const element = useRef<HTMLDivElement>(null)
   const screen = useRef<Xterm>(null)
   const resize = useRef(() => {})
-  const { fontSize } = useSettings()
+  const { fontSize, palette } = useSettings()
   const dark = useDark()
   const openMenu = useMenu()
   const [error, setError] = useState<unknown>()
@@ -177,7 +177,7 @@ function Screen(props: {
       fontFamily: '"Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", monospace',
       fontSize,
       scrollback: 10_000,
-      theme: dark ? DARK : LIGHT,
+      theme: terminalTheme(palette, dark),
     })
     const fit = new FitAddon()
     xterm.loadAddon(fit)
@@ -238,10 +238,10 @@ function Screen(props: {
 
   useEffect(() => {
     const { options } = screen.current!
-    options.theme = dark ? DARK : LIGHT
+    options.theme = terminalTheme(palette, dark)
     options.fontSize = fontSize
     resize.current()
-  }, [dark, fontSize])
+  }, [dark, fontSize, palette])
 
   const menu = (e: React.MouseEvent) => {
     const xterm = screen.current!
@@ -287,18 +287,7 @@ function isClipboardKey(e: KeyboardEvent, hasSelection: boolean): boolean {
   return e.code === 'KeyV' || (e.code === 'KeyC' && hasSelection)
 }
 
-const DARK: ITheme = {
-  background: '#141a18',
-  foreground: '#dfe5e1',
-  cursor: '#e8a33d',
-  selectionBackground: '#3d5a51',
-}
-
-const LIGHT: ITheme = {
-  background: '#ffffff',
-  foreground: '#26302c',
-  cursor: '#a8620c',
-  selectionBackground: '#c5dbd3',
+const LIGHT_ANSI: ITheme = {
   black: '#26302c',
   red: '#b3261e',
   green: '#1f7a45',
@@ -315,4 +304,31 @@ const LIGHT: ITheme = {
   brightMagenta: '#9d4bae',
   brightCyan: '#1a8292',
   brightWhite: '#3c4743',
+}
+
+const TERMINAL_THEMES: Record<Palette, { dark: ITheme; light: ITheme }> = {
+  indigo: {
+    dark: { background: '#13161c', foreground: '#e2e6ee', cursor: '#818cf8', selectionBackground: '#343c63' },
+    light: { background: '#ffffff', foreground: '#1f2430', cursor: '#4f46e5', selectionBackground: '#dfe3fc', ...LIGHT_ANSI },
+  },
+  terracotta: {
+    dark: { background: '#181513', foreground: '#e7e2dc', cursor: '#f09a60', selectionBackground: '#4d3324' },
+    light: { background: '#ffffff', foreground: '#28231f', cursor: '#c2571a', selectionBackground: '#f4dfd0', ...LIGHT_ANSI },
+  },
+  steel: {
+    dark: { background: '#0f141b', foreground: '#e2e8ee', cursor: '#60a5fa', selectionBackground: '#26446a' },
+    light: { background: '#ffffff', foreground: '#1f2328', cursor: '#2563eb', selectionBackground: '#cfe6ff', ...LIGHT_ANSI },
+  },
+  violet: {
+    dark: { background: '#15141c', foreground: '#e6e4ed', cursor: '#a78bfa', selectionBackground: '#3d335c' },
+    light: { background: '#ffffff', foreground: '#211e29', cursor: '#6d4aff', selectionBackground: '#e2dcff', ...LIGHT_ANSI },
+  },
+  forest: {
+    dark: { background: '#141a18', foreground: '#dfe5e1', cursor: '#e8a33d', selectionBackground: '#3d5a51' },
+    light: { background: '#ffffff', foreground: '#26302c', cursor: '#a8620c', selectionBackground: '#c5dbd3', ...LIGHT_ANSI },
+  },
+}
+
+function terminalTheme(palette: Palette, dark: boolean): ITheme {
+  return dark ? TERMINAL_THEMES[palette].dark : TERMINAL_THEMES[palette].light
 }

@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react'
 import type { Agent, ChangeKind, Conversation, Limit, Program, Task } from './api'
-import type { ConversationOrder } from './settings'
+import type { ConversationOrder, Palette } from './settings'
 
 const en = {
   locale: 'en',
@@ -102,6 +102,14 @@ const en = {
   close: 'Close',
   appearance: 'Appearance',
   themes: { system: 'System', light: 'Light', dark: 'Dark' },
+  palette: 'Color theme',
+  palettes: {
+    indigo: 'Indigo',
+    terracotta: 'Terracotta',
+    steel: 'Steel blue',
+    violet: 'Violet',
+    forest: 'Forest',
+  } satisfies Record<Palette, string>,
   systemLanguage: 'Same as the system',
   terminalFontSize: 'Terminal text size',
   motion: 'Animations',
@@ -300,6 +308,14 @@ const zhTW: Texts = {
   close: '關閉',
   appearance: '外觀',
   themes: { system: '跟隨系統', light: '淺色', dark: '深色' },
+  palette: '配色',
+  palettes: {
+    indigo: '靛藍',
+    terracotta: '陶橘',
+    steel: '鋼藍',
+    violet: '莓紫',
+    forest: '墨綠',
+  } satisfies Record<Palette, string>,
   systemLanguage: '跟隨系統',
   terminalFontSize: '終端機字級',
   motion: '動畫',
