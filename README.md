@@ -8,7 +8,57 @@
 
 ## 安裝
 
-需要 [Rust](https://rustup.rs/) 最新穩定版與 C 編譯器（Windows 請裝 Visual Studio Build Tools 的「使用 C++ 的桌面開發」）。
+目前沒有現成的安裝檔，需要從原始碼編譯。
+
+### 1. 前置需求
+
+| 需要 | 用途 | 安裝連結 |
+| --- | --- | --- |
+| Git | 下載原始碼 | [git-scm.com](https://git-scm.com/downloads) |
+| Rust 最新穩定版 | 編譯 | [rustup.rs](https://rustup.rs/) |
+| C++ 編譯工具 | 編譯內建的 SQLite | 見下方各系統說明 |
+| 至少一個 agent | 使用 Tandra 的對象 | 見下表 |
+
+| Agent | 安裝連結 |
+| --- | --- |
+| Claude Code 桌面 app | [claude.com/download](https://claude.com/download) |
+| Claude Code VS Code 擴充 | [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=anthropic.claude-code) |
+| Codex（ChatGPT 桌面 app） | [Windows 安裝說明](https://learn.chatgpt.com/docs/windows/windows-app)、[其他系統](https://learn.chatgpt.com/docs) |
+| Antigravity | [antigravity.google/download](https://antigravity.google/download) |
+
+**Windows**
+
+1. 安裝 Git。
+2. 從 [rustup.rs](https://rustup.rs/) 下載並執行 `rustup-init.exe`。
+3. 如果它說缺少 Visual C++ 工具，選擇自動安裝。這會安裝 Visual Studio Community，個人使用免費。
+4. 其他選項用預設值，完成後關掉終端機再重新開啟。
+
+想自己安裝 C++ 工具的話，從 [Visual Studio 下載頁](https://visualstudio.microsoft.com/downloads/)取得安裝程式，勾選「使用 C++ 的桌面開發」。細節見 [rustup 的 Windows 說明](https://rust-lang.github.io/rustup/installation/windows-msvc.html)。
+
+**macOS**
+
+```sh
+xcode-select --install   # Git 與 C++ 編譯工具
+```
+
+接著依 [rustup.rs](https://rustup.rs/) 首頁的指令安裝 Rust，再重新開啟終端機。
+
+**Linux（Debian、Ubuntu）**
+
+```sh
+sudo apt install build-essential curl git
+```
+
+接著依 [rustup.rs](https://rustup.rs/) 首頁的指令安裝 Rust，再重新開啟終端機。
+
+**確認**：下面兩個指令都要顯示版本號。
+
+```sh
+git --version
+cargo --version
+```
+
+### 2. 編譯並安裝 Tandra
 
 ```sh
 git clone https://github.com/lancepokaiwang/tandra.git
@@ -17,9 +67,15 @@ cargo install --locked --path crates/tandra-cli
 cargo install --locked --path crates/tandra-mcp
 ```
 
-兩個都要裝，而且要在同一個資料夾；`cargo install` 預設就是如此。
+兩個都要裝：`tandra` 是你用的指令，`tandra-mcp` 由 agent 啟動。它們會裝在同一個資料夾（預設是 `~/.cargo/bin`），`tandra setup` 靠這點找到 `tandra-mcp`。
 
-## 開始使用
+確認安裝成功：
+
+```sh
+tandra --version
+```
+
+### 3. 連接你的專案與 agent
 
 ```sh
 cd 你的專案
@@ -27,7 +83,7 @@ tandra project add .   # 註冊專案
 tandra setup           # 設定三個 agent
 ```
 
-`tandra setup` 會先列出每個變更，你輸入 `y` 才寫入。既有檔案會先備份成 `<原檔名>.tandra-bak`，之後再有變更則依序是 `.tandra-bak.2`、`.tandra-bak.3`。備份是整份複製：設定檔若含 token，備份也會有；專案裡的 `AGENTS.md.tandra-bak` 請不要 commit。
+`tandra setup` 會先列出每個變更，你輸入 `y` 才寫入：
 
 | 檔案 | 寫入內容 |
 | --- | --- |
@@ -37,7 +93,33 @@ tandra setup           # 設定三個 agent
 | 專案的 `AGENTS.md` | 給 agent 的指示（沒有就建立） |
 | 專案的 `CLAUDE.md` | 同一段指示（只在檔案已存在時加入） |
 
-寫入後重新啟動各個 agent。之後 agent 開工時會讀取紀錄，停下前會寫交接；你可以直接說「接手目前的工作」。
+既有檔案會先備份成 `<原檔名>.tandra-bak`，之後再有變更則依序是 `.tandra-bak.2`、`.tandra-bak.3`。備份是整份複製：設定檔若含 token，備份也會有；專案裡的 `AGENTS.md.tandra-bak` 請不要 commit。
+
+### 4. 重新啟動 agent
+
+完全關閉再開啟每個 agent，它們才會載入新設定。接著請 agent「用 tandra 列出這個專案的任務」，有回應就代表連上了。
+
+之後 agent 開工時會讀取紀錄，停下前會寫交接。換另一個 agent 時，說「接手目前的工作」就好。
+
+### 更新
+
+先關閉所有 agent（Windows 無法覆寫執行中的 `tandra-mcp`），再到 `tandra` 資料夾執行：
+
+```sh
+git pull
+cargo install --locked --path crates/tandra-cli
+cargo install --locked --path crates/tandra-mcp
+```
+
+### 常見問題
+
+| 狀況 | 處理方式 |
+| --- | --- |
+| `linker 'link.exe' not found` | 缺少 C++ 編譯工具，見上方 Windows 說明 |
+| 找不到 `cargo` 或 `tandra` 指令 | 重新開啟終端機；仍然找不到就確認 `~/.cargo/bin` 在 PATH 裡 |
+| `setup` 說找不到 `tandra-mcp` | 還沒安裝 `crates/tandra-mcp` |
+| agent 回報專案不存在 | 在專案資料夾執行 `tandra project add .` |
+| `setup` 警告 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME` | 你改過設定檔位置，需要把同樣的內容手動加到該位置 |
 
 ## 指令
 
@@ -67,7 +149,7 @@ tandra task update 1 --status waiting   # todo、in_progress、waiting、done
 
 ```sh
 cargo test --workspace
-cargo clippy --workspace -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 ## 授權
