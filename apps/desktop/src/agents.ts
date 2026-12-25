@@ -72,9 +72,10 @@ export const AGENTS: Record<Subscription, Agent> = {
 export const takeOver = (task: { id: number; title: string }, to: Subscription, language: string) =>
   `Take over task #${task.id} ${JSON.stringify(task.title.replace(/\s+/g, ' ').trim().slice(0, 200))} of this project.
 
-1. Call get_project_context of the tandra MCP server with this folder as project_path, and read the latest handoff of the task.
-2. Set the task to in_progress and assign it to ${AGENTS[to]} with update_task.
-3. Go on with the next step. Ask me if something is not clear.
+1. Call get_project_context of the tandra MCP server with this folder as project_path, and read the status and the latest handoff of the task.
+2. If the task is waiting, or the handoff says that an answer from me is missing, check in the records and the project whether that is settled. If it is not settled, or you cannot tell, keep the task waiting (set it to waiting if it is not), do not reassign it, do not start the work, and ask me for what is missing. Go on with step 3 once I have answered.
+3. Otherwise set the task to in_progress and assign it to ${AGENTS[to]} with update_task.
+4. Go on with the next step. Ask me if something is not clear.
 
 Answer in ${language}.`
 

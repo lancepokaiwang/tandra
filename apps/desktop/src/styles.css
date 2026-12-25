@@ -599,8 +599,12 @@ main {
   gap: 8px;
   margin: 14px 0;
 }
-.hand-over > span {
+.hand-over > span,
+.hand-over > small {
   color: var(--muted);
+}
+.hand-over > small {
+  flex-basis: 100%;
 }
 .hand-over button {
   display: inline-flex;

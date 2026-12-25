@@ -1285,6 +1285,49 @@ test('a task is handed to another agent with one click', async () => {
   expect(screen.getByRole('log', { name: /Claude Code/ })).toBeTruthy()
 })
 
+const handOverTo = async (group: string) => {
+  render(<App />)
+  await openProject('one')
+  await click(/^(任務|Tasks)/)
+  await click(/Fix it/)
+  return within(screen.getByRole('group', { name: group }))
+}
+
+test.each([
+  ['zh-TW', '交接給', /立即.*送出.*改派/],
+  ['en', 'Hand over to', /right away.*assign/],
+])('what handing over does can be seen and is read out before it is done (%s)', async (language, group, words) => {
+  vi.spyOn(navigator, 'languages', 'get').mockReturnValue([language])
+  answers.project_tasks = () => [toDo({ status: 'waiting' })]
+  const place = await handOverTo(group)
+  const hint = place.getByText(words)
+  const buttons = place.getAllByRole('button')
+  expect(buttons).toHaveLength(3)
+  for (const button of buttons) expect(button.getAttribute('aria-describedby')).toBe(hint.id)
+  expect(document.getElementById(hint.id)).toBe(hint)
+  expect(sent('chat_open')).toEqual([])
+})
+
+test.each([
+  ['a double click', (button: HTMLElement) => userEvent.dblClick(button)],
+  ['Enter that is held', async (button: HTMLElement) => {
+    button.focus()
+    await userEvent.keyboard('{Enter>3/}')
+  }],
+  ['the space bar', async (button: HTMLElement) => {
+    button.focus()
+    await userEvent.keyboard(' ')
+  }],
+])('%s hands a task over once', async (_, press) => {
+  answers.project_tasks = () => [toDo({})]
+  const place = await handOverTo('交接給')
+  await press(place.getByRole('button', { name: 'Codex' }))
+  await waitFor(() => expect(sent('chat_send')).toHaveLength(1))
+  await settle()
+  expect(sent('chat_open')).toHaveLength(1)
+  expect(sent('chat_send')).toHaveLength(1)
+})
+
 test('a finished task has nothing to hand over', async () => {
   answers.project_tasks = () => [toDo({ status: 'done' })]
   render(<App />)
