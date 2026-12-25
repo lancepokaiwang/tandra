@@ -8,8 +8,9 @@ use serde::Serialize;
 use tandra_core::{Activity, Project, Store, TaskWithHandoff};
 use tandra_history::{Conversation, History, Homes, Tool};
 use tandra_workspace::{
-    Diff, Entry, GitStatus, Limit, Preview, Program, TerminalEvent, Terminals, git_diff,
-    git_status, list_dir, open_in_vscode, preview, show_in_file_manager, usage,
+    Diff, Entry, GitStatus, Limit, Preview, Program, TerminalEvent, Terminals,
+    delete_conversation as delete_with_tool, git_diff, git_status, list_dir, open_in_vscode,
+    preview, show_in_file_manager, usage,
 };
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager, State};
@@ -155,6 +156,42 @@ pub async fn project_conversations(
         Ok(tools.map(read).into())
     })
     .await
+}
+
+/// Codex and Antigravity delete it themselves, for good. Claude Code has no
+/// command for one conversation, so its files go to the recycle bin.
+#[tauri::command]
+pub async fn delete_conversation(
+    handle: AppHandle,
+    project_id: i64,
+    tool: Program,
+    id: String,
+) -> Result<()> {
+    in_background(move || {
+        let app = handle.state::<App>();
+        let root = app.root(project_id)?;
+        if tool != Program::Claude {
+            return Ok(delete_with_tool(tool, &id, &root)?);
+        }
+        let files = app.history.claude_files(&root, &id);
+        if files.is_empty() {
+            return Err(tandra_workspace::Error::NotFound.into());
+        }
+        files.iter().try_for_each(|file| to_recycle_bin(file))
+    })
+    .await
+}
+
+fn to_recycle_bin(path: &Path) -> Result<()> {
+    #[allow(unused_mut)]
+    let mut bin = trash::TrashContext::default();
+    // The other way asks for permission to control the Finder.
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        bin.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    bin.delete(path).map_err(|e| CommandError { code: "delete", detail: e.to_string() })
 }
 
 /// For work that can take many seconds. The other commands share a few

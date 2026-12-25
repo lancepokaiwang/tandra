@@ -24,6 +24,7 @@ fn main() {
             commands::open_tasks,
             commands::project_tasks,
             commands::project_conversations,
+            commands::delete_conversation,
             commands::recent_activity,
             commands::subscription_usage,
             commands::add_project,

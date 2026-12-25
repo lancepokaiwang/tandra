@@ -1,10 +1,10 @@
 import { type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, useCallback, useEffect, useState } from 'react'
-import { type Conversation, copyText, type FileChange, listTasks, openInVscode, type Project, readChanges } from '../api'
+import { type Conversation, copyText, deleteConversation, type FileChange, listTasks, openInVscode, type Project, readChanges } from '../api'
 import { useLoaded, useRefresh, useSlider } from '../hooks'
 import { useTexts } from '../i18n'
 import { BROWSE_WIDTH, type Settings, useSettings } from '../settings'
 import { Changes } from './Changes'
-import { Conversations, ConversationView } from './Conversations'
+import { Conversations, ConversationView, DeleteDialog } from './Conversations'
 import { FileTree } from './FileTree'
 import { Icon } from './Icon'
 import { type MenuItem, useMenu, usePathItems } from './Menu'
@@ -34,6 +34,8 @@ export function ProjectView(props: {
   const [shown, setShown] = useState<Shown>()
   /** The conversation to go on with. A new object for each click. */
   const [resume, setResume] = useState<{ conversation: Conversation }>()
+  /** Counts deletions, after which the list is read again. */
+  const [removed, setRemoved] = useState(0)
   const [height, setHeight] = useState(300)
   /** The refresh icon turns once for each click. */
   const [turns, setTurns] = useState(0)
@@ -106,6 +108,21 @@ export function ProjectView(props: {
   const widthKeys = (e: KeyboardEvent) => {
     if (e.key === 'ArrowLeft') props.onSettings({ browseWidth: fit(width - 24) })
     if (e.key === 'ArrowRight') props.onSettings({ browseWidth: fit(width + 24) })
+  }
+
+  /** The conversation that the user may want to delete. */
+  const [doomed, setDoomed] = useState<Conversation>()
+  const remove = async (c: Conversation) => {
+    onError(undefined)
+    try {
+      await deleteConversation(project.id, c)
+      setShown((now) =>
+        now?.type === 'conversation' && now.conversation.id === c.id ? undefined : now,
+      )
+    } catch (error) {
+      onError(error)
+    }
+    setRemoved((n) => n + 1)
   }
 
   const toggle = browse ? t.collapseBrowse : t.expandBrowse
@@ -226,7 +243,9 @@ export function ProjectView(props: {
               <Conversations
                 projectId={project.id}
                 refresh={refresh}
-                asked={turns}
+                asked={turns + removed}
+                onResume={(conversation) => setResume({ conversation })}
+                onDelete={setDoomed}
                 onOrder={(conversationOrder) => props.onSettings({ conversationOrder })}
                 selected={shown?.type === 'conversation' ? shown.conversation : undefined}
                 onOpen={(conversation) => setShown({ type: 'conversation', conversation })}
@@ -288,6 +307,13 @@ export function ProjectView(props: {
         onKeyDown={arrows}
       />
       <Terminals projectId={project.id} active={active} resume={resume} onLive={live} />
+      {doomed && (
+        <DeleteDialog
+          conversation={doomed}
+          onDelete={() => remove(doomed)}
+          onClose={() => setDoomed(undefined)}
+        />
+      )}
     </section>
   )
 }

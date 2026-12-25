@@ -137,7 +137,7 @@ cargo install --locked --path crates/tandra-cli
 
 最近的交接與決定也列在這裡。
 
-專案的「對話」分頁列出你在這個資料夾與 Claude Code、Codex、Antigravity 的對話，並能在終端機接續。Tandra 只讀取這些工具存在本機的紀錄，不會修改或上傳。Claude Code 預設只保留 30 天的對話。
+專案的「對話」分頁列出你在這個資料夾與 Claude Code、Codex、Antigravity 的對話，並能在終端機接續。Tandra 平常只讀取這些工具存在本機的紀錄，不會上傳。在對話上按右鍵可以刪除：Claude Code 的檔案會移到資源回收筒，Codex 與 Antigravity 由它們自己的指令永久刪除。Claude Code 預設只保留 30 天的對話。
 
 「用量限制」顯示各訂閱用掉多少、何時重設。數字由各家的官方工具提供，Tandra 不讀取登入憑證，也不消耗額度：
 

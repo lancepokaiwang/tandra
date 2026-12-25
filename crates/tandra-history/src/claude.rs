@@ -32,6 +32,23 @@ struct Session {
 }
 
 pub fn list(home: &Path, project: &Project, cache: &Cache) -> Result<Vec<Conversation>, String> {
+    let found = transcripts(home, project, cache)?;
+    Ok(found.into_iter().map(|(_, conversation)| conversation).collect())
+}
+
+pub fn files(home: &Path, project: &Project, cache: &Cache, id: &str) -> Vec<PathBuf> {
+    let found = transcripts(home, project, cache).unwrap_or_default();
+    let Some((transcript, _)) = found.into_iter().find(|(_, c)| c.id == id) else {
+        return Vec::new();
+    };
+    // Subagents and long outputs, and copies of files from before an edit.
+    let more = [transcript.with_extension(""), home.join("file-history").join(id)];
+    std::iter::once(transcript).chain(more.into_iter().filter(|path| path.is_dir())).collect()
+}
+
+type Found = Vec<(PathBuf, Conversation)>;
+
+fn transcripts(home: &Path, project: &Project, cache: &Cache) -> Result<Found, String> {
     let folders = match fs::read_dir(home.join("projects")) {
         Ok(folders) => folders,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -56,7 +73,7 @@ pub fn list(home: &Path, project: &Project, cache: &Cache) -> Result<Vec<Convers
                 None => names.iter().any(|name| same(&stored, name)),
             };
             if ours {
-                found.push(conversation);
+                found.push((file.path(), conversation));
             }
         }
     }

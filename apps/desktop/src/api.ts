@@ -74,6 +74,7 @@ export type Conversation = {
   /** Milliseconds since 1970. */
   at: number
   origin: 'terminal' | 'vscode' | 'desktop' | 'app_or_editor' | 'unknown'
+  /** Also whether it can be deleted here. */
   resumable: boolean
 }
 export type Conversations = {
@@ -93,6 +94,22 @@ export const listTasks = (projectId: number) => invoke<Task[]>('project_tasks', 
 /** Past conversations with each tool in this project. */
 export const listConversations = (projectId: number) =>
   invoke<Conversations[]>('project_conversations', { projectId })
+
+/** Asks the tool itself to delete it, or moves its files to the recycle bin. */
+export const deleteConversation = (projectId: number, { tool, id }: Conversation) =>
+  invoke<void>('delete_conversation', { projectId, tool, id })
+
+/** What to type in a terminal to go on with it. */
+export function resumeCommand({ tool, id }: Conversation): string {
+  switch (tool) {
+    case 'claude':
+      return `claude --resume ${id}`
+    case 'codex':
+      return `codex resume ${id}`
+    case 'antigravity':
+      return `agy --conversation ${id}`
+  }
+}
 
 export const listActivity = () => invoke<Activity[]>('recent_activity')
 

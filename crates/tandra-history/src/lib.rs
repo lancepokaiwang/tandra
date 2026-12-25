@@ -77,6 +77,12 @@ impl History {
         Self { homes, claude: claude::Cache::default() }
     }
 
+    /// Everything that Claude Code keeps for one conversation of `project`, the
+    /// transcript first. Empty if there is no such conversation.
+    pub fn claude_files(&self, project: &Path, id: &str) -> Vec<PathBuf> {
+        claude::files(&self.homes.claude, &paths::Project::new(project), &self.claude, id)
+    }
+
     /// The conversations held in `project` or a folder inside it, newest first.
     /// A tool that was never used has none.
     pub fn list(&self, tool: Tool, project: &Path) -> Result<Vec<Conversation>, String> {

@@ -270,3 +270,25 @@ fn reading_a_database_leaves_no_files_behind() {
     assert_eq!(setup.list(Tool::Codex).len(), 1);
     assert_eq!(files(), 1);
 }
+
+#[test]
+fn the_files_of_a_claude_conversation_are_its_own_only() {
+    let setup = Setup::new();
+    let project = setup.project();
+    let file = setup.claude("a", &project, &[USER]);
+    let folder = file.with_extension("");
+    fs::create_dir_all(folder.join("subagents")).unwrap();
+    let edits = setup.dir.path().join("claude/file-history/a");
+    fs::create_dir_all(&edits).unwrap();
+    fs::create_dir_all(edits.with_file_name("ab")).unwrap();
+    let other = setup.claude("ab", &project, &[USER]);
+    let elsewhere = setup.claude("b", &setup.dir.path().join("other"), &[USER]);
+    // The transcript comes first: without it, the conversation is gone.
+    assert_eq!(setup.history.claude_files(&project, "a"), [file, folder, edits.clone()]);
+    assert_eq!(setup.history.claude_files(&project, "ab"), [other, edits.with_file_name("ab")]);
+    // Not in this project, or not a conversation.
+    assert!(elsewhere.exists());
+    for id in ["b", "", "..", "../a", "missing"] {
+        assert!(setup.history.claude_files(&project, id).is_empty(), "{id}");
+    }
+}

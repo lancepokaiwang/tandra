@@ -666,3 +666,75 @@ test('conversations can be grouped by tool, and stay that way', async () => {
   await screen.findByText('C1')
   expect(names()).toEqual(['C1', 'C2', 'X1'])
 })
+
+const oneChat = (tool: string, more = {}) => () => [
+  { tool, conversations: [chat(tool, 'id-1', 'Fix it', 1000, more)], error: null },
+]
+const chatMenu = async (item: string) => {
+  await openProject('one')
+  await click('對話')
+  const row = await screen.findByRole('button', { name: /Fix it/ })
+  await userEvent.pointer({ keys: '[MouseRight]', target: row })
+  return userEvent.click(await screen.findByRole('menuitem', { name: item }))
+}
+const deleted = () => calls.filter(([c]) => c === 'delete_conversation').map(([, a]) => a)
+
+test('a conversation is deleted only after a confirmation', async () => {
+  answers.project_conversations = oneChat('claude')
+  answers.delete_conversation = () => {
+    answers.project_conversations = () => []
+    return null
+  }
+  render(<App />)
+  await chatMenu('刪除…')
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getByText(/Fix it/)).toBeTruthy()
+  expect(dialog.getByText(/資源回收筒/)).toBeTruthy()
+  await userEvent.click(dialog.getByRole('button', { name: '取消' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(deleted()).toEqual([])
+
+  await chatMenu('刪除…')
+  await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '刪除' }))
+  await waitFor(() => expect(deleted()).toEqual([{ projectId: 1, tool: 'claude', id: 'id-1' }]))
+  await waitFor(() => expect(screen.queryByText('Fix it')).toBeNull())
+})
+
+test('a deletion that cannot be undone says so, and a failure is shown', async () => {
+  answers.project_conversations = oneChat('codex')
+  answers.delete_conversation = () => {
+    throw { code: 'delete', detail: 'busy' }
+  }
+  render(<App />)
+  await chatMenu('刪除…')
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getByText(/無法復原/)).toBeTruthy()
+  await userEvent.click(dialog.getByRole('button', { name: '刪除' }))
+  expect((await screen.findByRole('alert')).textContent).toMatch(/無法刪除.*busy/)
+  expect(screen.getByRole('button', { name: /Fix it/ })).toBeTruthy()
+})
+
+test('the menu of a conversation continues it and copies the command', async () => {
+  answers.project_conversations = oneChat('antigravity')
+  let copied = ''
+  answers['plugin:clipboard-manager|write_text'] = (args) => {
+    copied = String(args.text)
+    return null
+  }
+  render(<App />)
+  await chatMenu('複製接續指令')
+  await waitFor(() => expect(copied).toBe('agy --conversation id-1'))
+  await chatMenu('在終端機接續')
+  await waitFor(() => expect(calls.some(([c, a]) => c === 'terminal_open' && a.resume === 'id-1')).toBe(true))
+})
+
+test('a conversation of the Antigravity app cannot be deleted here', async () => {
+  answers.project_conversations = oneChat('antigravity', { origin: 'desktop', resumable: false })
+  render(<App />)
+  await openProject('one')
+  await click('對話')
+  const row = await screen.findByRole('button', { name: /Fix it/ })
+  await userEvent.pointer({ keys: '[MouseRight]', target: row })
+  const item = await screen.findByRole<HTMLButtonElement>('menuitem', { name: '刪除…' })
+  expect(item.disabled).toBe(true)
+})

@@ -1,11 +1,13 @@
 //! What the desktop app does inside a project folder, without any UI code.
 
+mod conversation;
 mod editor;
 mod files;
 mod git;
 mod terminal;
 mod usage;
 
+pub use conversation::delete_conversation;
 #[cfg(windows)]
 use editor::find_in;
 pub use editor::{open_in_vscode, show_in_file_manager};
@@ -33,6 +35,8 @@ pub enum Error {
     #[error("{0}")]
     Usage(String),
     #[error("{0}")]
+    Delete(String),
+    #[error("{0}")]
     Io(std::io::Error),
 }
 
@@ -48,6 +52,7 @@ impl Error {
             Error::FileManager(_) => "file_manager",
             Error::NotInstalled(_) => "not_installed",
             Error::Usage(_) => "usage",
+            Error::Delete(_) => "delete",
             Error::Io(_) => "io",
         }
     }

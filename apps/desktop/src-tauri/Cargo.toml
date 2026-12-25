@@ -15,6 +15,7 @@ serde_json = "1"
 tandra-core = { path = "../../../crates/tandra-core" }
 tandra-history = { path = "../../../crates/tandra-history" }
 tandra-workspace = { path = "../../../crates/tandra-workspace" }
+trash = "5.4.2"
 tauri = { version = "2.13", features = [] }
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-dialog = "2.9"
