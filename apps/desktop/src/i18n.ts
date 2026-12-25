@@ -1,0 +1,125 @@
+import { createContext, useContext } from 'react'
+import type { ChangeKind, Program } from './api'
+
+const en = {
+  language: 'Language',
+  projects: 'Projects',
+  addProject: 'Add project',
+  noProjects: 'No projects yet. Add a folder to start.',
+  missingFolder: 'Folder not found',
+  openInVscode: 'Open in VS Code',
+  files: 'Files',
+  changes: 'Changes',
+  noRepo: 'This project does not use git.',
+  noChanges: 'No changes since the last commit.',
+  noBranch: 'no branch',
+  emptyFolder: 'Empty',
+  chooseFile: 'Choose a file to see it here.',
+  binary: (size: string) => `This is not a text file (${size}).`,
+  tooLarge: (size: string) => `This file is too large to show (${size}).`,
+  truncated: 'Only the first part is shown. Open the project in VS Code to see everything.',
+  terminals: 'Terminals',
+  resizeTerminals: 'Height of the terminals',
+  noTerminals: 'Start a tool here. It runs in the folder of this project.',
+  closeTerminal: (name: string) => `Close ${name}`,
+  terminalEnded: (code: number | null) =>
+    code === null ? 'The program has ended.' : `The program has ended (code ${code}).`,
+  programs: {
+    claude: 'Claude Code',
+    codex: 'Codex',
+    antigravity: 'Antigravity',
+    shell: 'Terminal',
+  } satisfies Record<Program, string>,
+  kinds: {
+    added: 'Added',
+    modified: 'Modified',
+    deleted: 'Deleted',
+    renamed: 'Renamed',
+    untracked: 'New',
+    conflicted: 'Conflict',
+  } satisfies Record<ChangeKind, string>,
+  errors: {
+    outside: () => 'This path is outside the project folder.',
+    not_found: () => 'This file or folder was not found.',
+    unknown_project: () => 'This project is no longer registered.',
+    duplicate_project: () => 'This folder is already a project.',
+    store: (detail: string) => `The records could not be read or saved: ${detail}`,
+    git: (detail: string) => `git reported a problem: ${detail}`,
+    terminal: (detail: string) => `The terminal could not be started: ${detail}`,
+    editor: (detail: string) =>
+      `VS Code could not be opened. Is it installed, with the "code" command in PATH? (${detail})`,
+    io: (detail: string) => `The file could not be read: ${detail}`,
+  },
+  unknownError: (detail: string) => `Something went wrong: ${detail}`,
+}
+
+export type Texts = typeof en
+export type Language = 'zh-TW' | 'en'
+
+const zhTW: Texts = {
+  language: '語言',
+  projects: '專案',
+  addProject: '新增專案',
+  noProjects: '還沒有專案。先新增一個資料夾。',
+  missingFolder: '找不到資料夾',
+  openInVscode: '用 VS Code 開啟',
+  files: '檔案',
+  changes: '變更',
+  noRepo: '這個專案沒有使用 git。',
+  noChanges: '上次 commit 之後沒有變更。',
+  noBranch: '沒有分支',
+  emptyFolder: '空的',
+  chooseFile: '選一個檔案，內容會顯示在這裡。',
+  binary: (size) => `這不是文字檔（${size}）。`,
+  tooLarge: (size) => `檔案太大，無法顯示（${size}）。`,
+  truncated: '只顯示前面的部分。要看完整內容，請用 VS Code 開啟專案。',
+  terminals: '終端機',
+  resizeTerminals: '終端機的高度',
+  noTerminals: '從這裡啟動工具，它會在這個專案的資料夾裡執行。',
+  closeTerminal: (name) => `關閉 ${name}`,
+  terminalEnded: (code) => (code === null ? '程式已結束。' : `程式已結束（代碼 ${code}）。`),
+  programs: { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', shell: '終端機' },
+  kinds: {
+    added: '新增',
+    modified: '修改',
+    deleted: '刪除',
+    renamed: '改名',
+    untracked: '新檔案',
+    conflicted: '衝突',
+  },
+  errors: {
+    outside: () => '這個路徑在專案資料夾之外。',
+    not_found: () => '找不到這個檔案或資料夾。',
+    unknown_project: () => '這個專案已經不在清單裡。',
+    duplicate_project: () => '這個資料夾已經是專案了。',
+    store: (detail) => `無法讀寫紀錄：${detail}`,
+    git: (detail) => `git 回報問題：${detail}`,
+    terminal: (detail) => `無法啟動終端機：${detail}`,
+    editor: (detail) =>
+      `無法開啟 VS Code。請確認已經安裝，而且 PATH 裡有 code 指令。（${detail}）`,
+    io: (detail) => `無法讀取檔案：${detail}`,
+  },
+  unknownError: (detail) => `發生錯誤：${detail}`,
+}
+
+export const texts: Record<Language, Texts> = { 'zh-TW': zhTW, en }
+
+export function detectLanguage(languages: readonly string[]): Language {
+  for (const language of languages) {
+    if (/^zh-(tw|hant)\b/i.test(language)) return 'zh-TW'
+    if (/^en\b/i.test(language)) return 'en'
+  }
+  return 'en'
+}
+
+export function describeError(error: unknown, t: Texts): string {
+  if (typeof error === 'object' && error !== null && 'code' in error && 'detail' in error) {
+    const { code, detail } = error as { code: string; detail: string }
+    if (Object.hasOwn(t.errors, code)) return t.errors[code as keyof Texts['errors']](detail)
+    return t.unknownError(detail)
+  }
+  return t.unknownError(error instanceof Error ? error.message : String(error))
+}
+
+export const TextsContext = createContext<Texts>(en)
+export const useTexts = () => useContext(TextsContext)
