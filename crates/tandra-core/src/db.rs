@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, OpenFlags, Transaction, TransactionBehavior};
 
 const BUSY_TIMEOUT: Duration = Duration::from_millis(5000);
 
@@ -69,15 +69,54 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+const FILE_NAME: &str = "tandra.db";
+
 /// The per-user data folder, or `TANDRA_DATA_DIR` when it is set.
+///
+/// On Windows this is outside AppData. Windows gives packaged apps, such as
+/// Claude Desktop, a private copy of new files there, so a server started by
+/// such an app could miss the records of the others.
 pub fn default_data_dir() -> Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("TANDRA_DATA_DIR").filter(|d| !d.is_empty()) {
-        return Ok(dir.into());
+    if let Some(dir) = env_path("TANDRA_DATA_DIR") {
+        return Ok(dir);
     }
-    let dirs = directories::ProjectDirs::from("", "", "tandra").ok_or_else(|| {
+    let dir = if cfg!(windows) {
+        std::env::home_dir().map(|home| home.join(".tandra"))
+    } else {
+        directories::ProjectDirs::from("", "", "tandra").map(|dirs| dirs.data_dir().to_owned())
+    };
+    dir.ok_or_else(|| {
         Error::Invalid("no home folder found; set TANDRA_DATA_DIR to choose a data folder".into())
-    })?;
-    Ok(dirs.data_dir().to_owned())
+    })
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// Copies the records of a version that kept them in AppData, unless `dir`
+/// already has some. The old file stays as it is.
+fn copy_old_records(dir: &Path) -> Result<()> {
+    let new = dir.join(FILE_NAME);
+    let Some(appdata) = env_path("APPDATA").filter(|_| cfg!(windows)) else { return Ok(()) };
+    let old = appdata.join("tandra").join("data").join(FILE_NAME);
+    if new.exists() || !old.is_file() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)?;
+    // Build the copy aside, so that nobody can open a half-finished one.
+    let temp = tempfile::tempdir_in(dir)?;
+    let copy = temp.path().join(FILE_NAME);
+    let conn = Connection::open_with_flags(&old, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    // Unlike a file copy, this includes records that are only in the WAL file.
+    conn.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
+    // A hard link never replaces an existing file: another process that got
+    // here first may already have added records.
+    match std::fs::hard_link(&copy, &new) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 
 /// A connection to the shared database. Each process opens its own.
@@ -86,9 +125,18 @@ pub struct Store {
 }
 
 impl Store {
+    /// Opens the database that all agents and the command line share.
+    pub fn open_default() -> Result<Store> {
+        let dir = default_data_dir()?;
+        if env_path("TANDRA_DATA_DIR").is_none() {
+            copy_old_records(&dir)?;
+        }
+        Store::open(&dir)
+    }
+
     pub fn open(data_dir: &Path) -> Result<Store> {
         std::fs::create_dir_all(data_dir)?;
-        let conn = Connection::open(data_dir.join("tandra.db"))?;
+        let conn = Connection::open(data_dir.join(FILE_NAME))?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         enable_wal(&conn)?;
         conn.pragma_update(None, "foreign_keys", true)?;

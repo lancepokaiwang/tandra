@@ -6,7 +6,7 @@ use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use tandra_cli::i18n::{Lang, Msg, detect_lang, t};
 use tandra_cli::setup::{apply, plan_setup, preview, reformats};
-use tandra_core::{Context, Error, Project, Status, Store, Task, TaskPatch, default_data_dir};
+use tandra_core::{Context, Error, Project, Status, Store, Task, TaskPatch};
 
 #[derive(Parser)]
 #[command(name = "tandra", version)]
@@ -140,7 +140,7 @@ fn run(command: Command, lang: Lang) -> Result<(), String> {
     if let Command::Setup { project } = &command {
         return setup(project.as_deref().unwrap_or(Path::new(".")), lang);
     }
-    let store = default_data_dir().and_then(|dir| Store::open(&dir)).map_err(failed)?;
+    let store = Store::open_default().map_err(failed)?;
     let resolve = |path: &Path| -> Result<Project, Error> {
         store.resolve_project(&absolute(path)?.to_string_lossy())
     };
@@ -214,9 +214,8 @@ fn setup(project: &Path, lang: Lang) -> Result<(), String> {
             eprintln!("{}", t(lang, Msg::SetupEnvIgnored(name)));
         }
     }
-    let registered = default_data_dir()
-        .and_then(|dir| Store::open(&dir))
-        .and_then(|store| store.resolve_project(&project.to_string_lossy()));
+    let registered =
+        Store::open_default().and_then(|store| store.resolve_project(&project.to_string_lossy()));
     match registered {
         Ok(_) => {}
         Err(Error::UnknownProject(_)) => {

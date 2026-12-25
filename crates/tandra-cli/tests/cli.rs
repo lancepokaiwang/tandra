@@ -110,3 +110,41 @@ fn output_and_help_follow_the_language() {
     let help = e.run(e.work.path(), "en", &["--lang=zh-TW", "project", "add", "--help"]);
     assert!(stdout(&help).contains("專案"));
 }
+
+/// Windows keeps a private copy of new AppData files for packaged apps, so the
+/// default folder is elsewhere and older records are copied over once.
+#[cfg(windows)]
+#[test]
+fn records_move_out_of_appdata() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let appdata = home.path().join("AppData").join("Roaming");
+    let old = tandra_core::Store::open(&appdata.join("tandra").join("data")).unwrap();
+    let project = old.add_project("demo", work.path().to_str().unwrap()).unwrap().id;
+    old.create_task(project, "from before", "", None).unwrap();
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_tandra"))
+            .args(args)
+            .current_dir(work.path())
+            .env_remove("TANDRA_DATA_DIR")
+            .env("USERPROFILE", home.path())
+            .env("APPDATA", &appdata)
+            .env("TANDRA_LANG", "en")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", stderr(&o));
+        stdout(&o)
+    };
+    // `old` is still open, so its newest records are only in the WAL file.
+    assert!(run(&["task", "list"]).contains("#1 [to do] from before"));
+    assert!(home.path().join(".tandra").join("tandra.db").is_file());
+    // Later changes to the old file must not replace the new records.
+    old.create_task(project, "too late", "", None).unwrap();
+    run(&["task", "add", "new"]);
+    let list = run(&["task", "list"]);
+    assert!(list.contains("#2 [to do] new") && !list.contains("too late"), "{list}");
+    assert_eq!(old.list_tasks(project, true).unwrap().len(), 2);
+    let files = std::fs::read_dir(home.path().join(".tandra")).unwrap();
+    let names: Vec<_> = files.map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+    assert!(names.iter().all(|n| n.starts_with("tandra.db") && !n.contains("copy")), "{names:?}");
+}

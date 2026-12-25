@@ -4,11 +4,11 @@
 mod tools;
 
 use rmcp::{ServiceExt, transport::stdio};
-use tandra_core::{Store, default_data_dir};
+use tandra_core::Store;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let store = Store::open(&default_data_dir()?)?;
+    let store = Store::open_default()?;
     tools::Tandra::new(store).serve(stdio()).await?.waiting().await?;
     Ok(())
 }

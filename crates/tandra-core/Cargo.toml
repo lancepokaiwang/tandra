@@ -11,6 +11,7 @@ directories = "6.0.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 schemars = { version = "1.2.3", optional = true }
 serde = { version = "1.0.230", features = ["derive"] }
+tempfile = "3.27.0"
 thiserror = "2.0.24"
 
 [dev-dependencies]
