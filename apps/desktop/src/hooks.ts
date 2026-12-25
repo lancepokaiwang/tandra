@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 const REFRESH_MS = 1000
 /** Without the focus, only every third time. */
@@ -8,7 +8,7 @@ const UNFOCUSED_STEPS = 3
  * Counts up when files may have changed: regularly while the project is on
  * screen, at once on return, and when the returned function is called.
  */
-export function useRefresh(active: boolean): [number, () => void] {
+export function useRefresh(active: boolean, interval = REFRESH_MS): [number, () => void] {
   const [count, setCount] = useState(0)
   const started = useRef(false)
   const refresh = useCallback(() => setCount((n) => n + 1), [])
@@ -21,13 +21,13 @@ export function useRefresh(active: boolean): [number, () => void] {
       if (document.hidden) return
       step++
       if (document.hasFocus() || step % UNFOCUSED_STEPS === 0) refresh()
-    }, REFRESH_MS)
+    }, interval)
     window.addEventListener('focus', refresh)
     return () => {
       clearInterval(timer)
       window.removeEventListener('focus', refresh)
     }
-  }, [active, refresh])
+  }, [active, refresh, interval])
   return [count, refresh]
 }
 
@@ -57,4 +57,30 @@ export function useLoaded<T>(key: string, refresh: number, load: () => Promise<T
     // `load` is new in every render, and `key` says what it loads.
   }, [key, refresh])
   return loaded.key === key ? loaded : { key }
+}
+
+/**
+ * Lets the mark behind the current item glide to the next one. CSS draws it in
+ * `::before` of the container, at the place given here.
+ */
+export function useSlider<T extends HTMLElement>() {
+  const container = useRef<T>(null)
+  useLayoutEffect(() => {
+    const box = container.current
+    const item = box?.querySelector<HTMLElement>('[data-current]')
+    if (!box) return
+    if (!item) {
+      delete box.dataset.slide
+      return
+    }
+    // Without a size the container is hidden, and nobody sees the mark.
+    if (item.offsetWidth === 0) return
+    box.style.setProperty('--x', `${item.offsetLeft}px`)
+    box.style.setProperty('--y', `${item.offsetTop}px`)
+    box.style.setProperty('--w', `${item.offsetWidth}px`)
+    box.style.setProperty('--h', `${item.offsetHeight}px`)
+    // The first place is taken without gliding in from the corner.
+    box.dataset.slide = box.dataset.slide ? 'move' : 'first'
+  })
+  return container
 }

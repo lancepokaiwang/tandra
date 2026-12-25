@@ -21,6 +21,9 @@ beforeEach(() => {
     ],
     project_dir: ({ projectId, path }) =>
       path === '' ? [entry('src', true), entry(`only-in-${projectId}.md`)] : [entry('src/main.rs')],
+    open_tasks: () => [],
+    project_tasks: () => [],
+    recent_activity: () => [],
     project_changes: () => ({ branch: 'main', changes: [] }),
     project_file: () => ({ kind: 'text', text: 'hello\nworld\n', truncated: false }),
   }
@@ -35,18 +38,28 @@ beforeEach(() => {
 const click = (name: string | RegExp) =>
   screen.findByRole('button', { name }).then((button) => userEvent.click(button))
 
+/** The overview has buttons with the same names, so this looks in the sidebar. */
+const openProject = async (name: string) => {
+  const button = await within(screen.getByRole('navigation')).findByRole('button', {
+    name: new RegExp(`^${name}`),
+  })
+  await userEvent.click(button)
+}
+
 test('the file tree loads a folder once it is opened', async () => {
   render(<App />)
+  await openProject('one')
   await screen.findByText('only-in-1.md')
   expect(calls.some(([c, a]) => c === 'project_dir' && a.path === 'src')).toBe(false)
   await click('src')
   expect(await screen.findByText('main.rs')).toBeTruthy()
   await click('src')
-  expect(screen.queryByText('main.rs')).toBeNull()
+  await waitFor(() => expect(screen.queryByText('main.rs')).toBeNull())
 })
 
 test('a file is shown when it is clicked', async () => {
   render(<App />)
+  await openProject('one')
   await click('only-in-1.md')
   expect(await screen.findByText(/hello/)).toBeTruthy()
   expect(calls).toContainEqual(['project_file', { projectId: 1, path: 'only-in-1.md' }])
@@ -54,19 +67,21 @@ test('a file is shown when it is clicked', async () => {
 
 test('switching projects keeps each view as it was', async () => {
   render(<App />)
+  await openProject('one')
   await click('src')
   const opened = await screen.findByText('main.rs')
-  await click(/^two/)
+  await openProject('two')
   await screen.findByText('only-in-2.md')
   expect(opened.isConnected).toBe(true)
   expect(opened.closest('[hidden]')).toBeTruthy()
-  await click(/^one/)
+  await openProject('one')
   expect(opened.closest('[hidden]')).toBeNull()
 })
 
 test('a project whose folder is missing is marked and cannot be opened', async () => {
   render(<App />)
-  const button = (await screen.findByText('three')).closest('button')!
+  const list = within(screen.getByRole('navigation'))
+  const button = (await list.findByText('three')).closest('button')!
   expect(within(button).getByText('找不到資料夾')).toBeTruthy()
   expect(button.disabled).toBe(true)
 })
@@ -76,12 +91,14 @@ test('backend errors are shown in the chosen language', async () => {
     throw { code: 'not_found', detail: 'not found' }
   }
   render(<App />)
+  await openProject('one')
   await click('only-in-1.md')
   expect((await screen.findByRole('alert')).textContent).toBe('找不到這個檔案或資料夾。')
+  await click('設定')
   await userEvent.selectOptions(screen.getByLabelText('語言'), 'en')
   expect(screen.getByRole('alert').textContent).toBe('This file or folder was not found.')
   expect(document.documentElement.lang).toBe('en')
-  expect(localStorage.getItem('tandra.language')).toBe('en')
+  expect(JSON.parse(localStorage.getItem('tandra.settings')!).language).toBe('en')
 })
 
 test('a changed file shows its diff', async () => {
@@ -91,6 +108,7 @@ test('a changed file shows its diff', async () => {
   })
   answers.project_diff = () => ({ text: '@@ -1 +1 @@\n-before\n+after\n', truncated: false })
   render(<App />)
+  await openProject('one')
   await click(/^變更/)
   await click(/new\.txt/)
   expect(await screen.findByText('after')).toBeTruthy()
@@ -102,6 +120,7 @@ test('a changed file shows its diff', async () => {
 
 test('changes are read again when the window gets the focus', async () => {
   render(<App />)
+  await openProject('one')
   await screen.findByText('only-in-1.md')
   const count = () => calls.filter(([c]) => c === 'project_changes').length
   await waitFor(() => expect(count()).toBeGreaterThan(0))
@@ -127,6 +146,7 @@ test('without projects the window says how to start', async () => {
 
 test('an old project list does not remove a project that was just added', async () => {
   render(<App />)
+  await openProject('one')
   await screen.findByText('only-in-1.md')
   let answerOld = () => {}
   const old = answers.projects!({})
@@ -150,7 +170,7 @@ test('an error of the project list goes away when it works again', async () => {
   await screen.findByRole('alert')
   answers.projects = works
   window.dispatchEvent(new Event('focus'))
-  await screen.findByRole('button', { name: /^one/ })
+  await openProject('one')
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
@@ -160,6 +180,7 @@ test('a nested repository says why it has no diff', async () => {
     changes: [{ path: 'trees/foo', old_path: null, kind: 'repository' }],
   })
   render(<App />)
+  await openProject('one')
   await click(/^變更/)
   await click(/foo/)
   expect(await screen.findByText(/自己的 git repo/)).toBeTruthy()
@@ -171,6 +192,7 @@ test('one path with two changes leaves no row behind', async () => {
   const other = { path: 'a.md', old_path: null, kind: 'added' }
   answers.project_changes = () => ({ branch: 'main', changes: [other, row('deleted'), row('untracked')] })
   render(<App />)
+  await openProject('one')
   await click(/^變更/)
   expect((await screen.findAllByRole('button', { name: /f\.txt/ })).length).toBe(2)
   answers.project_changes = () => ({ branch: 'main', changes: [row('untracked')] })
@@ -182,6 +204,7 @@ const changeReads = () => calls.filter(([c]) => c === 'project_changes').length
 
 test('the refresh button reads files and changes at once', async () => {
   render(<App />)
+  await openProject('one')
   await screen.findByText('only-in-1.md')
   const [changes, dirs] = [changeReads(), calls.filter(([c]) => c === 'project_dir').length]
   await click('重新整理')
@@ -204,6 +227,7 @@ test('changes are read every second, and less often without the focus', async ()
   }
   try {
     render(<App />)
+    await openProject('one')
     await screen.findByText('only-in-1.md')
     expect(await readsIn(3)).toBe(3)
     focus.mockReturnValue(false)
@@ -215,4 +239,255 @@ test('changes are read every second, and less often without the focus', async ()
     focus.mockRestore()
     hidden.mockRestore()
   }
+})
+
+const rightClick = async (target: HTMLElement) =>
+  userEvent.pointer({ keys: '[MouseRight]', target })
+
+test('the menu of a file opens it, shows it and copies its path', async () => {
+  answers.project_in_vscode = () => null
+  answers.project_reveal = () => null
+  answers['plugin:clipboard-manager|write_text'] = () => null
+  render(<App />)
+  await openProject('one')
+  await click('src')
+  const file = await screen.findByText('main.rs')
+  for (const item of ['用 VS Code 開啟', /檔案總管|Finder|檔案管理員/, '複製路徑', '複製相對路徑']) {
+    await rightClick(file)
+    await userEvent.click(await screen.findByRole('menuitem', { name: item }))
+    expect(screen.queryByRole('menu')).toBeNull()
+  }
+  const target = { projectId: 1, path: 'src/main.rs' }
+  expect(calls).toContainEqual(['project_in_vscode', target])
+  expect(calls).toContainEqual(['project_reveal', target])
+  const copied = calls.filter(([c]) => c.endsWith('write_text')).map(([, a]) => a.text)
+  expect(copied).toEqual(['C:\\one\\src\\main.rs', 'src/main.rs'])
+})
+
+test('the menu works with the keyboard', async () => {
+  render(<App />)
+  await openProject('one')
+  const file = await screen.findByRole('button', { name: 'only-in-1.md' })
+  file.focus()
+  await rightClick(file)
+  const items = await screen.findAllByRole('menuitem')
+  expect(document.activeElement).toBe(items[0])
+  await userEvent.keyboard('{ArrowDown}')
+  expect(document.activeElement).toBe(items[1])
+  await userEvent.keyboard('{Escape}')
+  expect(screen.queryByRole('menu')).toBeNull()
+  expect(document.activeElement).toBe(file)
+})
+
+test('a deleted file can only be copied as a path', async () => {
+  answers.project_changes = () => ({
+    branch: 'main',
+    changes: [{ path: 'gone.txt', old_path: null, kind: 'deleted' }],
+  })
+  render(<App />)
+  await openProject('one')
+  await click(/^變更/)
+  await rightClick(await screen.findByRole('button', { name: /gone\.txt/ }))
+  const names = (await screen.findAllByRole('menuitem')).map((i) => i.textContent)
+  expect(names).toEqual(['複製路徑', '複製相對路徑'])
+})
+
+test('code in a known language is colored', async () => {
+  answers.project_file = () => ({ kind: 'text', text: 'fn main() {}\n', truncated: false })
+  render(<App />)
+  await openProject('one')
+  await click('src')
+  await click('main.rs')
+  expect((await screen.findByText('fn')).className).toContain('hljs-keyword')
+})
+
+const task = (id: number, project_id: number, title: string, status: string) => ({
+  id,
+  project_id,
+  title,
+  description: '',
+  status,
+  assignee: 'codex',
+  updated_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+  latest_handoff: null as object | null,
+})
+
+test('the overview comes first and shows the tasks of every project', async () => {
+  const waiting = task(1, 1, '選資料庫', 'waiting')
+  waiting.latest_handoff = {
+    id: 1,
+    task_id: 1,
+    from: 'claude-code',
+    to: 'codex',
+    done: '比較完三種',
+    next: '請你決定',
+    at: waiting.updated_at,
+  }
+  answers.open_tasks = () => [waiting, task(2, 2, '寫測試', 'in_progress'), task(3, 2, '發布', 'todo')]
+  render(<App />)
+  const lane = async (name: string) => within(await screen.findByRole('region', { name }))
+  const row = (await lane('等你處理')).getByRole('button', { name: /選資料庫/ })
+  expect(row.textContent).toContain('one')
+  expect(row.textContent).toContain('Codex')
+  expect(row.textContent).toContain('請你決定')
+  expect(row.textContent).toContain('5 分鐘前')
+  expect((await lane('進行中')).getByText('寫測試')).toBeTruthy()
+  expect((await lane('待辦')).getByText('發布')).toBeTruthy()
+  const nav = within(screen.getByRole('navigation'))
+  expect(nav.getByRole('button', { name: /總覽/ }).textContent).toContain('1')
+  await userEvent.click(row)
+  expect(await screen.findByText('only-in-1.md')).toBeTruthy()
+})
+
+test('the overview shows the git state of each project and opens it', async () => {
+  answers.project_changes = ({ projectId }) =>
+    projectId === 1
+      ? { branch: 'feature/x', changes: [{ path: 'a', old_path: null, kind: 'added' }] }
+      : null
+  render(<App />)
+  const cards = within(await screen.findByRole('region', { name: '專案' }))
+  const one = await cards.findByRole('button', { name: /one/ })
+  await waitFor(() => expect(one.textContent).toContain('feature/x'))
+  expect(one.textContent).toContain('1 個變更')
+  expect((cards.getByRole('button', { name: /three/ }) as HTMLButtonElement).disabled).toBe(true)
+  await userEvent.click(cards.getByRole('button', { name: /two/ }))
+  expect(await screen.findByText('only-in-2.md')).toBeTruthy()
+})
+
+test('going back to the overview keeps the opened project', async () => {
+  render(<App />)
+  await openProject('one')
+  const file = await screen.findByText('only-in-1.md')
+  await userEvent.click(screen.getByRole('button', { name: /總覽/ }))
+  expect(file.closest('[hidden]')).toBeTruthy()
+  expect(await screen.findByRole('region', { name: '等你處理' })).toBeTruthy()
+})
+
+test('settings apply at once and are remembered', async () => {
+  const first = render(<App />)
+  await click('設定')
+  await userEvent.click(screen.getByRole('radio', { name: '深色' }))
+  await userEvent.click(screen.getByRole('checkbox', { name: '動畫' }))
+  expect(document.documentElement.dataset).toMatchObject({ theme: 'dark', motion: 'off' })
+  await click('關閉')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  first.unmount()
+  render(<App />)
+  expect(document.documentElement.dataset).toMatchObject({ theme: 'dark', motion: 'off' })
+})
+
+test('settings that cannot be read fall back to the defaults', async () => {
+  localStorage.setItem('tandra.settings', '{"language":"xx","fontSize":"big","theme":7}')
+  render(<App />)
+  expect(await screen.findByRole('button', { name: '設定' })).toBeTruthy()
+  expect(document.documentElement.dataset.theme).toBe('system')
+})
+
+test('a project shows its tasks, and a task shows its handoff', async () => {
+  const open = task(1, 1, '選資料庫', 'waiting')
+  open.description = '比較三種資料庫'
+  open.latest_handoff = {
+    id: 1,
+    task_id: 1,
+    from: 'claude-code',
+    to: 'codex',
+    done: '讀完文件',
+    next: '請你決定',
+    at: open.updated_at,
+  }
+  answers.project_tasks = () => [task(2, 1, '舊任務', 'done'), open]
+  render(<App />)
+  await openProject('one')
+  const tab = await screen.findByRole('button', { name: /^任務/ })
+  // Done tasks do not count.
+  await waitFor(() => expect(tab.textContent).toBe('任務1'))
+  await userEvent.click(tab)
+  const rows = screen.getAllByRole('button', { name: /選資料庫|舊任務/ })
+  expect(rows.map((r) => r.textContent)).toEqual([
+    expect.stringContaining('選資料庫'),
+    expect.stringContaining('舊任務'),
+  ])
+  await userEvent.click(rows[0]!)
+  for (const text of ['比較三種資料庫', '讀完文件', '請你決定'])
+    expect(await screen.findByText(text)).toBeTruthy()
+})
+
+test('a task in the overview opens in its project', async () => {
+  const open = { ...task(1, 1, '選資料庫', 'waiting'), description: '比較三種資料庫' }
+  answers.open_tasks = answers.project_tasks = () => [open]
+  render(<App />)
+  await click(/選資料庫/)
+  expect(await screen.findByText('比較三種資料庫')).toBeTruthy()
+  expect(screen.getByRole('button', { name: /^任務/ }).getAttribute('aria-pressed')).toBe('true')
+})
+
+test('the overview lists what happened last', async () => {
+  const at = new Date(Date.now() - 60_000).toISOString()
+  const base = { project_id: 1, task_id: 1, title: '登入頁', at }
+  answers.recent_activity = () => [
+    { ...base, kind: 'handoff', from: 'claude-code', to: 'codex', next: '寫測試' },
+    { ...base, kind: 'status', from: 'in_progress', to: 'done' },
+    { ...base, kind: 'decision', task_id: null, title: '用 SQLite', reason: '單一檔案' },
+  ]
+  render(<App />)
+  const region = within(await screen.findByRole('region', { name: '最近活動' }))
+  const rows = (await region.findAllByRole('listitem')).map((r) => r.textContent)
+  expect(rows[0]).toContain('Claude Code 交接給 Codex')
+  expect(rows[0]).toContain('登入頁')
+  expect(rows[1]).toContain('完成')
+  expect(rows[2]).toContain('用 SQLite')
+})
+
+test('both sides fold away and stay that way', async () => {
+  const first = render(<App />)
+  await openProject('one')
+  const file = await screen.findByText('only-in-1.md')
+  await click('收合檔案清單')
+  expect(file.closest('[inert]')).toBeTruthy()
+  await click('收合側欄')
+  first.unmount()
+  render(<App />)
+  expect(await screen.findByRole('button', { name: '展開側欄' })).toBeTruthy()
+  // The names stay for screen readers when only the icons are visible.
+  await openProject('one')
+  await click('展開檔案清單')
+  expect((await screen.findByText('only-in-1.md')).closest('[inert]')).toBeNull()
+})
+
+test('settings and other pages leave running terminals alone', async () => {
+  answers.terminal_open = () => 7
+  answers.terminal_resize = answers.terminal_close = () => null
+  render(<App />)
+  await openProject('one')
+  const region = within(await screen.findByRole('region', { name: '終端機' }))
+  await userEvent.click(region.getByRole('button', { name: 'Codex' }))
+  await waitFor(() => expect(calls.some(([c]) => c === 'terminal_open')).toBe(true))
+  await click('設定')
+  await userEvent.click(screen.getByRole('radio', { name: '深色' }))
+  await userEvent.selectOptions(screen.getByLabelText('終端機字級'), '18')
+  await click('關閉')
+  await click(/^總覽/)
+  await openProject('one')
+  const count = (command: string) => calls.filter(([c]) => c === command).length
+  expect([count('terminal_open'), count('terminal_close')]).toEqual([1, 0])
+  await click('關閉 Codex')
+  await waitFor(() => expect(count('terminal_close')).toBe(1))
+})
+
+test('the overview says when git fails in a project', async () => {
+  answers.project_changes = () => {
+    throw { code: 'git', detail: 'dubious ownership' }
+  }
+  render(<App />)
+  const cards = within(await screen.findByRole('region', { name: '專案' }))
+  const warnings = await cards.findAllByText('無法讀取 git')
+  expect(warnings[0]!.title).toContain('dubious ownership')
+})
+
+test('a folder has no entry for VS Code, which would open the whole project', async () => {
+  render(<App />)
+  await openProject('one')
+  await rightClick(await screen.findByRole('button', { name: 'src' }))
+  expect(await screen.findByRole('menuitem', { name: '複製路徑' })).toBeTruthy()
+  expect(screen.queryByRole('menuitem', { name: '用 VS Code 開啟' })).toBeNull()
 })

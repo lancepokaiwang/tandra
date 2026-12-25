@@ -1,11 +1,13 @@
 //! Shared records for Tandra: projects, tasks, handoffs and decisions.
 
+mod activity;
 mod db;
 mod path;
 mod project;
 mod record;
 mod task;
 
+pub use activity::{Activity, ActivityKind};
 pub use db::{Error, Result, Store, default_data_dir};
 pub use path::normalize_path;
 pub use project::Project;

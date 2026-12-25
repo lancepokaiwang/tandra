@@ -7,7 +7,7 @@ mod terminal;
 
 #[cfg(windows)]
 use editor::find_in;
-pub use editor::open_in_vscode;
+pub use editor::{open_in_vscode, show_in_file_manager};
 pub use files::{Entry, Preview, list_dir, preview, resolve};
 pub use git::{ChangeKind, Diff, FileChange, GitStatus, git_diff, git_status};
 pub use terminal::{Program, TerminalEvent, Terminals};
@@ -25,6 +25,8 @@ pub enum Error {
     #[error("{0}")]
     Editor(String),
     #[error("{0}")]
+    FileManager(String),
+    #[error("{0}")]
     Io(std::io::Error),
 }
 
@@ -37,6 +39,7 @@ impl Error {
             Error::Git(_) => "git",
             Error::Terminal(_) => "terminal",
             Error::Editor(_) => "editor",
+            Error::FileManager(_) => "file_manager",
             Error::Io(_) => "io",
         }
     }
