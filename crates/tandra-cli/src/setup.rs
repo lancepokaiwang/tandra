@@ -7,6 +7,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
+use similar::{ChangeTag, TextDiff};
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 
 const BLOCK_START: &str = "<!-- tandra:start -->";
@@ -33,6 +34,13 @@ pub enum SetupError {
     Io { path: PathBuf, source: io::Error },
     #[error("{} changed after the preview", path.display())]
     ChangedSincePreview { path: PathBuf },
+    #[error("{source}; already written: {}", list(written))]
+    Partial { written: Vec<PathBuf>, source: Box<SetupError> },
+}
+
+/// File names for a message, on one line.
+pub fn list(paths: &[PathBuf]) -> String {
+    paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
 }
 
 type Result<T> = std::result::Result<T, SetupError>;
@@ -74,38 +82,102 @@ pub fn apply(changes: &[Change]) -> Result<()> {
             return Err(SetupError::ChangedSincePreview { path: c.path.clone() });
         }
     }
-    for c in changes {
-        let io = |source| SetupError::Io { path: c.path.clone(), source };
-        if c.before.is_some() {
-            fs::copy(&c.path, backup_path(&c.path)).map_err(io)?;
-            replace(&c.path, &c.after).map_err(io)?;
-        } else {
-            if let Some(dir) = c.path.parent() {
-                fs::create_dir_all(dir).map_err(io)?;
+    for (i, c) in changes.iter().enumerate() {
+        write(c).map_err(|source| {
+            let failed = SetupError::Io { path: c.path.clone(), source };
+            if i == 0 {
+                return failed;
             }
-            fs::write(&c.path, &c.after).map_err(io)?;
-        }
+            let written = changes[..i].iter().map(|c| c.path.clone()).collect();
+            SetupError::Partial { written, source: Box::new(failed) }
+        })?;
     }
     Ok(())
 }
 
-/// The changed lines only: these files can hold tokens that should not end up
-/// on screen.
+fn write(change: &Change) -> io::Result<()> {
+    let path = &change.path;
+    if change.before.is_some() {
+        fs::copy(path, backup_path(path))?;
+        return replace(path, &change.after);
+    }
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(path, &change.after)
+}
+
+/// The changed lines only, because these files can hold tokens. When a changed
+/// TOML line also holds other settings, their values are masked.
 pub fn preview(change: &Change) -> String {
     let before = change.before.as_deref().unwrap_or_default();
     // A compact JSON file would otherwise count as one changed line.
-    let before = match serde_json::from_str::<Value>(before.trim_start_matches('\u{feff}')) {
-        Ok(v) => pretty(&v),
-        Err(_) => before.to_owned(),
+    let before = pretty_json(before).unwrap_or_else(|| before.to_owned());
+    // A comma added after the previous JSON entry is not a change worth showing.
+    let is_json = change.path.extension().is_some_and(|e| e == "json");
+    let lines = |text: &str| -> Vec<String> {
+        let trim = |l: &str| if is_json { l.trim_end_matches(',').into() } else { l.into() };
+        text.lines().map(trim).collect()
     };
-    let old: Vec<&str> = before.lines().collect();
-    let new: Vec<&str> = change.after.lines().collect();
-    let same = |(a, b): &(&&str, &&str)| a == b;
-    let head = old.iter().zip(&new).take_while(same).count();
-    let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(same).count();
-    let removed = old[head..old.len() - tail].iter().map(|l| format!("- {l}\n"));
-    let added = new[head..new.len() - tail].iter().map(|l| format!("+ {l}\n"));
-    removed.chain(added).collect()
+    let (old, new) = (lines(&before), lines(&change.after));
+    let mut text = String::new();
+    for line in TextDiff::from_slices(&as_strs(&old), &as_strs(&new)).iter_all_changes() {
+        let sign = match line.tag() {
+            ChangeTag::Equal => continue,
+            ChangeTag::Delete => '-',
+            ChangeTag::Insert => '+',
+        };
+        text.push_str(&format!("{sign} {}\n", line.value().trim_end()));
+    }
+    for secret in toml_values(&before) {
+        text = text.replace(&secret, "\"***\"");
+    }
+    text
+}
+
+fn as_strs(lines: &[String]) -> Vec<&str> {
+    lines.iter().map(String::as_str).collect()
+}
+
+/// Whether an existing JSON file will also get a new layout, which the preview
+/// leaves out.
+pub fn reformats(change: &Change) -> bool {
+    let before = change.before.as_deref().unwrap_or_default();
+    let plain = before.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    pretty_json(before).is_some_and(|p| p.trim_end() != plain.trim_end())
+}
+
+fn pretty_json(text: &str) -> Option<String> {
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok().map(|v: Value| pretty(&v))
+}
+
+/// Every string below `mcp_servers` as spelled in the file, except the
+/// `command` and `args` of the entry that setup manages.
+fn toml_values(text: &str) -> Vec<String> {
+    fn collect(item: &toml_edit::Value, found: &mut Vec<String>) {
+        match item {
+            toml_edit::Value::String(s) => found.push(s.display_repr().into_owned()),
+            toml_edit::Value::Array(a) => a.iter().for_each(|v| collect(v, found)),
+            toml_edit::Value::InlineTable(t) => t.iter().for_each(|(_, v)| collect(v, found)),
+            _ => {}
+        }
+    }
+    fn walk(item: &Item, found: &mut Vec<String>) {
+        if let Some(v) = item.as_value() {
+            collect(v, found);
+        } else if let Some(t) = item.as_table() {
+            t.iter().for_each(|(_, i)| walk(i, found));
+        }
+    }
+    let Ok(mut doc) = text.parse::<DocumentMut>() else { return Vec::new() };
+    let Some(servers) = doc.get_mut("mcp_servers") else { return Vec::new() };
+    if let Some(own) = servers.get_mut("tandra").and_then(Item::as_table_like_mut) {
+        own.remove("command");
+        own.remove("args");
+    }
+    let mut found = Vec::new();
+    walk(servers, &mut found);
+    found
 }
 
 fn read(path: &Path) -> Result<Option<String>> {

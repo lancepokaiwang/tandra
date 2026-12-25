@@ -25,4 +25,4 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
         shell: bash
       - run: cargo test --workspace --locked
-      - run: cargo clippy --workspace --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use tandra_core::{Error, Status};
 
-use crate::setup::SetupError;
+use crate::setup::{SetupError, list};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
@@ -67,6 +67,8 @@ pub enum Msg<'a> {
     HelpSetup,
     HelpSetupProject,
     SetupChange { path: &'a Path, is_new: bool },
+    SetupReformat,
+    SetupUnregistered(&'a Path),
     SetupConfirm,
     SetupDone,
     SetupCancelled,
@@ -131,6 +133,13 @@ fn en(msg: Msg) -> String {
         Msg::SetupChange { path, is_new: false } => {
             format!("Change: {} (backup: *.tandra-bak)", path.display())
         }
+        Msg::SetupReformat => {
+            "The rest of this file keeps its content but gets a new layout.".into()
+        }
+        Msg::SetupUnregistered(path) => format!(
+            "Warning: {0} is not a Tandra project yet, so agents cannot use it. Run `tandra project add \"{0}\"`.",
+            path.display()
+        ),
         Msg::SetupConfirm => "Write these changes? [y/N] ".into(),
         Msg::SetupDone => "Done. Restart the agents to load the new settings.".into(),
         Msg::SetupCancelled => "Cancelled. Nothing was written.".into(),
@@ -208,6 +217,11 @@ fn zh_tw(msg: Msg) -> String {
         Msg::SetupChange { path, is_new: false } => {
             format!("修改：{}（備份為 *.tandra-bak）", path.display())
         }
+        Msg::SetupReformat => "這個檔案的其他內容不變，但會重新排版。".into(),
+        Msg::SetupUnregistered(path) => format!(
+            "警告：{0} 還不是 Tandra 專案，agent 無法使用。請執行 `tandra project add \"{0}\"`。",
+            path.display()
+        ),
         Msg::SetupConfirm => "要寫入這些變更嗎？[y/N] ".into(),
         Msg::SetupDone => "完成。請重新啟動各個 agent 以載入新設定。".into(),
         Msg::SetupCancelled => "已取消，沒有寫入任何檔案。".into(),
@@ -226,6 +240,9 @@ fn zh_tw(msg: Msg) -> String {
             }
             SetupError::Io { path, source } => {
                 format!("錯誤：無法存取 {}（{source}）", path.display())
+            }
+            SetupError::Partial { written, source } => {
+                format!("{}。已寫入：{}", zh_tw(Msg::SetupFailed(source)), list(written))
             }
             SetupError::ChangedSincePreview { path } => format!(
                 "錯誤：{} 在預覽後被改動。沒有寫入任何檔案，請重新執行 `tandra setup`。",

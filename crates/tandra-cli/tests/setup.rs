@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use tandra_cli::setup::{apply, plan_setup, preview};
+use tandra_cli::setup::{Change, apply, plan_setup, preview, reformats};
 use tempfile::TempDir;
 
 struct Env {
@@ -28,7 +28,7 @@ impl Env {
         self.home.path().join(".gemini").join("config").join("mcp_config.json")
     }
 
-    fn plan(&self) -> Vec<tandra_cli::setup::Change> {
+    fn plan(&self) -> Vec<Change> {
         plan_setup(self.home.path(), self.project.path(), Path::new(BIN)).unwrap()
     }
 }
@@ -194,7 +194,8 @@ fn command_writes_only_after_yes() {
     let o = run_setup(&e, "y\n");
     let out = String::from_utf8(o.stdout).unwrap();
     assert!(o.status.success() && out.contains(".claude.json") && out.contains("tandra-mcp"));
-    assert!(String::from_utf8(o.stderr).unwrap().contains("CODEX_HOME"));
+    let err = String::from_utf8(o.stderr).unwrap();
+    assert!(err.contains("CODEX_HOME") && err.contains("tandra project add"), "{err}");
     assert!(json(&e.claude())["mcpServers"]["tandra"].is_object());
     assert!(e.project.path().join("AGENTS.md").exists());
 }
@@ -237,4 +238,86 @@ fn links_and_permissions_survive() {
     assert!(fs::symlink_metadata(e.claude()).unwrap().is_symlink());
     assert!(json(&target)["mcpServers"]["tandra"].is_object());
     assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o640);
+}
+
+#[test]
+fn registered_project_gets_no_warning() {
+    let e = Env::new();
+    let store = tandra_core::Store::open(&e.home.path().join("data")).unwrap();
+    store.add_project("p", e.project.path().to_str().unwrap()).unwrap();
+    let o = run_setup(&e, "n\n");
+    assert!(!String::from_utf8(o.stderr).unwrap().contains("tandra project add"));
+}
+
+#[test]
+fn preview_hides_values_next_to_the_change() {
+    let e = Env::new();
+    write(
+        &e.claude(),
+        r#"{"mcpServers":{"tandra":{"command":"old","env":{"K":"secret"},"args":["x"]}}}"#,
+    );
+    write(
+        &e.codex(),
+        "[mcp_servers]\nother = { command = \"o\", env = { K = \"secret\" } }\n\
+         tandra = { command = \"old\", env = { K = 'secret' } }\n",
+    );
+    for c in e.plan().iter().filter(|c| c.before.is_some()) {
+        let text = preview(c);
+        assert!(text.contains("old") && text.contains("tandra-mcp.exe"), "{text}");
+        assert!(!text.contains("secret"), "{text}");
+    }
+    apply(&e.plan()).unwrap();
+    assert!(fs::read_to_string(e.codex()).unwrap().contains("K = 'secret'"));
+}
+
+/// One line that holds every server must not reveal the other ones.
+#[test]
+fn preview_hides_other_servers_on_the_same_line() {
+    let e = Env::new();
+    write(
+        &e.codex(),
+        "mcp_servers = { other = { command = \"o\", args = [\"--key\", \"secret\"] } }\n",
+    );
+    let changes = e.plan();
+    let text = preview(changes.iter().find(|c| c.path == e.codex()).unwrap());
+    assert!(text.contains("tandra-mcp.exe") && !text.contains("secret"), "{text}");
+}
+
+#[test]
+fn reports_when_json_layout_will_change() {
+    for (text, expected) in [("{\"a\":1}", true), ("{\r\n  \"a\": 1\r\n}", false)] {
+        let e = Env::new();
+        write(&e.claude(), text);
+        let changes = e.plan();
+        let change = changes.iter().find(|c| c.path == e.claude()).unwrap();
+        assert_eq!(reformats(change), expected, "{text}");
+        assert!(!reformats(changes.iter().find(|c| c.path == e.codex()).unwrap()));
+    }
+}
+
+#[test]
+fn partial_failure_names_the_files_already_written() {
+    let e = Env::new();
+    let first = e.home.path().join("first");
+    // The second path needs `first` to be a folder, so writing it fails.
+    let changes = [first.clone(), first.join("second")].map(|path| Change {
+        path,
+        before: None,
+        after: "x".into(),
+    });
+    let err = apply(&changes).unwrap_err().to_string();
+    assert!(err.contains("second") && err.contains("already written"), "{err}");
+    assert!(
+        err.contains(&format!("{};", first.display())) || err.ends_with(first.to_str().unwrap())
+    );
+}
+
+/// Adding a key puts a comma after the one before it, which is no real change.
+#[test]
+fn preview_skips_lines_that_only_gain_a_comma() {
+    let e = Env::new();
+    write(&e.claude(), "{\n  \"token\": \"secret\"\n}\n");
+    let changes = e.plan();
+    let text = preview(changes.iter().find(|c| c.path == e.claude()).unwrap());
+    assert!(text.contains("tandra-mcp.exe") && !text.contains("secret"), "{text}");
 }

@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use tandra_cli::i18n::{Lang, Msg, detect_lang, t};
-use tandra_cli::setup::{apply, plan_setup, preview};
+use tandra_cli::setup::{apply, plan_setup, preview, reformats};
 use tandra_core::{Context, Error, Project, Status, Store, Task, TaskPatch, default_data_dir};
 
 #[derive(Parser)]
@@ -214,6 +214,16 @@ fn setup(project: &Path, lang: Lang) -> Result<(), String> {
             eprintln!("{}", t(lang, Msg::SetupEnvIgnored(name)));
         }
     }
+    let registered = default_data_dir()
+        .and_then(|dir| Store::open(&dir))
+        .and_then(|store| store.resolve_project(&project.to_string_lossy()));
+    match registered {
+        Ok(_) => {}
+        Err(Error::UnknownProject(_)) => {
+            eprintln!("{}", t(lang, Msg::SetupUnregistered(&project)));
+        }
+        Err(e) => return Err(t(lang, Msg::Failed(&e))),
+    }
     let failed = |e| t(lang, Msg::SetupFailed(&e));
     let changes = plan_setup(&home, &project, &server).map_err(failed)?;
     if changes.is_empty() {
@@ -223,6 +233,9 @@ fn setup(project: &Path, lang: Lang) -> Result<(), String> {
     for c in &changes {
         println!("{}", t(lang, Msg::SetupChange { path: &c.path, is_new: c.before.is_none() }));
         println!("{}", preview(c));
+        if reformats(c) {
+            println!("{}\n", t(lang, Msg::SetupReformat));
+        }
     }
     print!("{}", t(lang, Msg::SetupConfirm));
     let mut answer = String::new();
