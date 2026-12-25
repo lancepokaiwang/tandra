@@ -1,0 +1,273 @@
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tandra_core::Store;
+
+const PROJECT: &str = "/w/demo";
+
+/// A real `tandra-mcp` process driven with raw JSON-RPC lines.
+struct Server {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: Receiver<String>,
+    next_id: i64,
+    init: Value,
+}
+
+impl Server {
+    fn start(data_dir: &Path) -> Server {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tandra-mcp"))
+            .env("TANDRA_DATA_DIR", data_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let (tx, lines) = channel();
+        std::thread::spawn(move || {
+            for line in stdout.lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let stdin = child.stdin.take();
+        let mut server = Server { child, stdin, lines, next_id: 0, init: Value::Null };
+        server.init = server.request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "0" }
+            }),
+        );
+        server.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        server
+    }
+
+    fn send(&mut self, message: Value) {
+        writeln!(self.stdin.as_mut().unwrap(), "{message}").unwrap();
+    }
+
+    /// Fails if stdout carries anything but JSON-RPC.
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        loop {
+            let line = self.lines.recv_timeout(Duration::from_secs(20)).expect("no response");
+            let message: Value = serde_json::from_str(&line).expect("stdout is not JSON");
+            if message["id"] == id {
+                return message;
+            }
+        }
+    }
+
+    fn call(&mut self, tool: &str, arguments: Value) -> Value {
+        self.request("tools/call", json!({ "name": tool, "arguments": arguments }))
+    }
+
+    /// Calls a tool that must succeed and parses its JSON text.
+    fn ok(&mut self, tool: &str, arguments: Value) -> Value {
+        let r = self.call(tool, arguments);
+        assert_ne!(r["result"]["isError"], true, "{r}");
+        serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    /// Closes stdin, as a client does, and waits for a clean exit.
+    fn stop(mut self) {
+        drop(self.stdin.take());
+        assert!(self.child.wait().unwrap().success());
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn data_dir_with_project() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    Store::open(dir.path()).unwrap().add_project("demo", PROJECT).unwrap();
+    dir
+}
+
+#[test]
+fn lists_six_tools() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let r = s.request("tools/list", json!({}));
+    let tools = r["result"]["tools"].as_array().unwrap();
+    let mut names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "add_decision",
+            "add_handoff",
+            "create_task",
+            "get_project_context",
+            "list_tasks",
+            "update_task"
+        ]
+    );
+    for tool in tools {
+        let required = tool["inputSchema"]["required"].as_array().unwrap();
+        assert!(required.contains(&json!("project_path")), "{tool}");
+        assert!(!tool["description"].as_str().unwrap().is_empty());
+    }
+    let schema = tools.iter().find(|t| t["name"] == "add_handoff").unwrap().to_string();
+    for agent in ["claude-code", "codex", "antigravity"] {
+        assert!(schema.contains(agent));
+    }
+}
+
+#[test]
+fn introduces_itself_with_instructions() {
+    let dir = data_dir_with_project();
+    let s = Server::start(dir.path());
+    let result = &s.init["result"];
+    assert_eq!(result["serverInfo"]["name"], "tandra");
+    // Codex may only look at the first 512 characters.
+    let head: String = result["instructions"].as_str().unwrap().chars().take(512).collect();
+    for word in ["get_project_context", "in_progress", "done", "add_handoff", "project_path"] {
+        assert!(head.contains(word), "{word}");
+    }
+}
+
+#[test]
+fn handoff_roundtrip_across_processes() {
+    let dir = data_dir_with_project();
+    let mut first = Server::start(dir.path());
+    let task = first.ok("create_task", json!({ "project_path": PROJECT, "title": "解析器" }));
+    first.ok(
+        "add_handoff",
+        json!({
+            "project_path": PROJECT, "task_id": task["id"], "from": "claude-code",
+            "to": "codex", "done": "寫完解析器", "next": "補測試"
+        }),
+    );
+    first.stop();
+
+    let mut second = Server::start(dir.path());
+    let context =
+        second.ok("get_project_context", json!({ "project_path": format!("{PROJECT}/src") }));
+    assert_eq!(context["handoffs"][0]["done"], "寫完解析器");
+    assert_eq!(context["handoffs"][0]["next"], "補測試");
+    assert_eq!(context["tasks"][0]["assignee"], "codex");
+}
+
+#[test]
+fn updates_lists_and_decides() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let p = PROJECT;
+    let task = s.ok("create_task", json!({ "project_path": p, "title": "a", "assignee": "codex" }));
+    let task = s.ok(
+        "update_task",
+        json!({ "project_path": p, "task_id": task["id"], "title": "b", "status": "done" }),
+    );
+    assert_eq!((&task["title"], &task["status"]), (&json!("b"), &json!("done")));
+    assert_eq!(task["assignee"], "codex");
+    assert_eq!(s.ok("list_tasks", json!({ "project_path": p })), json!([]));
+    let all = s.ok("list_tasks", json!({ "project_path": p, "include_done": true }));
+    assert_eq!(all.as_array().unwrap().len(), 1);
+    s.ok("add_decision", json!({ "project_path": p, "content": "c", "reason": "r" }));
+    let context = s.ok("get_project_context", json!({ "project_path": p }));
+    assert_eq!(context["decisions"][0]["content"], "c");
+}
+
+#[test]
+fn unknown_project_is_tool_error() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let r = s.call("get_project_context", json!({ "project_path": "/elsewhere" }));
+    assert_eq!(r["result"]["isError"], true);
+    assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("tandra project add"));
+    assert!(s.request("tools/list", json!({}))["result"]["tools"].is_array());
+}
+
+#[test]
+fn bad_arguments_do_not_stop_the_server() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let r = s.call("create_task", json!({ "title": "no project" }));
+    assert!(r["error"].is_object() || r["result"]["isError"] == true, "{r}");
+    assert!(s.request("tools/list", json!({}))["result"]["tools"].is_array());
+}
+
+#[test]
+fn list_tasks_includes_the_latest_handoff() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let task = s.ok("create_task", json!({ "project_path": PROJECT, "title": "a" }));
+    let list = s.ok("list_tasks", json!({ "project_path": PROJECT }));
+    assert_eq!((&list[0]["title"], &list[0]["latest_handoff"]), (&json!("a"), &Value::Null));
+    s.ok(
+        "add_handoff",
+        json!({
+            "project_path": PROJECT, "task_id": task["id"], "from": "codex",
+            "done": "d", "next": "n"
+        }),
+    );
+    let list = s.ok("list_tasks", json!({ "project_path": PROJECT }));
+    assert_eq!(list[0]["latest_handoff"]["next"], "n");
+}
+
+/// Every agent runs its own server process against the same database.
+#[test]
+fn concurrent_processes_do_not_lock() {
+    let dir = data_dir_with_project();
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let mut s = Server::start(dir.path());
+                for i in 0..25 {
+                    s.ok("create_task", json!({ "project_path": PROJECT, "title": i.to_string() }));
+                }
+            });
+        }
+    });
+    let mut s = Server::start(dir.path());
+    let list = s.ok("list_tasks", json!({ "project_path": PROJECT }));
+    assert_eq!(list.as_array().unwrap().len(), 100);
+}
+
+/// Cowork may see the project under a path that only exists in its sandbox.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn sandbox_path_asks_for_the_real_one() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    for path in ["/sessions/abc/mnt/demo", "/mnt/demo", "/home/claude/mnt/demo"] {
+        let r = s.call("get_project_context", json!({ "project_path": path }));
+        assert_eq!(r["result"]["isError"], true);
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("sandbox") && text.contains(PROJECT), "{text}");
+    }
+    let r = s.call("get_project_context", json!({ "project_path": "/elsewhere" }));
+    assert!(!r.to_string().contains("sandbox"));
+}
+
+/// Some clients ignore server instructions, so the tools must explain when to
+/// use them.
+#[test]
+fn tool_descriptions_carry_the_workflow() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let r = s.request("tools/list", json!({}));
+    let description = |name: &str| {
+        let tools = r["result"]["tools"].as_array().unwrap();
+        tools.iter().find(|t| t["name"] == name).unwrap()["description"].to_string()
+    };
+    assert!(description("get_project_context").contains("before you start"));
+    let update = description("update_task");
+    assert!(update.contains("in_progress") && update.contains("done"), "{update}");
+    assert!(description("add_handoff").contains("before you stop"));
+}

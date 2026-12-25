@@ -1,0 +1,169 @@
+# Tandra
+
+讓 Claude Code、Codex、Antigravity 共用同一份任務與交接紀錄，你不用再當傳話筒。
+
+*Tandra is a local tool that lets Claude Code, Codex and Antigravity share tasks and handoffs through MCP. The command line supports Traditional Chinese and English.*
+
+目前完成的是第一階段（共用紀錄）：指令列與 MCP server。桌面介面在後續階段。整體設計見[設計規格](docs/superpowers/specs/2026-12-25-tandra-design.md)。
+
+## 安裝
+
+目前沒有現成的安裝檔，需要從原始碼編譯。
+
+### 1. 前置需求
+
+| 需要 | 用途 | 安裝連結 |
+| --- | --- | --- |
+| Git | 下載原始碼 | [git-scm.com](https://git-scm.com/downloads) |
+| Rust 最新穩定版 | 編譯 | [rustup.rs](https://rustup.rs/) |
+| C++ 編譯工具 | 編譯內建的 SQLite | 見下方各系統說明 |
+| 至少一個 agent | 使用 Tandra 的對象 | 見下表 |
+
+| Agent | 安裝連結 |
+| --- | --- |
+| Claude Code 桌面 app | [claude.com/download](https://claude.com/download) |
+| Claude Code VS Code 擴充 | [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=anthropic.claude-code) |
+| Codex（ChatGPT 桌面 app） | [Windows 安裝說明](https://learn.chatgpt.com/docs/windows/windows-app)、[其他系統](https://learn.chatgpt.com/docs) |
+| Antigravity | [antigravity.google/download](https://antigravity.google/download) |
+
+**Windows**
+
+1. 安裝 Git。
+2. 從 [rustup.rs](https://rustup.rs/) 下載並執行 `rustup-init.exe`。
+3. 如果它說缺少 Visual C++ 工具，選擇自動安裝。這會安裝 Visual Studio Community，個人使用免費。
+4. 其他選項用預設值，完成後關掉終端機再重新開啟。
+
+想自己安裝 C++ 工具的話，從 [Visual Studio 下載頁](https://visualstudio.microsoft.com/downloads/)取得安裝程式，勾選「使用 C++ 的桌面開發」。細節見 [rustup 的 Windows 說明](https://rust-lang.github.io/rustup/installation/windows-msvc.html)。
+
+**macOS**
+
+```sh
+xcode-select --install   # Git 與 C++ 編譯工具
+```
+
+接著依 [rustup.rs](https://rustup.rs/) 首頁的指令安裝 Rust，再重新開啟終端機。
+
+**Linux（Debian、Ubuntu）**
+
+```sh
+sudo apt install build-essential curl git
+```
+
+接著依 [rustup.rs](https://rustup.rs/) 首頁的指令安裝 Rust，再重新開啟終端機。
+
+**確認**：下面兩個指令都要顯示版本號。
+
+```sh
+git --version
+cargo --version
+```
+
+### 2. 編譯並安裝 Tandra
+
+```sh
+git clone https://github.com/lancepokaiwang/tandra.git
+cd tandra
+cargo install --locked --path crates/tandra-mcp
+cargo install --locked --path crates/tandra-cli
+```
+
+兩個都要裝：`tandra` 是你用的指令，`tandra-mcp` 由 agent 啟動。它們會裝在同一個資料夾（預設是 `~/.cargo/bin`），`tandra setup` 靠這點找到 `tandra-mcp`。
+
+確認安裝成功：
+
+```sh
+tandra --version
+```
+
+### 3. 連接你的專案與 agent
+
+如果有裝 Claude 桌面 app，請先完全關閉它，避免它覆寫設定檔。
+
+```sh
+cd 你的專案
+tandra project add .   # 註冊專案
+tandra setup           # 設定三個 agent
+```
+
+`tandra setup` 會先列出每個變更，你輸入 `y` 才寫入：
+
+| 檔案 | 寫入內容 |
+| --- | --- |
+| `~/.claude.json` | Claude Code 的 MCP 設定 |
+| `~/.codex/config.toml` | Codex 的 MCP 設定 |
+| `~/.gemini/config/mcp_config.json` | Antigravity 的 MCP 設定 |
+| `claude_desktop_config.json` | Claude 桌面 app 的 Cowork（Windows、macOS；有安裝才寫入） |
+| 專案的 `AGENTS.md` | 給 agent 的指示（沒有就建立） |
+| 專案的 `CLAUDE.md` | 同一段指示（只在檔案已存在時加入） |
+
+既有檔案會先備份成 `<原檔名>.tandra-bak`，之後再有變更則依序是 `.tandra-bak.2`、`.tandra-bak.3`。備份是整份複製：設定檔若含 token，備份也會有；專案裡的 `AGENTS.md.tandra-bak` 請不要 commit。
+
+### 4. 重新啟動 agent
+
+完全關閉再開啟每個 agent，它們才會載入新設定。接著請 agent「用 tandra 列出這個專案的任務」，有回應就代表連上了。
+
+之後 agent 開工時會讀取紀錄，停下前會寫交接。換另一個 agent 時，說「接手目前的工作」就好。
+
+### 在 Cowork 使用
+
+- Claude 桌面 app 必須開著，Cowork 才連得到 tandra。
+- 開工時要選取你註冊過的專案資料夾。
+- Cowork 寫的紀錄會標成 `claude-code`。
+- 如果它沒有主動讀取紀錄，直接說「先用 tandra 讀取目前的工作」。
+
+### 更新
+
+先完全關閉所有 agent。還在執行的 agent 用的是舊版，Windows 也無法覆寫執行中的 `tandra-mcp`。再到 `tandra` 資料夾執行：
+
+```sh
+git pull
+cargo install --locked --path crates/tandra-mcp
+cargo install --locked --path crates/tandra-cli
+```
+
+### 常見問題
+
+| 狀況 | 處理方式 |
+| --- | --- |
+| `linker 'link.exe' not found` | 缺少 C++ 編譯工具，見上方 Windows 說明 |
+| 找不到 `cargo` 或 `tandra` 指令 | 重新開啟終端機；仍然找不到就確認 `~/.cargo/bin` 在 PATH 裡 |
+| `setup` 說找不到 `tandra-mcp` | 還沒安裝 `crates/tandra-mcp` |
+| agent 回報專案不存在 | 在專案資料夾執行 `tandra project add .` |
+| `setup` 警告 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME` | 你改過設定檔位置，需要把同樣的內容手動加到該位置 |
+
+## 指令
+
+```sh
+tandra context                          # 未完成任務、最近的交接與決定
+tandra project list
+tandra task add "修正登入" --desc "說明"
+tandra task list --all                  # 包含已完成的任務
+tandra task update 1 --status waiting   # todo、in_progress、waiting、done
+```
+
+語言依序取自 `--lang`、`TANDRA_LANG`、系統語系，可用 `zh-TW` 或 `en`。
+
+## 資料存放位置
+
+紀錄存在使用者資料夾的 `tandra.db`（SQLite），不會寫進你的 repo。Tandra 不連網，也不會把登入憑證寫進紀錄。
+
+| 系統 | 位置 |
+| --- | --- |
+| Windows | `%USERPROFILE%\.tandra` |
+| macOS | `~/Library/Application Support/tandra` |
+| Linux | `~/.local/share/tandra` |
+
+Windows 版不放在 AppData，因為 Windows 會替 Claude 桌面 app 這類封裝程式另存一份私有檔案，紀錄就無法共用。舊版放在 `%APPDATA%\tandra\data` 的紀錄，會在第一次執行新版時自動複製過來，舊檔會保留。更新時若有 agent 沒關，它之後的紀錄會寫進舊檔，新版看不到。
+
+設定 `TANDRA_DATA_DIR` 可以改用其他資料夾。指令列與 agent 啟動的 MCP server 必須看到相同的值。
+
+## 開發
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+## 授權
+
+[MIT](LICENSE)

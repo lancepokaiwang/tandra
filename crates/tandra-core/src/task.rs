@@ -1,0 +1,224 @@
+use std::str::FromStr;
+
+use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
+
+use crate::db::now;
+use crate::{Error, Result, Store};
+
+/// Defines an enum whose text form is shared by JSON, SQLite and the CLI.
+macro_rules! text_enum {
+    ($name:ident, $what:literal, { $($variant:ident = $text:literal),+ $(,)? }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+        #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+        pub enum $name {
+            $(#[serde(rename = $text)] $variant),+
+        }
+
+        impl $name {
+            pub const ALL: &[$name] = &[$($name::$variant),+];
+
+            pub fn as_str(self) -> &'static str {
+                match self { $($name::$variant => $text),+ }
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = Error;
+
+            fn from_str(s: &str) -> Result<Self> {
+                match s {
+                    $($text => Ok($name::$variant),)+
+                    _ => Err(Error::Invalid(format!(
+                        "unknown {} `{s}`; expected one of: {}", $what, [$($text),+].join(", ")
+                    ))),
+                }
+            }
+        }
+
+        impl ToSql for $name {
+            fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+                self.as_str().to_sql(a)
+            }
+        }
+
+        impl FromSql for $name {
+            fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+                value.as_str()?.parse().map_err(|e: Error| FromSqlError::Other(Box::new(e)))
+            }
+        }
+    };
+}
+
+text_enum!(Status, "status", {
+    Todo = "todo",
+    InProgress = "in_progress",
+    Waiting = "waiting",
+    Done = "done",
+});
+
+text_enum!(Agent, "agent", {
+    ClaudeCode = "claude-code",
+    Codex = "codex",
+    Antigravity = "antigravity",
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Task {
+    pub id: i64,
+    pub project_id: i64,
+    pub title: String,
+    pub description: String,
+    pub status: Status,
+    pub assignee: Option<Agent>,
+    pub updated_at: String,
+}
+
+/// Fields left as `None` stay unchanged.
+#[derive(Debug, Clone, Default)]
+pub struct TaskPatch {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub status: Option<Status>,
+    pub assignee: Option<Agent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TaskEvent {
+    pub task_id: i64,
+    /// `None` when the task was created.
+    pub from: Option<Status>,
+    pub to: Status,
+    /// RFC 3339, UTC.
+    pub at: String,
+}
+
+impl Task {
+    fn from_row(row: &Row) -> rusqlite::Result<Task> {
+        Ok(Task {
+            id: row.get("id")?,
+            project_id: row.get("project_id")?,
+            title: row.get("title")?,
+            description: row.get("description")?,
+            status: row.get("status")?,
+            assignee: row.get("assignee")?,
+            updated_at: row.get("updated_at")?,
+        })
+    }
+}
+
+impl Store {
+    pub fn create_task(
+        &self,
+        project_id: i64,
+        title: &str,
+        description: &str,
+        assignee: Option<Agent>,
+    ) -> Result<Task> {
+        require_title(title)?;
+        let tx = self.write_tx()?;
+        let at = now(&tx)?;
+        tx.execute(
+            "INSERT INTO tasks (project_id, title, description, status, assignee, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![project_id, title, description, Status::Todo, assignee, at],
+        )?;
+        let id = tx.last_insert_rowid();
+        insert_event(&tx, id, None, Status::Todo, &at)?;
+        let task = find_task(&tx, project_id, id)?;
+        tx.commit()?;
+        Ok(task)
+    }
+
+    pub fn update_task(&self, project_id: i64, task_id: i64, patch: TaskPatch) -> Result<Task> {
+        let tx = self.write_tx()?;
+        let task = patch_task(&tx, project_id, task_id, patch)?;
+        tx.commit()?;
+        Ok(task)
+    }
+
+    /// Newest first.
+    pub fn list_tasks(&self, project_id: i64, include_done: bool) -> Result<Vec<Task>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM tasks WHERE project_id = ?1 AND (?2 OR status <> ?3) ORDER BY id DESC",
+        )?;
+        let rows =
+            stmt.query_map(params![project_id, include_done, Status::Done], Task::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Oldest first.
+    pub fn task_events(&self, task_id: i64) -> Result<Vec<TaskEvent>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT task_id, from_status, to_status, at FROM task_events
+             WHERE task_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map([task_id], |r| {
+            Ok(TaskEvent { task_id: r.get(0)?, from: r.get(1)?, to: r.get(2)?, at: r.get(3)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+/// Applies a patch and records a status event if the status changed. The
+/// caller owns the transaction, so both writes succeed or fail together.
+pub(crate) fn patch_task(
+    conn: &Connection,
+    project_id: i64,
+    task_id: i64,
+    patch: TaskPatch,
+) -> Result<Task> {
+    let old = find_task(conn, project_id, task_id)?;
+    if let Some(title) = &patch.title {
+        require_title(title)?;
+    }
+    let new = Task {
+        title: patch.title.unwrap_or(old.title),
+        description: patch.description.unwrap_or(old.description),
+        status: patch.status.unwrap_or(old.status),
+        assignee: patch.assignee.or(old.assignee),
+        updated_at: now(conn)?,
+        ..old
+    };
+    conn.execute(
+        "UPDATE tasks SET title = ?1, description = ?2, status = ?3, assignee = ?4, updated_at = ?5
+         WHERE id = ?6",
+        params![new.title, new.description, new.status, new.assignee, new.updated_at, new.id],
+    )?;
+    if new.status != old.status {
+        insert_event(conn, new.id, Some(old.status), new.status, &new.updated_at)?;
+    }
+    Ok(new)
+}
+
+pub(crate) fn find_task(conn: &Connection, project_id: i64, task_id: i64) -> Result<Task> {
+    conn.query_row(
+        "SELECT * FROM tasks WHERE id = ?1 AND project_id = ?2",
+        [task_id, project_id],
+        Task::from_row,
+    )
+    .optional()?
+    .ok_or(Error::NotFound(task_id))
+}
+
+fn insert_event(
+    conn: &Connection,
+    task_id: i64,
+    from: Option<Status>,
+    to: Status,
+    at: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO task_events (task_id, from_status, to_status, at) VALUES (?1, ?2, ?3, ?4)",
+        params![task_id, from, to, at],
+    )?;
+    Ok(())
+}
+
+fn require_title(title: &str) -> Result<()> {
+    if title.trim().is_empty() {
+        return Err(Error::Invalid("task title is empty".into()));
+    }
+    Ok(())
+}

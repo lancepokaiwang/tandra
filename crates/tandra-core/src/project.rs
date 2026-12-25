@@ -1,0 +1,75 @@
+use rusqlite::{ErrorCode, Row, params};
+use serde::Serialize;
+
+use crate::path::{contains, is_absolute, path_key, real_key};
+use crate::{Error, Result, Store};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Project {
+    pub id: i64,
+    pub name: String,
+    /// The folder as the user entered it, for display.
+    pub path: String,
+}
+
+impl Project {
+    pub(crate) fn from_row(row: &Row) -> rusqlite::Result<Project> {
+        Ok(Project { id: row.get("id")?, name: row.get("name")?, path: row.get("path")? })
+    }
+}
+
+impl Store {
+    pub fn add_project(&self, name: &str, path: &str) -> Result<Project> {
+        let (name, path) = (name.trim(), path.trim());
+        if name.is_empty() {
+            return Err(Error::Invalid("project name is empty".into()));
+        }
+        let key = path_key(path);
+        if !is_absolute(&key) {
+            return Err(Error::Invalid(format!("project path `{path}` is not absolute")));
+        }
+        if let Some(real) = real_key(path)
+            && self.list_projects()?.iter().any(|p| real_key(&p.path).as_ref() == Some(&real))
+        {
+            return Err(Error::DuplicateProject(path.to_owned()));
+        }
+        self.conn
+            .execute(
+                "INSERT INTO projects (name, path, path_key) VALUES (?1, ?2, ?3)",
+                params![name, path, key],
+            )
+            .map_err(|e| match e.sqlite_error_code() {
+                Some(ErrorCode::ConstraintViolation) => Error::DuplicateProject(path.to_owned()),
+                _ => Error::Db(e),
+            })?;
+        Ok(Project {
+            id: self.conn.last_insert_rowid(),
+            name: name.to_owned(),
+            path: path.to_owned(),
+        })
+    }
+
+    pub fn list_projects(&self) -> Result<Vec<Project>> {
+        let mut stmt = self.conn.prepare("SELECT id, name, path FROM projects ORDER BY id")?;
+        let rows = stmt.query_map([], Project::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Finds the project whose folder is `path` or its closest ancestor. Links
+    /// are followed only when the path as written matches nothing.
+    pub fn resolve_project(&self, path: &str) -> Result<Project> {
+        let projects = self.list_projects()?;
+        let closest = |path: &str, key_of: &dyn Fn(&str) -> Option<String>| {
+            let key = key_of(path)?;
+            projects
+                .iter()
+                .filter_map(|p| Some((key_of(&p.path)?, p)))
+                .filter(|(folder, _)| contains(folder, &key))
+                .max_by_key(|(folder, _)| folder.len())
+                .map(|(_, p)| p.clone())
+        };
+        closest(path, &|p| Some(path_key(p)))
+            .or_else(|| closest(path, &real_key))
+            .ok_or_else(|| Error::UnknownProject(path.to_owned()))
+    }
+}
