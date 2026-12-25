@@ -300,13 +300,18 @@ fn command(program: Program, args: &[&str], _root: &Path) -> Result<CommandBuild
     Ok(command)
 }
 
-/// How each tool goes on with an earlier conversation. The id reaches a shell,
-/// so it may only hold harmless characters.
-fn resume_args(program: Program, id: &str) -> Result<Vec<&str>> {
+/// The id reaches a shell, so it may only hold harmless characters.
+pub(crate) fn check_id(id: &str) -> Result<()> {
     let harmless = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     if id.is_empty() || id.starts_with('-') || !id.chars().all(harmless) {
         return Err(Error::Terminal("this conversation has an unknown kind of id".into()));
     }
+    Ok(())
+}
+
+/// How each tool goes on with an earlier conversation.
+fn resume_args(program: Program, id: &str) -> Result<Vec<&str>> {
+    check_id(id)?;
     match program {
         Program::Claude => Ok(vec!["--resume", id]),
         Program::Codex => Ok(vec!["resume", id]),

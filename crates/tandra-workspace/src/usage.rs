@@ -68,7 +68,7 @@ pub fn usage(program: Program, folder: &Path) -> Result<Vec<Limit>> {
 }
 
 #[cfg(windows)]
-fn tool(program: Program, args: &[&str]) -> Result<Command> {
+pub(crate) fn tool(program: Program, args: &[&str]) -> Result<Command> {
     let name = cli_name(program).unwrap_or_default();
     let path = crate::terminal::search_path();
     let file = crate::find_in(&path, &[&format!("{name}.exe"), &format!("{name}.cmd")])
@@ -80,7 +80,7 @@ fn tool(program: Program, args: &[&str]) -> Result<Command> {
 
 /// Uses a login shell for the same reason as the terminals do.
 #[cfg(unix)]
-fn tool(program: Program, args: &[&str]) -> Result<Command> {
+pub(crate) fn tool(program: Program, args: &[&str]) -> Result<Command> {
     let name = cli_name(program).unwrap_or_default();
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
     let mut command = Command::new(shell);
@@ -89,12 +89,7 @@ fn tool(program: Program, args: &[&str]) -> Result<Command> {
 }
 
 fn ask(mut command: Command, program: Program, limit: Duration) -> Result<Vec<Limit>> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
+    hide_window(&mut command);
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -154,28 +149,38 @@ fn next_line(lines: &Receiver<String>, end: Instant) -> Option<String> {
 /// Gives the program a moment to end by itself, then ends it.
 fn stop(mut child: Child) -> Option<ExitStatus> {
     drop(child.stdin.take());
-    let end = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < end {
+    let give_up = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < give_up {
         match child.try_wait() {
             Ok(None) => {}
             ended => return ended.ok().flatten(),
         }
         thread::sleep(Duration::from_millis(20));
     }
-    // A `.cmd` file starts the real program as its child.
+    end(child);
+    None
+}
+
+/// Without this, a console window would flash up.
+pub(crate) fn hide_window(_command: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let _ = Command::new("taskkill.exe")
-            .args(["/T", "/F", "/PID", &child.id().to_string()])
-            .creation_flags(0x0800_0000)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        _command.creation_flags(CREATE_NO_WINDOW);
+    }
+}
+
+pub(crate) fn end(mut child: Child) {
+    // A `.cmd` file starts the real program as its child.
+    if cfg!(windows) {
+        let mut command = Command::new("taskkill.exe");
+        command.args(["/T", "/F", "/PID", &child.id().to_string()]);
+        hide_window(&mut command);
+        let _ = command.stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
     let _ = child.kill();
     let _ = child.wait();
-    None
 }
 
 fn text(value: &Value) -> Option<String> {
@@ -275,21 +280,21 @@ fn antigravity(lines: &[String]) -> Option<Vec<Limit>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
     use std::time::Instant;
 
     use super::*;
 
     #[cfg(windows)]
-    fn tool(folder: &Path, script: &str) -> Command {
+    pub(crate) fn tool(folder: &Path, script: &str) -> Command {
         let file = folder.join("tool & co.cmd");
         fs::write(&file, format!("@echo off\r\n{script}\r\n")).unwrap();
         crate::terminal::std_command(&file)
     }
 
     #[cfg(unix)]
-    fn tool(folder: &Path, script: &str) -> Command {
+    pub(crate) fn tool(folder: &Path, script: &str) -> Command {
         let file = folder.join("tool");
         fs::write(&file, script).unwrap();
         let mut command = Command::new("sh");

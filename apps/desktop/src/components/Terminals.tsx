@@ -5,11 +5,12 @@ import { useEffect, useRef, useState } from 'react'
 import { type Conversation, copyText, openTerminal, pasteText, type Program } from '../api'
 import { useSlider } from '../hooks'
 import { describeError, useTexts } from '../i18n'
-import { useDark, useSettings } from '../settings'
+import { type Palette, useDark, useSettings } from '../settings'
 import { Icon } from './Icon'
 import { useMenu } from './Menu'
 
-const PROGRAMS: Program[] = ['claude', 'codex', 'antigravity', 'shell']
+/** They are used in chats, but some things only work in a terminal. */
+const TOOLS: Program[] = ['claude', 'codex', 'antigravity']
 
 type Tab = { key: number; program: Program; resume?: string; ended: boolean }
 
@@ -20,10 +21,13 @@ export function Terminals(props: {
   resume: { conversation: Conversation } | undefined
   /** Gets the number of programs that run now. */
   onLive: (count: number) => void
+  /** Gets the conversations that go on here: the tool and the id. */
+  onConversations: (keys: string[]) => void
 }) {
   const { projectId, active, onLive } = props
   const t = useTexts()
   const slider = useSlider<HTMLDivElement>()
+  const openMenu = useMenu()
   const [tabs, setTabs] = useState<Tab[]>([])
   const [current, setCurrent] = useState(0)
   const nextKey = useRef(1)
@@ -66,6 +70,33 @@ export function Terminals(props: {
 
   const running = tabs.filter((tab) => !tab.ended).length
   useEffect(() => onLive(running), [onLive, running])
+  const { onConversations } = props
+  useEffect(() => {
+    const open = tabs.filter((tab) => tab.resume && !tab.ended)
+    onConversations(open.map((tab) => `${tab.program} ${tab.resume}`))
+  }, [onConversations, tabs])
+
+  const more = (
+    <button
+      className="more"
+      aria-label={t.toolsInTerminal}
+      title={t.toolsInTerminal}
+      aria-haspopup="menu"
+      onClick={(e) =>
+        openMenu(
+          e,
+          TOOLS.map((program) => ({
+            label: t.inTerminal(t.programs[program]),
+            icon: program,
+            run: () => start(program),
+          })),
+        )
+      }
+    >
+      {tabs.length === 0 && t.toolsInTerminal}
+      <Icon name="down" size={13} />
+    </button>
+  )
 
   return (
     <div className="terminals panel" role="region" aria-label={t.terminals}>
@@ -73,15 +104,14 @@ export function Terminals(props: {
         <div className="launch">
           <p>{t.noTerminals}</p>
           <div className="launchers">
-            {PROGRAMS.map((program) => (
-              <button key={program} className={`launcher ${program}`} onClick={() => start(program)}>
-                <span className="tool">
-                  <Icon name={program} size={22} />
-                </span>
-                {t.programs[program]}
-              </button>
-            ))}
+            <button className="launcher shell" onClick={() => start('shell')}>
+              <span className="tool">
+                <Icon name="shell" size={22} />
+              </span>
+              {t.programs.shell}
+            </button>
           </div>
+          {more}
         </div>
       ) : (
         <div className="terminal-bar">
@@ -107,17 +137,11 @@ export function Terminals(props: {
             ))}
           </div>
           <div className="start" role="group" aria-label={t.startTool}>
-            {PROGRAMS.map((program) => (
-              <button
-                key={program}
-                className={program}
-                title={t.programs[program]}
-                onClick={() => start(program)}
-              >
-                <Icon name="plus" size={12} />
-                <span className="name">{t.programs[program]}</span>
-              </button>
-            ))}
+            <button className="shell" title={t.programs.shell} onClick={() => start('shell')}>
+              <Icon name="plus" size={12} />
+              <span className="name">{t.programs.shell}</span>
+            </button>
+            {more}
           </div>
         </div>
       )}
@@ -146,7 +170,7 @@ function Screen(props: {
   const element = useRef<HTMLDivElement>(null)
   const screen = useRef<Xterm>(null)
   const resize = useRef(() => {})
-  const { fontSize } = useSettings()
+  const { fontSize, palette } = useSettings()
   const dark = useDark()
   const openMenu = useMenu()
   const [error, setError] = useState<unknown>()
@@ -160,7 +184,7 @@ function Screen(props: {
       fontFamily: '"Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", monospace',
       fontSize,
       scrollback: 10_000,
-      theme: dark ? DARK : LIGHT,
+      theme: terminalTheme(palette, dark),
     })
     const fit = new FitAddon()
     xterm.loadAddon(fit)
@@ -221,10 +245,10 @@ function Screen(props: {
 
   useEffect(() => {
     const { options } = screen.current!
-    options.theme = dark ? DARK : LIGHT
+    options.theme = terminalTheme(palette, dark)
     options.fontSize = fontSize
     resize.current()
-  }, [dark, fontSize])
+  }, [dark, fontSize, palette])
 
   const menu = (e: React.MouseEvent) => {
     const xterm = screen.current!
@@ -270,18 +294,7 @@ function isClipboardKey(e: KeyboardEvent, hasSelection: boolean): boolean {
   return e.code === 'KeyV' || (e.code === 'KeyC' && hasSelection)
 }
 
-const DARK: ITheme = {
-  background: '#141a18',
-  foreground: '#dfe5e1',
-  cursor: '#e8a33d',
-  selectionBackground: '#3d5a51',
-}
-
-const LIGHT: ITheme = {
-  background: '#ffffff',
-  foreground: '#26302c',
-  cursor: '#a8620c',
-  selectionBackground: '#c5dbd3',
+const LIGHT_ANSI: ITheme = {
   black: '#26302c',
   red: '#b3261e',
   green: '#1f7a45',
@@ -298,4 +311,31 @@ const LIGHT: ITheme = {
   brightMagenta: '#9d4bae',
   brightCyan: '#1a8292',
   brightWhite: '#3c4743',
+}
+
+const TERMINAL_THEMES: Record<Palette, { dark: ITheme; light: ITheme }> = {
+  indigo: {
+    dark: { background: '#13161c', foreground: '#e2e6ee', cursor: '#818cf8', selectionBackground: '#343c63' },
+    light: { background: '#ffffff', foreground: '#1f2430', cursor: '#4f46e5', selectionBackground: '#dfe3fc', ...LIGHT_ANSI },
+  },
+  terracotta: {
+    dark: { background: '#181513', foreground: '#e7e2dc', cursor: '#f09a60', selectionBackground: '#4d3324' },
+    light: { background: '#ffffff', foreground: '#28231f', cursor: '#c2571a', selectionBackground: '#f4dfd0', ...LIGHT_ANSI },
+  },
+  steel: {
+    dark: { background: '#0f141b', foreground: '#e2e8ee', cursor: '#60a5fa', selectionBackground: '#26446a' },
+    light: { background: '#ffffff', foreground: '#1f2328', cursor: '#2563eb', selectionBackground: '#cfe6ff', ...LIGHT_ANSI },
+  },
+  violet: {
+    dark: { background: '#15141c', foreground: '#e6e4ed', cursor: '#a78bfa', selectionBackground: '#3d335c' },
+    light: { background: '#ffffff', foreground: '#211e29', cursor: '#6d4aff', selectionBackground: '#e2dcff', ...LIGHT_ANSI },
+  },
+  forest: {
+    dark: { background: '#141a18', foreground: '#dfe5e1', cursor: '#e8a33d', selectionBackground: '#3d5a51' },
+    light: { background: '#ffffff', foreground: '#26302c', cursor: '#a8620c', selectionBackground: '#c5dbd3', ...LIGHT_ANSI },
+  },
+}
+
+function terminalTheme(palette: Palette, dark: boolean): ITheme {
+  return dark ? TERMINAL_THEMES[palette].dark : TERMINAL_THEMES[palette].light
 }

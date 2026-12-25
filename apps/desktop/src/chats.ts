@@ -1,0 +1,257 @@
+import {
+  type Answer,
+  type Ask,
+  type Chat,
+  type ChatEvent,
+  type ChatText,
+  type ChatTool,
+  openChat,
+  type Setting,
+  type Subscription,
+} from './api'
+
+export type Item = ({ kind: 'text' } & ChatText) | ({ kind: 'tool' } & ChatTool)
+
+export type ChatState = {
+  items: Item[]
+  asks: Ask[]
+  /** The agent works, or waits for an answer. */
+  busy: boolean
+  ready: boolean
+  /** The tool has ended. */
+  closed: boolean
+  error: unknown
+  conversation: string | null
+  settings: Setting[]
+  /** What the user has written but not sent. */
+  draft: string
+}
+
+export const START: ChatState = {
+  items: [],
+  asks: [],
+  busy: false,
+  ready: false,
+  closed: false,
+  error: undefined,
+  conversation: null,
+  settings: [],
+  draft: '',
+}
+
+/** Begins the ids of messages from the user in this window. */
+const SENT = 'sent-'
+
+/** All that has happened at once, which can be a whole conversation. */
+export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
+  const state = { ...before, items: [...before.items] }
+  const { items } = state
+  const places = new Map(items.map((item, i) => [item.id, i]))
+  const put = (item: Item) => {
+    const at = places.get(item.id) ?? items.length
+    places.set(item.id, at)
+    items[at] = item
+  }
+  const get = (id: string) => items[places.get(id) ?? -1]
+  /** Nothing runs and nothing is asked any more. */
+  const rest = () => {
+    state.busy = false
+    state.asks = []
+    items.forEach((item, i) => {
+      if (item.kind === 'tool' && item.state === 'running') items[i] = { ...item, state: 'done' }
+    })
+  }
+  /** Gives the last message back if the tool has not reacted to it. */
+  const takeBack = () => {
+    const last = items.at(-1)
+    if (last?.kind !== 'text' || !last.id.startsWith(SENT)) return
+    items.pop()
+    places.delete(last.id)
+    state.draft = [last.text, state.draft].filter(Boolean).join('\n')
+  }
+  for (const event of events) {
+    switch (event.type) {
+      case 'ready':
+        state.ready = true
+        state.conversation = event.conversation ?? state.conversation
+        break
+      case 'working':
+        state.busy = true
+        break
+      case 'text': {
+        const { id, role, append } = event
+        const old = get(id)
+        const start = append && old?.kind === 'text' ? old.text : ''
+        put({ kind: 'text', id, role, text: start + event.text })
+        break
+      }
+      case 'tool': {
+        const item = get(event.id)
+        const old = item?.kind === 'tool' ? item : undefined
+        put({
+          kind: 'tool',
+          id: event.id,
+          title: event.title ?? old?.title ?? '',
+          detail: event.detail ?? old?.detail ?? null,
+          output: event.output ?? old?.output ?? null,
+          state: event.state ?? old?.state ?? 'running',
+        })
+        break
+      }
+      case 'output': {
+        const old = get(event.id)
+        // A program can print without end, and only the last part matters then.
+        if (old?.kind === 'tool') put({ ...old, output: ((old.output ?? '') + event.text).slice(-20_000) })
+        break
+      }
+      case 'settings':
+        state.settings = event.settings
+        break
+      case 'problem':
+        state.error = event.error
+        break
+      case 'ask':
+        state.asks = [...state.asks, event]
+        break
+      case 'answered':
+        state.asks = state.asks.filter((ask) => ask.id !== event.id)
+        break
+      case 'unsent':
+        rest()
+        takeBack()
+        break
+      case 'idle':
+        rest()
+        state.error = event.error ?? undefined
+        break
+      case 'closed':
+        if (state.busy) takeBack()
+        rest()
+        state.closed = true
+        state.error = event.error ?? undefined
+    }
+  }
+  return state
+}
+
+type Entry = { tool: Subscription; state: ChatState; chat: Chat }
+
+/**
+ * The chats of one project. They live outside of the views, because the same
+ * one can be seen on both sides, and goes on while another tab is in front.
+ */
+export class Chats {
+  private all = new Map<string, Entry>()
+  private listeners = new Set<() => void>()
+  private sent = 0
+
+  constructor(private projectId: number) {}
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => void this.listeners.delete(listener)
+  }
+
+  state = (key: string) => this.all.get(key)?.state
+
+  /** Does nothing if it is open already. */
+  open(key: string, tool: Subscription, resume: string | null) {
+    if (this.all.has(key)) return
+    const chat = openChat(this.projectId, tool, resume, (events) => {
+      if (this.all.get(key)?.chat === chat) this.change(key, (state) => reduce(state, events))
+    })
+    this.all.set(key, { tool, chat, state: { ...START, conversation: resume } })
+    this.tell()
+    chat.opened.catch((error) => this.fail(key, chat, error, true))
+  }
+
+  /** Starts the tool again, with the conversation as it was. */
+  reopen(key: string) {
+    const entry = this.all.get(key)
+    if (!entry) return
+    this.close(key)
+    this.open(key, entry.tool, entry.state.conversation)
+    this.write(key, entry.state.draft)
+  }
+
+  send(key: string, text: string) {
+    const entry = this.all.get(key)
+    if (!entry) return
+    const id = `${SENT}${++this.sent}`
+    this.change(key, (state) => ({
+      ...state,
+      busy: true,
+      draft: '',
+      error: undefined,
+      items: [...state.items, { kind: 'text', id, role: 'user', text }],
+    }))
+    entry.chat.send(text).catch((error) => this.fail(key, entry.chat, error))
+  }
+
+  write(key: string, draft: string) {
+    this.change(key, (state) => ({ ...state, draft }))
+  }
+
+  prepare(key: string) {
+    const entry = this.all.get(key)
+    if (entry?.state.settings.length !== 0 || entry.state.closed) return
+    entry.chat.prepare().catch((error) => this.fail(key, entry.chat, error))
+  }
+
+  /** The tool says afterwards what it has really become. */
+  set(key: string, id: string, value: string) {
+    const entry = this.all.get(key)
+    if (!entry) return
+    const settings = entry.state.settings.map((s) => (s.id === id ? { ...s, value } : s))
+    this.change(key, (state) => ({ ...state, settings, error: undefined }))
+    entry.chat.set(id, value).catch((error) => this.fail(key, entry.chat, error))
+  }
+
+  answer(key: string, ask: string, answer: Answer) {
+    const entry = this.all.get(key)
+    entry?.chat.answer(ask, answer).catch((error) => this.fail(key, entry.chat, error))
+  }
+
+  interrupt(key: string) {
+    const entry = this.all.get(key)
+    entry?.chat.interrupt().catch((error) => this.fail(key, entry.chat, error))
+  }
+
+  close(key: string): Promise<unknown> {
+    const entry = this.all.get(key)
+    if (!entry) return Promise.resolve()
+    this.all.delete(key)
+    this.tell()
+    return entry.chat.close()
+  }
+
+  /** Closes those that no tab shows any more. */
+  keepOnly(keys: string[]) {
+    for (const key of [...this.all.keys()]) if (!keys.includes(key)) this.close(key)
+  }
+
+  /** The open chat that uses this conversation. */
+  find(tool: Subscription, conversation: string): string | undefined {
+    for (const [key, entry] of this.all) {
+      if (entry.tool === tool && entry.state.conversation === conversation) return key
+    }
+  }
+
+  working = () => [...this.all.values()].filter(({ state }) => state.busy).length
+
+  private fail(key: string, chat: Chat, error: unknown, closed = false) {
+    if (this.all.get(key)?.chat !== chat) return
+    this.change(key, (state) => ({ ...state, busy: false, closed: state.closed || closed, error }))
+  }
+
+  private change(key: string, next: (state: ChatState) => ChatState) {
+    const entry = this.all.get(key)
+    if (!entry) return
+    this.all.set(key, { ...entry, state: next(entry.state) })
+    this.tell()
+  }
+
+  private tell() {
+    for (const listener of [...this.listeners]) listener()
+  }
+}

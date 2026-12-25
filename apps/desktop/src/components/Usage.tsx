@@ -4,8 +4,6 @@ import { describeError, resetTime, timeAgo, useTexts } from '../i18n'
 import { Icon } from './Icon'
 
 const SUBSCRIPTIONS: Subscription[] = ['claude', 'codex', 'antigravity']
-/** Antigravity's maker has not clearly allowed other programs to ask regularly. */
-const AUTOMATIC: Subscription[] = ['claude', 'codex']
 const UPDATE_MS = 10 * 60_000
 
 type Answer = { limits?: Limit[]; error?: unknown; at?: string; loading: boolean }
@@ -34,7 +32,7 @@ export function useUsage(active: boolean, refresh: number): Usage {
   }, [])
   useEffect(() => {
     if (!active) return
-    for (const s of AUTOMATIC) {
+    for (const s of SUBSCRIPTIONS) {
       if (Date.now() - (asked.current[s] ?? -Infinity) >= UPDATE_MS) ask(s)
     }
   }, [active, refresh, ask])
@@ -62,9 +60,7 @@ function Subscribed(props: { name: string; answer: Answer | undefined; onAsk: ()
     ? t.usageLoading
     : answer?.at
       ? t.usageAt(timeAgo(answer.at, t))
-      : answer
-        ? ''
-        : t.usageOnRequest
+      : ''
   return (
     <div role="group" aria-label={name} className="subscription">
       <header>

@@ -1,0 +1,306 @@
+import {
+  type KeyboardEvent,
+  memo,
+  useDeferredValue,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
+import type { Answer, Ask, Project, Subscription } from '../api'
+import { type Chats, type Item, START } from '../chats'
+import { describeError, useTexts } from '../i18n'
+import { Icon } from './Icon'
+import { MarkdownPage } from './Preview'
+
+/** Older ones are drawn when they are asked for. */
+const STEP = 100
+
+export function ChatView(props: {
+  project: Project
+  chats: Chats
+  /** Names the chat in `chats`. */
+  id: string
+  tool: Subscription
+  resume: string | null
+  visible: boolean
+  onOpenFile: (path: string) => void
+  /** Something was written, so the tab must not make room for another one. */
+  onUse: () => void
+}) {
+  const { chats, id, tool, resume } = props
+  const t = useTexts()
+  const chat = useSyncExternalStore(chats.subscribe, () => chats.state(id)) ?? START
+  const [count, setCount] = useState(STEP)
+  const text = chat.draft
+  const list = useRef<HTMLDivElement>(null)
+  const flow = useRef<HTMLDivElement>(null)
+  const input = useRef<HTMLTextAreaElement>(null)
+  const lastTop = useRef(0)
+  /** Whether the end is in sight, which then stays in sight. */
+  const atEnd = useRef(true)
+
+  useEffect(() => chats.open(id, tool, resume), [chats, id, tool, resume])
+  useEffect(() => {
+    if (props.visible && !resume) input.current?.focus()
+  }, [props.visible, resume])
+  // Also when a text gets its final height later, or the panel its size.
+  useEffect(() => {
+    const observer = new ResizeObserver(() => {
+      if (atEnd.current) list.current!.scrollTop = list.current!.scrollHeight
+    })
+    observer.observe(list.current!)
+    observer.observe(flow.current!)
+    return () => observer.disconnect()
+  }, [])
+
+  const send = () => {
+    if (!text.trim() || chat.busy || chat.closed) return
+    atEnd.current = true
+    chats.send(id, text)
+  }
+  const keys = (e: KeyboardEvent) => {
+    // Enter also accepts a word of an input method, and must not send then.
+    if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
+    e.preventDefault()
+    send()
+  }
+  const hidden = Math.max(0, chat.items.length - count)
+  const name = t.programs[tool]
+  return (
+    <div className={`chat ${tool}`}>
+      <div
+        className="messages"
+        ref={list}
+        role="log"
+        aria-label={t.chatWith(name)}
+        tabIndex={0}
+        onScroll={({ currentTarget: e }) => {
+          const near = e.scrollHeight - e.scrollTop - e.clientHeight < 40
+          // Text that arrives also moves the end away. Only the user goes up.
+          if (near) atEnd.current = true
+          else if (e.scrollTop < lastTop.current) atEnd.current = false
+          lastTop.current = e.scrollTop
+        }}
+      >
+        <div className="flow" ref={flow}>
+          {hidden > 0 && (
+            <button className="earlier" onClick={() => setCount(count + STEP)}>
+              {t.showEarlier(hidden)}
+            </button>
+          )}
+          {chat.items.length === 0 && !chat.closed && chat.error === undefined && (
+            <div className="blank">
+              <Icon name={tool} size={36} />
+              <p>{chat.ready ? t.chatStart(name) : t.chatOpening(name)}</p>
+            </div>
+          )}
+          {chat.items.slice(hidden).map((item) => (
+            <Message key={item.id} item={item} project={props.project} onOpenFile={props.onOpenFile} />
+          ))}
+          {chat.asks.map((ask) => (
+            <Question key={ask.id} ask={ask} onAnswer={(answer) => chats.answer(id, ask.id, answer)} />
+          ))}
+          {chat.busy && chat.asks.length === 0 && (
+            <p className="working" role="status">
+              {t.chatWorking(name)}
+            </p>
+          )}
+          {chat.error !== undefined && (
+            <p role="alert" className="error">
+              {typeof chat.error === 'string' ? chat.error : describeError(chat.error, t)}
+            </p>
+          )}
+          {(chat.closed || (chat.error !== undefined && !chat.ready)) && (
+            <div className="ended">
+              <p>{t.chatHelp(name)}</p>
+              <button onClick={() => chats.reopen(id)}>
+                <Icon name="refresh" size={14} />
+                {t.chatAgain}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="composer">
+        <textarea
+          ref={input}
+          rows={Math.min(8, text.split('\n').length)}
+          aria-label={t.message}
+          placeholder={t.messageHint(name)}
+          value={text}
+          disabled={chat.closed}
+          onFocus={() => chats.prepare(id)}
+          onChange={(e) => {
+            chats.write(id, e.target.value)
+            props.onUse()
+          }}
+          onKeyDown={keys}
+        />
+        {chat.busy ? (
+          <button aria-label={t.stop} title={t.stop} onClick={() => chats.interrupt(id)}>
+            <Icon name="stop" />
+          </button>
+        ) : (
+          <button
+            className="primary"
+            aria-label={t.send}
+            title={t.send}
+            disabled={!text.trim() || chat.closed}
+            onClick={send}
+          >
+            <Icon name="send" />
+          </button>
+        )}
+      </div>
+      <div className="choices">
+        {chat.settings.map(({ id: setting, kind, value, options }) => (
+          <label key={setting}>
+            {t.settingKinds[kind]}
+            <select value={value} onChange={(e) => chats.set(id, setting, e.target.value)}>
+              {options.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {(kind !== 'model' && t.settingValues[option.value]) || option.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+const Message = memo((props: { item: Item; project: Project; onOpenFile: (path: string) => void }) => {
+  const { item, project } = props
+  const t = useTexts()
+  // Drawing Markdown again for each piece must not hold up the typing.
+  const text = useDeferredValue(item.kind === 'text' ? item.text : '')
+  if (item.kind === 'tool') {
+    return (
+      <details className={`step ${item.state}`}>
+        <summary>
+          <Icon name={item.state === 'failed' ? 'close' : item.state === 'done' ? 'check' : 'code'} size={13} />
+          <span className="name">{item.title}</span>
+          <small>{t.toolStates[item.state]}</small>
+        </summary>
+        {item.title.includes('\n') && <pre>{item.title}</pre>}
+        {item.detail && <Changes text={item.detail} />}
+        {item.output && <pre>{item.output}</pre>}
+      </details>
+    )
+  }
+  if (item.role === 'user') return <p className="said">{item.text}</p>
+  const page = (
+    <MarkdownPage projectId={project.id} path="" root={project.path} text={text} onOpen={props.onOpenFile} />
+  )
+  if (item.role === 'agent') return page
+  return (
+    <details className="step">
+      <summary>{t.thoughts}</summary>
+      {page}
+    </details>
+  )
+})
+
+/** Lines that begin with a sign are colored, like in a diff. */
+const Changes = ({ text }: { text: string }) => (
+  <pre>
+    {text.split('\n').map((line, i) => (
+      <span key={i} className={line[0] === '+' ? 'added' : line[0] === '-' ? 'removed' : undefined}>
+        {line}
+        {'\n'}
+      </span>
+    ))}
+  </pre>
+)
+
+function Question(props: { ask: Ask; onAnswer: (answer: Answer) => void }) {
+  const { ask, onAnswer } = props
+  const t = useTexts()
+  const [chosen, setChosen] = useState<Record<string, string[]>>({})
+  const [own, setOwn] = useState<Record<string, string>>({})
+  const [done, setDone] = useState(false)
+  const answer = (choice: Answer['choice'], answers: Answer['answers'] = {}) => {
+    setDone(true)
+    onAnswer({ choice, answers })
+  }
+  const answers = Object.fromEntries(
+    ask.questions.map(({ id }) => {
+      const text = own[id]?.trim()
+      return [id, [...(chosen[id] ?? []), ...(text ? [text] : [])]]
+    }),
+  )
+  const complete = ask.questions.every(({ id }) => answers[id]!.length > 0)
+  const toggle = (id: string, option: string, several: boolean) => {
+    const now = chosen[id] ?? []
+    const rest = now.filter((other) => other !== option)
+    const next = rest.length < now.length ? rest : several ? [...now, option] : [option]
+    setChosen({ ...chosen, [id]: next })
+  }
+  return (
+    <div className="ask" role="group" aria-label={t.askTitles[ask.title]}>
+      <h4>{t.askTitles[ask.title]}</h4>
+      {ask.detail && <Changes text={ask.detail} />}
+      {ask.questions.map(({ id, text, options, several, secret }) => (
+        <fieldset key={id}>
+          <legend>{text}</legend>
+          {options.map(({ label, description }) => (
+            <button
+              key={label}
+              title={description ?? undefined}
+              aria-pressed={!!chosen[id]?.includes(label)}
+              onClick={() => toggle(id, label, several)}
+            >
+              {label}
+              {description && <small>{description}</small>}
+            </button>
+          ))}
+          <input
+            type={secret ? 'password' : 'text'}
+            autoComplete="off"
+            aria-label={t.ownAnswer}
+            placeholder={t.ownAnswer}
+            value={own[id] ?? ''}
+            onChange={(e) => setOwn({ ...own, [id]: e.target.value })}
+          />
+        </fieldset>
+      ))}
+      {ask.choices.includes('allow_always') && (
+        <div className="always">
+          {t.alwaysMeans}
+          <ul>
+            {ask.always.map(({ what, place }, i) => (
+              <li key={i}>
+                <code>{t.grants[what] ?? what.replace(/^addDirectories: /, t.useFolder)}</code> {t.places[place] ?? place}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <footer>
+        {ask.questions.length > 0 ? (
+          <>
+            <button className="primary" disabled={done || !complete} onClick={() => answer('allow', answers)}>
+              {t.answer}
+            </button>
+            <button disabled={done} onClick={() => answer('deny')}>
+              {t.skip}
+            </button>
+          </>
+        ) : (
+          ask.choices.map((choice) => (
+            <button
+              key={choice}
+              className={choice === 'allow' ? 'primary' : undefined}
+              disabled={done}
+              onClick={() => answer(choice)}
+            >
+              {t.choices[choice]}
+            </button>
+          ))
+        )}
+      </footer>
+    </div>
+  )
+}

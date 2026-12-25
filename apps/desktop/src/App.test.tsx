@@ -1,5 +1,5 @@
 import { mockIPC } from '@tauri-apps/api/mocks'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { App } from './App'
@@ -25,6 +25,13 @@ beforeEach(() => {
     project_tasks: () => [],
     project_conversations: () => [],
     terminal_open: () => 1,
+    chat_open: () => 1,
+    chat_send: () => null,
+    chat_prepare: () => null,
+    chat_set: () => null,
+    chat_answer: () => null,
+    chat_interrupt: () => null,
+    chat_close: () => null,
     terminal_resize: () => null,
     terminal_write: () => null,
     terminal_close: () => null,
@@ -466,7 +473,7 @@ test('settings and other pages leave running terminals alone', async () => {
   render(<App />)
   await openProject('one')
   const region = within(await screen.findByRole('region', { name: '終端機' }))
-  await userEvent.click(region.getByRole('button', { name: 'Codex' }))
+  await userEvent.click(region.getByRole('button', { name: '終端機' }))
   await waitFor(() => expect(calls.some(([c]) => c === 'terminal_open')).toBe(true))
   await click('設定')
   await userEvent.click(screen.getByRole('radio', { name: '深色' }))
@@ -476,7 +483,7 @@ test('settings and other pages leave running terminals alone', async () => {
   await openProject('one')
   const count = (command: string) => calls.filter(([c]) => c === command).length
   expect([count('terminal_open'), count('terminal_close')]).toEqual([1, 0])
-  await click('關閉 Codex')
+  await click('關閉 終端機')
   await waitFor(() => expect(count('terminal_close')).toBe(1))
 })
 
@@ -518,19 +525,18 @@ test('the overview shows how much of each subscription is used', async () => {
   expect(within(panel.getByRole('group', { name: 'Codex' })).getByText('沒有安裝。')).toBeTruthy()
 })
 
-test('Antigravity is asked only on request, and the answer stays', async () => {
+test('every tool is asked by itself, and the answer stays', async () => {
   answers.subscription_usage = () => [{ window: 'week', name: null, used: 5, resets_at: null }]
   render(<App />)
   const asked = () => calls.filter(([c, a]) => c === 'subscription_usage' && a.program === 'antigravity')
   const card = async () => within(await screen.findByRole('group', { name: 'Antigravity' }))
-  await (await card()).findByText('只在你按更新時查詢。')
-  expect(asked()).toHaveLength(0)
-  await click('更新 Antigravity')
   expect(await (await card()).findByText('已用 5%')).toBeTruthy()
   await openProject('one')
   await click(/^總覽/)
   expect((await card()).getByText('已用 5%')).toBeTruthy()
   expect(asked()).toHaveLength(1)
+  await click('更新 Antigravity')
+  await waitFor(() => expect(asked()).toHaveLength(2))
 })
 
 test('an old answer stays on screen when an update fails', async () => {
@@ -568,20 +574,13 @@ test('a project lists the conversations with all tools, newest first', async () 
 })
 
 test('a conversation goes on in a terminal, and only once', async () => {
-  answers.project_conversations = () => [
-    { tool: 'codex', conversations: [chat('codex', 'id-1', 'Fix it', 1000)], error: null },
-  ]
+  answers.project_conversations = oneChat('codex')
   render(<App />)
-  await openProject('one')
-  await click('對話')
-  await click(/Fix it/)
-  // Only looking at it starts nothing.
-  expect(calls.some(([c]) => c === 'terminal_open')).toBe(false)
-  await click('在終端機接續')
+  await chatMenu('在終端機接續')
   const opened = () => calls.filter(([c]) => c === 'terminal_open').map(([, a]) => a)
   await waitFor(() => expect(opened()).toHaveLength(1))
   expect(opened()[0]).toMatchObject({ projectId: 1, program: 'codex', resume: 'id-1' })
-  await click('在終端機接續')
+  await chatMenu('在終端機接續')
   expect(opened()).toHaveLength(1)
 })
 
@@ -665,4 +664,418 @@ test('conversations can be grouped by tool, and stay that way', async () => {
   await click('對話')
   await screen.findByText('C1')
   expect(names()).toEqual(['C1', 'C2', 'X1'])
+})
+
+const oneChat = (tool: string, more = {}) => () => [
+  { tool, conversations: [chat(tool, 'id-1', 'Fix it', 1000, more)], error: null },
+]
+const chatMenu = async (item: string) => {
+  await openProject('one')
+  await click('對話')
+  const row = await screen.findByRole('button', { name: /Fix it/ })
+  await userEvent.pointer({ keys: '[MouseRight]', target: row })
+  return userEvent.click(await screen.findByRole('menuitem', { name: item }))
+}
+const deleted = () => calls.filter(([c]) => c === 'delete_conversation').map(([, a]) => a)
+
+test('a conversation is deleted only after a confirmation', async () => {
+  answers.project_conversations = oneChat('claude')
+  answers.delete_conversation = () => {
+    answers.project_conversations = () => []
+    return null
+  }
+  render(<App />)
+  await chatMenu('刪除…')
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getByText(/Fix it/)).toBeTruthy()
+  expect(dialog.getByText(/資源回收筒/)).toBeTruthy()
+  await userEvent.click(dialog.getByRole('button', { name: '取消' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(deleted()).toEqual([])
+
+  await chatMenu('刪除…')
+  await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '刪除' }))
+  await waitFor(() => expect(deleted()).toEqual([{ projectId: 1, tool: 'claude', id: 'id-1' }]))
+  await waitFor(() => expect(screen.queryByText('Fix it')).toBeNull())
+})
+
+test('a deleted conversation is gone even if the list is out of date', async () => {
+  answers.project_conversations = oneChat('codex')
+  answers.delete_conversation = () => null
+  render(<App />)
+  await chatMenu('刪除…')
+  await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '刪除' }))
+  await waitFor(() => expect(screen.queryByText('Fix it')).toBeNull())
+})
+
+test('a deletion that cannot be undone says so, and a failure is shown', async () => {
+  answers.project_conversations = oneChat('codex')
+  answers.delete_conversation = () => {
+    throw { code: 'delete', detail: 'busy' }
+  }
+  render(<App />)
+  await chatMenu('刪除…')
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getByText(/無法復原/)).toBeTruthy()
+  await userEvent.click(dialog.getByRole('button', { name: '刪除' }))
+  expect((await screen.findByRole('alert')).textContent).toMatch(/無法刪除.*busy/)
+  expect(screen.getByRole('button', { name: /Fix it/ })).toBeTruthy()
+})
+
+test('the menu of a conversation continues it and copies the command', async () => {
+  answers.project_conversations = oneChat('antigravity')
+  let copied = ''
+  answers['plugin:clipboard-manager|write_text'] = (args) => {
+    copied = String(args.text)
+    return null
+  }
+  render(<App />)
+  await chatMenu('複製接續指令')
+  await waitFor(() => expect(copied).toBe('agy --conversation id-1'))
+  await chatMenu('在終端機接續')
+  await waitFor(() => expect(calls.some(([c, a]) => c === 'terminal_open' && a.resume === 'id-1')).toBe(true))
+})
+
+test('a conversation of the Antigravity app cannot be deleted here', async () => {
+  answers.project_conversations = oneChat('antigravity', { origin: 'desktop', resumable: false })
+  render(<App />)
+  await openProject('one')
+  await click('對話')
+  const row = await screen.findByRole('button', { name: /Fix it/ })
+  await userEvent.pointer({ keys: '[MouseRight]', target: row })
+  const item = await screen.findByRole<HTMLButtonElement>('menuitem', { name: '刪除…' })
+  expect(item.disabled).toBe(true)
+})
+
+const manyFiles = () => {
+  answers.project_dir = () => ['a.txt', 'b.txt', 'docs/x.md'].map((p) => entry(p))
+  answers.project_file = ({ path }) => ({ kind: 'text', text: `content of ${path}`, truncated: false })
+}
+const listed = (name: string) =>
+  within(document.querySelector<HTMLElement>('.browse')!).findByTitle(name)
+const side = (n: number) => within(screen.getAllByRole('region', { name: /^編輯區/ })[n]!)
+const tabNames = (n: number) =>
+  side(n)
+    .getAllByRole('tab')
+    .map((tab) => tab.textContent)
+const tabMenu = async (tab: string, item: string) => {
+  await userEvent.pointer({ keys: '[MouseRight]', target: side(0).getByRole('tab', { name: tab }) })
+  await userEvent.click(await screen.findByRole('menuitem', { name: item }))
+}
+
+test('files open in tabs, and a double click keeps one', async () => {
+  manyFiles()
+  render(<App />)
+  await openProject('one')
+  await userEvent.click(await listed('a.txt'))
+  await userEvent.click(await listed('b.txt'))
+  expect(tabNames(0)).toEqual(['b.txt'])
+  await userEvent.dblClick(await listed('b.txt'))
+  await userEvent.click(await listed('a.txt'))
+  expect(tabNames(0)).toEqual(['b.txt', 'a.txt'])
+  expect(await side(0).findByText('content of a.txt')).toBeTruthy()
+  await userEvent.click(side(0).getByRole('tab', { name: 'b.txt' }))
+  // The list shows which file is in front.
+  expect((await listed('b.txt')).getAttribute('aria-current')).toBe('true')
+  await userEvent.click(side(0).getByRole('button', { name: '關閉 b.txt' }))
+  expect(tabNames(0)).toEqual(['a.txt'])
+  await userEvent.click(side(0).getByRole('button', { name: '關閉 a.txt' }))
+  expect(screen.getByText('選一個檔案來看，或是開始新對話。')).toBeTruthy()
+})
+
+test('two files can be seen side by side', async () => {
+  manyFiles()
+  render(<App />)
+  await openProject('one')
+  await userEvent.dblClick(await listed('a.txt'))
+  await userEvent.dblClick(await listed('b.txt'))
+  await tabMenu('a.txt', '在另一側開啟')
+  expect([tabNames(0), tabNames(1)]).toEqual([['a.txt', 'b.txt'], ['a.txt']])
+  expect(await side(0).findByText('content of b.txt')).toBeTruthy()
+  expect(await side(1).findByText('content of a.txt')).toBeTruthy()
+  // A click into one side makes it the one where files open.
+  await userEvent.click(side(0).getByText('content of b.txt'))
+  await userEvent.dblClick(await listed('x.md'))
+  expect(tabNames(0)).toEqual(['a.txt', 'b.txt', 'x.md'])
+  await tabMenu('x.md', '關閉其他')
+  expect(tabNames(0)).toEqual(['x.md'])
+  await userEvent.click(side(1).getByRole('button', { name: '關閉 a.txt' }))
+  expect(screen.getAllByRole('region', { name: /^編輯區/ })).toHaveLength(1)
+})
+
+test('closing one side leaves the other as it is', async () => {
+  manyFiles()
+  render(<App />)
+  await openProject('one')
+  await userEvent.dblClick(await listed('x.md'))
+  await tabMenu('x.md', '在另一側開啟')
+  await userEvent.click(await side(1).findByRole('button', { name: '預覽' }))
+  await userEvent.click(side(0).getByRole('button', { name: '關閉 x.md' }))
+  expect(side(0).getByRole('article')).toBeTruthy()
+})
+
+test('a hidden tab does not ask for its file again and again', async () => {
+  manyFiles()
+  render(<App />)
+  await openProject('one')
+  await userEvent.dblClick(await listed('a.txt'))
+  await userEvent.dblClick(await listed('b.txt'))
+  const reads = (path: string) => calls.filter(([c, a]) => c === 'project_file' && a.path === path).length
+  const before = reads('a.txt')
+  const other = reads('b.txt')
+  await click('重新整理')
+  await waitFor(() => expect(reads('b.txt')).toBeGreaterThan(other))
+  expect(reads('a.txt')).toBe(before)
+})
+
+test('a Markdown file has a preview', async () => {
+  manyFiles()
+  const pixel = 'data:image/png;base64,AAAA'
+  answers.project_file = ({ path }) => {
+    if (path === 'docs/x.md')
+      return {
+        kind: 'text',
+        truncated: false,
+        text: '# Title\n\n<script>bad()</script>\n\n- [x] done\n\n[other](../a%20b.txt) [web](https://example.com/) [bad](javascript:alert(1))\n\n![pic](img/p.png) ![far](https://example.com/p.png)',
+      }
+    if (path === 'docs/img/p.png') return { kind: 'image', data_url: pixel }
+    return { kind: 'text', text: `content of ${path}`, truncated: false }
+  }
+  answers['plugin:opener|open_url'] = () => null
+  render(<App />)
+  await openProject('one')
+  await userEvent.click(await listed('a.txt'))
+  await side(0).findByText('content of a.txt')
+  expect(screen.queryByRole('button', { name: '預覽' })).toBeNull()
+  await userEvent.dblClick(await listed('x.md'))
+  await click('預覽')
+  const page = within(await screen.findByRole('article'))
+  expect(page.getByRole('heading', { name: 'Title' })).toBeTruthy()
+  expect(document.querySelector('article script')).toBeNull()
+  expect(page.getByText(/☑ done/)).toBeTruthy()
+  await waitFor(() => expect(page.getByAltText('pic').getAttribute('src')).toBe(pixel))
+  // Nothing is loaded from the network.
+  expect(page.queryByAltText('far')).toBeNull()
+  expect(page.queryByRole('link', { name: 'bad' })).toBeNull()
+  // The right button only opens the menu.
+  await userEvent.pointer({ keys: '[MouseRight]', target: page.getByRole('link', { name: 'web' }) })
+  expect(calls.some(([c]) => c === 'plugin:opener|open_url')).toBe(false)
+  await userEvent.keyboard('{Escape}')
+  await userEvent.click(page.getByRole('link', { name: 'web' }))
+  await waitFor(() =>
+    expect(calls.some(([c, a]) => c === 'plugin:opener|open_url' && a.url === 'https://example.com/')).toBe(true),
+  )
+  await userEvent.click(page.getByRole('link', { name: 'other' }))
+  expect(await side(0).findByText('content of a b.txt')).toBeTruthy()
+  // The page with the link stays, and what it opened makes room for the next.
+  expect(tabNames(0)).toEqual(['x.md', 'a b.txt'])
+  await userEvent.click(await listed('a.txt'))
+  expect(tabNames(0)).toEqual(['x.md', 'a.txt'])
+  await userEvent.click(side(0).getByRole('tab', { name: 'x.md' }))
+  // Still the preview.
+  expect(await screen.findByRole('article')).toBeTruthy()
+  await click('原始碼')
+  expect(screen.queryByRole('article')).toBeNull()
+})
+
+test('the project can be opened in other ways too', async () => {
+  answers.project_reveal = () => null
+  render(<App />)
+  await openProject('one')
+  await click('其他開啟方式')
+  expect(screen.getByRole('menuitem', { name: '用 VS Code 開啟' })).toBeTruthy()
+  await userEvent.click(screen.getByRole('menuitem', { name: /檔案總管|Finder|檔案管理員/ }))
+  await waitFor(() => expect(calls).toContainEqual(['project_reveal', { projectId: 1, path: '' }]))
+})
+
+/** Lets the tool of the chat that was opened last say something. */
+const say = async (...events: unknown[]) => {
+  await waitFor(() => expect(calls.some(([c]) => c === 'chat_open')).toBe(true))
+  const channel = calls.findLast(([c]) => c === 'chat_open')![1].events as {
+    onmessage: (events: unknown[]) => void
+  }
+  act(() => channel.onmessage(events))
+}
+const sent = (command: string) => calls.filter(([c]) => c === command).map(([, a]) => a)
+const READY = { type: 'ready', conversation: 'id-1', model: 'big' }
+const newChat = async () => {
+  await openProject('one')
+  await click('與 Codex 的新對話')
+}
+const composer = () => screen.findByRole<HTMLTextAreaElement>('textbox', { name: '訊息' })
+
+test('a chat shows the message and the answer', async () => {
+  render(<App />)
+  await newChat()
+  expect(sent('chat_open')[0]).toMatchObject({ projectId: 1, tool: 'codex', resume: null })
+  await say(READY)
+  await userEvent.type(await composer(), 'Do it{Shift>}{Enter}{/Shift}now{Enter}')
+  expect(sent('chat_send')).toEqual([{ id: 1, text: 'Do it\nnow' }])
+  expect((await composer()).value).toBe('')
+  const log = within(screen.getByRole('log'))
+  expect(log.getByText(/Do it/)).toBeTruthy()
+  expect(screen.getByRole('tab', { name: /Do it/ })).toBeTruthy()
+  // One message at a time: now there is a button to stop.
+  await userEvent.type(await composer(), 'more{Enter}')
+  expect(sent('chat_send')).toHaveLength(1)
+  await click('停止')
+  expect(sent('chat_interrupt')).toEqual([{ id: 1 }])
+  await say({ type: 'text', id: 'a', role: 'agent', text: '**Do', append: true })
+  await say({ type: 'text', id: 'a', role: 'agent', text: 'ne**', append: true }, { type: 'idle', error: null })
+  expect((await log.findByText('Done')).tagName).toBe('STRONG')
+  expect(screen.getByRole('button', { name: '送出' })).toBeTruthy()
+})
+
+test('Enter in an input method does not send', async () => {
+  render(<App />)
+  await newChat()
+  const box = await composer()
+  await userEvent.type(box, 'ni')
+  fireEvent.keyDown(box, { key: 'Enter', isComposing: true })
+  expect(sent('chat_send')).toEqual([])
+})
+
+test('the agent acts only after a yes', async () => {
+  render(<App />)
+  await newChat()
+  const choices = ['allow', 'allow_always', 'deny']
+  const always = [
+    { what: 'Bash(rm:*)', place: 'localSettings' },
+    { what: 'addDirectories: C:\\x', place: 'session' },
+  ]
+  await say(READY, { type: 'ask', id: 'q', title: 'command', detail: 'rm x', choices, always, questions: [] })
+  const ask = within(await screen.findByRole('group', { name: '要執行這個指令嗎？' }))
+  expect(ask.getByText('rm x')).toBeTruthy()
+  // It says how far the second button goes.
+  expect(ask.getByText('Bash(rm:*)').parentElement!.textContent).toContain('以後在這個專案都允許')
+  expect(ask.getByText('使用資料夾 C:\\x')).toBeTruthy()
+  await userEvent.click(ask.getByRole('button', { name: '拒絕' }))
+  expect(sent('chat_answer')).toEqual([{ id: 1, ask: 'q', answer: { choice: 'deny', answers: {} } }])
+  await say({ type: 'answered', id: 'q' })
+  expect(screen.queryByText('rm x')).toBeNull()
+})
+
+test('a question of the agent can be answered', async () => {
+  render(<App />)
+  await newChat()
+  const questions = [{ id: 'q1', text: 'Which?', options: [{ label: 'A', description: null }, { label: 'B', description: null }], several: false, secret: false }]
+  await say(READY, { type: 'ask', id: 'q', title: 'question', detail: '', choices: ['allow', 'deny'], always: [], questions })
+  expect((await screen.findByRole<HTMLButtonElement>('button', { name: '回答' })).disabled).toBe(true)
+  await click('A')
+  await click('B')
+  await click('回答')
+  expect(sent('chat_answer')[0]).toMatchObject({ answer: { choice: 'allow', answers: { q1: ['B'] } } })
+})
+
+test('an earlier conversation opens as a chat, once for both sides', async () => {
+  answers.project_conversations = oneChat('claude')
+  render(<App />)
+  await openProject('one')
+  await click('對話')
+  await click(/Fix it/)
+  await say({ type: 'text', id: 'a', role: 'user', text: 'Earlier', append: false }, READY)
+  expect(await screen.findByText('Earlier')).toBeTruthy()
+  expect(sent('chat_open')).toMatchObject([{ tool: 'claude', resume: 'id-1' }])
+  await click('在另一側開啟')
+  expect(await screen.findAllByText('Earlier')).toHaveLength(2)
+  expect(sent('chat_open')).toHaveLength(1)
+  // The tool ends with the last tab.
+  await userEvent.click(side(0).getByRole('button', { name: '關閉 Fix it' }))
+  expect(sent('chat_close')).toEqual([])
+  await userEvent.click(side(0).getByRole('button', { name: '關閉 Fix it' }))
+  await waitFor(() => expect(sent('chat_close')).toEqual([{ id: 1 }]))
+})
+
+test('a new chat is found again in the list', async () => {
+  answers.project_conversations = oneChat('codex')
+  render(<App />)
+  await newChat()
+  await say(READY)
+  await click('對話')
+  const row = await screen.findByRole('button', { name: /Fix it/ })
+  expect(row.getAttribute('aria-current')).toBe('true')
+  await userEvent.click(row)
+  expect(sent('chat_open')).toHaveLength(1)
+})
+
+test('a tool that ends says why and can be started again', async () => {
+  render(<App />)
+  await newChat()
+  await say(READY, { type: 'closed', error: 'no such option' })
+  expect((await screen.findByRole('alert')).textContent).toContain('no such option')
+  await click('重新連線')
+  await waitFor(() => expect(sent('chat_open')).toHaveLength(2))
+  expect(sent('chat_open')[1]).toMatchObject({ resume: 'id-1' })
+})
+
+test('model, effort and permissions can be chosen', async () => {
+  render(<App />)
+  await newChat()
+  // The tool starts now, to say what there is.
+  await waitFor(() => expect(sent('chat_prepare')).toHaveLength(1))
+  const setting = (kind: string, value: string, ...others: string[]) => ({
+    id: kind,
+    kind,
+    value,
+    options: [value, ...others].map((v) => ({ value: v, name: v.toUpperCase() })),
+  })
+  const settings = [setting('model', 'big', 'small'), setting('effort', 'high', 'low'), setting('mode', 'ask', 'auto')]
+  await say(READY, { type: 'settings', settings })
+  await userEvent.selectOptions(await screen.findByLabelText('權限'), '自動模式（auto）')
+  await userEvent.selectOptions(screen.getByLabelText('模型'), 'SMALL')
+  await userEvent.selectOptions(screen.getByLabelText('思考強度'), '低')
+  expect(sent('chat_set')).toEqual([
+    { id: 1, setting: 'mode', value: 'auto' },
+    { id: 1, setting: 'model', value: 'small' },
+    { id: 1, setting: 'effort', value: 'low' },
+  ])
+  // What the tool says counts.
+  await say({ type: 'problem', error: 'not allowed' }, { type: 'settings', settings })
+  expect(screen.getByLabelText<HTMLSelectElement>('權限').value).toBe('ask')
+  expect(screen.getByRole('alert').textContent).toContain('not allowed')
+})
+
+test('the colors can be chosen, and stay that way', async () => {
+  const { unmount } = render(<App />)
+  await click('設定')
+  await userEvent.click(screen.getByRole('radio', { name: '鋼藍' }))
+  expect(document.documentElement.dataset.palette).toBe('steel')
+  unmount()
+  delete document.documentElement.dataset.palette
+  render(<App />)
+  await waitFor(() => expect(document.documentElement.dataset.palette).toBe('steel'))
+})
+
+test('what was typed stays when another conversation is opened', async () => {
+  answers.project_conversations = () => [
+    { tool: 'claude', conversations: [chat('claude', 'a', 'First', 1), chat('claude', 'b', 'Second', 2)], error: null },
+  ]
+  render(<App />)
+  await openProject('one')
+  await click('對話')
+  await click(/First/)
+  await userEvent.type(await composer(), 'draft')
+  await click(/Second/)
+  await userEvent.click(await screen.findByRole('tab', { name: 'First' }))
+  expect((await composer()).value).toBe('draft')
+})
+
+test('a conversation runs in a terminal or in a chat, not in both', async () => {
+  answers.project_conversations = oneChat('codex')
+  const order: string[] = []
+  answers.chat_close = () => order.push('close')
+  answers.terminal_open = () => order.push('terminal')
+  render(<App />)
+  await openProject('one')
+  await click('對話')
+  await click(/Fix it/)
+  await say(READY)
+  const row = await within(document.querySelector<HTMLElement>('.browse')!).findByRole('button', { name: /Fix it/ })
+  await userEvent.pointer({ keys: '[MouseRight]', target: row })
+  await userEvent.click(await screen.findByRole('menuitem', { name: '在終端機接續' }))
+  await waitFor(() => expect(order).toEqual(['close', 'terminal']))
+  expect(screen.queryByRole('log')).toBeNull()
+  await userEvent.click(row)
+  expect(screen.queryByRole('log')).toBeNull()
+  expect(sent('chat_open')).toHaveLength(1)
 })

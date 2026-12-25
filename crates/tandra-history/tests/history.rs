@@ -270,3 +270,52 @@ fn reading_a_database_leaves_no_files_behind() {
     assert_eq!(setup.list(Tool::Codex).len(), 1);
     assert_eq!(files(), 1);
 }
+
+#[test]
+fn the_files_of_a_claude_conversation_are_its_own_only() {
+    let setup = Setup::new();
+    let project = setup.project();
+    let file = setup.claude("a", &project, &[USER]);
+    let folder = file.with_extension("");
+    fs::create_dir_all(folder.join("subagents")).unwrap();
+    let edits = setup.dir.path().join("claude/file-history/a");
+    fs::create_dir_all(&edits).unwrap();
+    fs::create_dir_all(edits.with_file_name("ab")).unwrap();
+    let other = setup.claude("ab", &project, &[USER]);
+    let elsewhere = setup.claude("b", &setup.dir.path().join("other"), &[USER]);
+    // The transcript comes last: without it, the conversation is gone.
+    assert_eq!(setup.history.claude_files(&project, "a"), [folder, edits.clone(), file]);
+    assert_eq!(setup.history.claude_files(&project, "ab"), [edits.with_file_name("ab"), other]);
+    // Not in this project, or not a conversation.
+    assert!(elsewhere.exists());
+    for id in ["b", "", "..", "../a", "missing"] {
+        assert!(setup.history.claude_files(&project, id).is_empty(), "{id}");
+    }
+}
+
+#[test]
+fn a_transcript_leaves_out_what_the_user_went_back_from() {
+    let setup = Setup::new();
+    let project = setup.project();
+    let line = |id: &str, parent: &str, kind: &str, content: &str| {
+        format!(
+            r#"{{"type":"{kind}","uuid":"{id}","parentUuid":{parent},"message":{{"content":{content}}}}}"#
+        )
+    };
+    let result = r#"[{"type":"tool_result","tool_use_id":"c","content":"ok"}]"#;
+    let lines = [
+        line("1", "null", "user", r#""hi""#),
+        line("2", "\"1\"", "assistant", r#""old""#),
+        line("3", "\"1\"", "assistant", r#""new""#),
+        line("4", "\"3\"", "user", result),
+        // Ran side by side with the last one.
+        line("5", "\"3\"", "user", result),
+        r#"{"type":"system","uuid":"6","parentUuid":null,"logicalParentUuid":"5"}"#.into(),
+        line("7", "\"6\"", "user", r#""more""#),
+    ];
+    setup.claude("a", &project, &lines.each_ref().map(String::as_str));
+    let said = setup.history.claude_transcript(&project, "a");
+    let ids: Vec<_> = said.iter().filter_map(|line| line["uuid"].as_str()).collect();
+    assert_eq!(ids, ["1", "3", "4", "5", "6", "7"]);
+    assert!(setup.history.claude_transcript(&project, "b").is_empty());
+}

@@ -27,10 +27,15 @@ export function ProjectList(props: {
     <nav className={props.expanded ? 'sidebar' : 'sidebar rail'} aria-label={t.projects}>
       <h1>
         <svg viewBox="0 0 512 512" width="24" height="24" aria-hidden="true">
-          <rect x="24" y="24" width="464" height="464" rx="104" fill="#1f5145" />
-          <path d="M128 164h256M256 164v196" stroke="#f2ede1" strokeWidth="44" strokeLinecap="round" />
-          <circle cx="160" cy="300" r="30" fill="#e8a33d" />
-          <circle cx="352" cy="300" r="30" fill="#e8a33d" />
+          <rect x="24" y="24" width="464" height="464" rx="104" style={{ fill: 'var(--icon-bg)' }} />
+          <path
+            d="M128 164h256M256 164v196"
+            strokeWidth="44"
+            strokeLinecap="round"
+            style={{ stroke: 'var(--icon-stroke)' }}
+          />
+          <circle cx="160" cy="300" r="30" style={{ fill: 'var(--icon-dot)' }} />
+          <circle cx="352" cy="300" r="30" style={{ fill: 'var(--icon-dot)' }} />
         </svg>
         <span className="name">Tandra</span>
         <button

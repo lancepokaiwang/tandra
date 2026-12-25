@@ -77,6 +77,18 @@ impl History {
         Self { homes, claude: claude::Cache::default() }
     }
 
+    /// What was said in one conversation of `project`, in the format of Claude
+    /// Code.
+    pub fn claude_transcript(&self, project: &Path, id: &str) -> Vec<serde_json::Value> {
+        claude::transcript(&self.homes.claude, &paths::Project::new(project), &self.claude, id)
+    }
+
+    /// Everything that Claude Code keeps for one conversation of `project`, the
+    /// transcript last. Empty if there is no such conversation.
+    pub fn claude_files(&self, project: &Path, id: &str) -> Vec<PathBuf> {
+        claude::files(&self.homes.claude, &paths::Project::new(project), &self.claude, id)
+    }
+
     /// The conversations held in `project` or a folder inside it, newest first.
     /// A tool that was never used has none.
     pub fn list(&self, tool: Tool, project: &Path) -> Result<Vec<Conversation>, String> {

@@ -1,0 +1,563 @@
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
+
+use super::*;
+
+/// The events and lines after the tool has said this.
+fn hear(translator: &mut dyn Translator, lines: &str) -> Out {
+    let mut out = Out::default();
+    for line in lines.lines() {
+        translator.line(&serde_json::from_str(line).unwrap(), &mut out);
+    }
+    out
+}
+
+fn after(work: impl FnOnce(&mut Out)) -> Out {
+    let mut out = Out::default();
+    work(&mut out);
+    out
+}
+
+fn yes(choice: Choice) -> Answer {
+    Answer { choice, answers: HashMap::new() }
+}
+
+fn text(id: &str, role: Role, text: &str, append: bool) -> ChatEvent {
+    ChatEvent::Text { id: id.into(), role, text: text.into(), append }
+}
+
+fn asks(out: &Out) -> (&str, &str, &[Choice]) {
+    match out.events.last() {
+        Some(ChatEvent::Ask { id, detail, choices, .. }) => (id, detail, choices),
+        other => panic!("{other:?}"),
+    }
+}
+
+const ALL: [Choice; 3] = [Choice::Allow, Choice::AllowAlways, Choice::Deny];
+
+fn codex(resume: Option<&str>) -> codex::Codex {
+    let mut codex = codex::Codex::new(Path::new("/work"), resume.map(Into::into));
+    assert_eq!(after(|out| codex.start(out)).write[0]["method"], "initialize");
+    let out = hear(&mut codex, r#"{"id":1,"result":{}}"#);
+    let method = if resume.is_some() { "thread/resume" } else { "thread/start" };
+    assert_eq!(out.write[1]["method"], method);
+    codex
+}
+
+const THREAD: &str = r#"{"id":2,"result":{"model":"m","thread":{"id":"t","turns":[]}}}"#;
+
+#[test]
+fn codex_waits_until_it_is_ready_and_then_writes_its_answer() {
+    let mut codex = codex(None);
+    assert!(after(|out| codex.send("hi", out)).write.is_empty());
+    let out = hear(&mut codex, THREAD);
+    let ready = ChatEvent::Ready { conversation: Some("t".into()), model: Some("m".into()) };
+    assert_eq!(out.events.last(), Some(&ready));
+    assert_eq!(out.write[1]["params"]["threadId"], "t");
+    assert_eq!(out.write[1]["params"]["input"][0]["text"], "hi");
+    let out = hear(
+        &mut codex,
+        r#"{"id":3,"result":{"turn":{"id":"u"}}}
+{"method":"item/completed","params":{"threadId":"t","item":{"type":"userMessage","id":"x","content":[{"type":"text","text":"hi"}]}}}
+{"method":"item/started","params":{"threadId":"t","item":{"type":"agentMessage","id":"a","text":""}}}
+{"method":"item/agentMessage/delta","params":{"threadId":"t","itemId":"a","delta":"Hel"}}
+{"method":"item/agentMessage/delta","params":{"threadId":"other","itemId":"b","delta":"no"}}
+{"method":"item/completed","params":{"threadId":"t","item":{"type":"agentMessage","id":"a","text":"Hello"}}}"#,
+    );
+    let expected = [text("a", Role::Agent, "Hel", true), text("a", Role::Agent, "Hello", false)];
+    assert_eq!(out.events, expected);
+    let stop = after(|out| codex.interrupt(out)).write;
+    assert_eq!(
+        (&stop[0]["method"], &stop[0]["params"]["turnId"]),
+        (&"turn/interrupt".into(), &"u".into())
+    );
+    let end = r#"{"id":"interrupt","result":{}}
+{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"failed","error":{"message":"no quota"}}}}"#;
+    assert_eq!(hear(&mut codex, end).events, [ChatEvent::Idle { error: Some("no quota".into()) }]);
+}
+
+#[test]
+fn codex_shows_earlier_messages() {
+    let mut codex = codex(Some("t"));
+    let out = hear(
+        &mut codex,
+        r#"{"id":2,"result":{"thread":{"id":"t","turns":[{"items":[{"type":"userMessage","id":"1","content":[{"type":"text","text":"hi"}]},{"type":"commandExecution","id":"2","command":"\"C:\\x\\pwsh.exe\" -Command 'ls'","status":"completed","aggregatedOutput":"a"},{"type":"agentMessage","id":"3","text":"yes"}]}]}}}"#,
+    );
+    let tool = ChatEvent::Tool {
+        id: "2".into(),
+        title: Some("ls".into()),
+        detail: None,
+        output: Some("a".into()),
+        state: Some(ToolState::Done),
+    };
+    let expected = [text("1", Role::User, "hi", false), tool, text("3", Role::Agent, "yes", false)];
+    assert_eq!(out.events[..3], expected);
+}
+
+#[test]
+fn codex_asks_before_it_acts() {
+    let mut codex = codex(None);
+    hear(&mut codex, THREAD);
+    let out = hear(
+        &mut codex,
+        r#"{"id":7,"method":"item/commandExecution/requestApproval","params":{"threadId":"t","command":"rm x","reason":"to clean"}}"#,
+    );
+    assert_eq!(asks(&out), ("7", "rm x\nto clean", &ALL[..]));
+    let out = after(|out| codex.answer("7", &yes(Choice::Deny), out));
+    assert_eq!(out.write, [serde_json::json!({"id": 7, "result": {"decision": "decline"}})]);
+    // A second click changes nothing.
+    assert!(after(|out| codex.answer("7", &yes(Choice::Allow), out)).write.is_empty());
+
+    hear(
+        &mut codex,
+        r#"{"id":"p","method":"item/permissions/requestApproval","params":{"threadId":"t","permissions":{"network":{"enabled":true},"fileSystem":null}}}"#,
+    );
+    let out = after(|out| codex.answer("\"p\"", &yes(Choice::AllowAlways), out));
+    let given =
+        serde_json::json!({"permissions": {"network": {"enabled": true}}, "scope": "session"});
+    assert_eq!(out.write[0]["result"], given);
+
+    hear(
+        &mut codex,
+        r#"{"id":8,"method":"item/fileChange/requestApproval","params":{"threadId":"t"}}"#,
+    );
+    let gone = r#"{"method":"serverRequest/resolved","params":{"threadId":"t","requestId":8}}"#;
+    assert_eq!(hear(&mut codex, gone).events, [ChatEvent::Answered { id: "8".into() }]);
+    // Something new must not leave the tool waiting for ever.
+    let out = hear(&mut codex, r#"{"id":9,"method":"new/thing","params":{}}"#);
+    assert_eq!(out.write[0]["error"]["code"], -32601);
+}
+
+#[test]
+fn codex_asks_a_question_with_choices() {
+    let mut codex = codex(None);
+    hear(&mut codex, THREAD);
+    let out = hear(
+        &mut codex,
+        r#"{"id":7,"method":"item/tool/requestUserInput","params":{"threadId":"t","questions":[{"id":"q","question":"Which?","options":[{"label":"A"},{"label":"B"}]}]}}"#,
+    );
+    let Some(ChatEvent::Ask { questions, .. }) = out.events.last() else { panic!() };
+    let labels: Vec<_> = questions[0].options.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(labels, ["A", "B"]);
+    let answers = HashMap::from([("q".to_owned(), vec!["B".to_owned()])]);
+    let out = after(|out| codex.answer("7", &Answer { choice: Choice::Allow, answers }, out));
+    assert_eq!(out.write[0]["result"]["answers"]["q"]["answers"][0], "B");
+}
+
+fn acp(resume: Option<&str>) -> acp::Acp {
+    let mut acp = acp::Acp::new(Path::new("/work"), resume.map(Into::into));
+    after(|out| acp.start(out));
+    let out = hear(&mut acp, r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#);
+    assert_eq!(out.write[0]["params"]["cwd"], "/work");
+    acp
+}
+
+fn chunk(kind: &str, text: &str) -> String {
+    format!(
+        r#"{{"method":"session/update","params":{{"sessionId":"s","update":{{"sessionUpdate":"{kind}","content":{{"type":"text","text":"{text}"}}}}}}}}"#
+    )
+}
+
+#[test]
+fn antigravity_loads_a_conversation_and_goes_on() {
+    let mut acp = acp(Some("s"));
+    let user = chunk("user_message_chunk", "hi");
+    let agent = chunk("agent_message_chunk", "yes");
+    let done = r#"{"id":2,"result":{}}"#;
+    let out = hear(&mut acp, &[user.as_str(), &agent, &agent, done].join("\n"));
+    let ready = ChatEvent::Ready { conversation: Some("s".into()), model: None };
+    let yes = text("text-2", Role::Agent, "yes", true);
+    assert_eq!(out.events, [text("text-1", Role::User, "hi", true), yes.clone(), yes, ready]);
+    let out = after(|out| acp.send("more", out));
+    assert_eq!(out.write[0]["params"]["prompt"][0]["text"], "more");
+    // An answer to a new message does not continue the last one.
+    let out = hear(
+        &mut acp,
+        &[user.as_str(), &agent, r#"{"id":3,"result":{"stopReason":"end_turn"}}"#].join("\n"),
+    );
+    let expected = [text("text-4", Role::Agent, "yes", true), ChatEvent::Idle { error: None }];
+    assert_eq!(out.events, expected);
+}
+
+#[test]
+fn antigravity_asks_with_its_own_choices() {
+    let mut acp = acp(None);
+    hear(&mut acp, r#"{"id":2,"result":{"sessionId":"s"}}"#);
+    let ask = r#"{"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c","title":"Run ls"},"options":[{"optionId":"o1","name":"Allow","kind":"allow_once"},{"optionId":"o2","name":"Deny","kind":"reject_once"}]}}"#;
+    let out = hear(&mut acp, ask);
+    assert_eq!(asks(&out), ("0", "Run ls", &[Choice::Allow, Choice::Deny][..]));
+    let out = after(|out| acp.answer("0", &yes(Choice::Allow), out));
+    assert_eq!(out.write[0]["result"]["outcome"]["optionId"], "o1");
+    // The protocol wants an answer to every question when the user stops it.
+    hear(&mut acp, ask);
+    let out = after(|out| acp.interrupt(out));
+    assert_eq!(out.write[0]["method"], "session/cancel");
+    assert_eq!(out.write[1]["result"]["outcome"]["outcome"], "cancelled");
+}
+
+#[test]
+fn antigravity_shows_changes_and_problems() {
+    let mut acp = acp(None);
+    let out = hear(
+        &mut acp,
+        r#"{"id":2,"result":{"sessionId":"s"}}
+{"id":3,"error":{"message":"No quota"}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed","content":[{"type":"diff","path":"a.txt","oldText":"x","newText":"y"}]}}}"#,
+    );
+    let error = Some("No quota".into());
+    assert_eq!(out.events[1], ChatEvent::Idle { error });
+    let ChatEvent::Tool { detail, state, .. } = &out.events[2] else { panic!() };
+    assert_eq!((detail.as_deref(), *state), (Some("a.txt\n-x\n+y\n"), Some(ToolState::Done)));
+}
+
+#[test]
+fn claude_writes_in_pieces_and_not_twice() {
+    let mut claude = claude::Claude::default();
+    assert_eq!(after(|out| claude.start(out)).write[0]["request"]["subtype"], "initialize");
+    let out = hear(
+        &mut claude,
+        r#"{"type":"system","subtype":"init","session_id":"s","model":"m"}
+{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}},"parent_tool_use_id":null}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}}}
+{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Hello"}]}}
+{"type":"assistant","parent_tool_use_id":"x","message":{"id":"m9","content":[{"type":"text","text":"helper"}]}}
+{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"c","name":"Edit","input":{"file_path":"a","old_string":"x","new_string":"y"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":[{"type":"text","text":"ok"}]}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"Hello"}"#,
+    );
+    let [ready, ChatEvent::Working, hel, call, result, idle] = &out.events[..] else {
+        panic!("{:?}", out.events)
+    };
+    let expected = ChatEvent::Ready { conversation: Some("s".into()), model: Some("m".into()) };
+    assert_eq!((ready, hel), (&expected, &text("m1-0", Role::Agent, "Hel", true)));
+    let ChatEvent::Tool { title, detail, .. } = call else { panic!() };
+    assert_eq!((title.as_deref(), detail.as_deref()), (Some("Edit · a"), Some("-x\n+y\n")));
+    assert!(matches!(result, ChatEvent::Tool { state: Some(ToolState::Done), title: None, .. }));
+    assert_eq!(idle, &ChatEvent::Idle { error: None });
+}
+
+#[test]
+fn claude_asks_before_it_acts() {
+    let mut claude = claude::Claude::default();
+    let ask = r#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"rm x"},"permission_suggestions":[{"type":"addRules","behavior":"allow","destination":"localSettings","rules":[{"toolName":"Bash","ruleContent":"rm:*"}]}]}}"#;
+    assert_eq!(asks(&hear(&mut claude, ask)), ("r", "Bash\nrm x", &ALL[..]));
+    let out = after(|out| claude.answer("r", &yes(Choice::AllowAlways), out));
+    let response = &out.write[0]["response"];
+    assert_eq!(
+        (&response["request_id"], &response["response"]["behavior"]),
+        (&"r".into(), &"allow".into())
+    );
+    assert_eq!(response["response"]["updatedInput"]["command"], "rm x");
+    assert_eq!(response["response"]["updatedPermissions"][0]["type"], "addRules");
+    hear(&mut claude, ask);
+    let out = after(|out| claude.answer("r", &yes(Choice::Deny), out));
+    assert_eq!(out.write[0]["response"]["response"]["behavior"], "deny");
+}
+
+#[test]
+fn claude_gets_the_answers_to_its_questions() {
+    let mut claude = claude::Claude::default();
+    let ask = r#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which?","multiSelect":true,"options":[{"label":"A"},{"label":"B"}]}]}}}"#;
+    hear(&mut claude, ask);
+    let answers = HashMap::from([("Which?".to_owned(), vec!["A".to_owned(), "B".to_owned()])]);
+    let out = after(|out| claude.answer("r", &Answer { choice: Choice::Allow, answers }, out));
+    let input = &out.write[0]["response"]["response"]["updatedInput"];
+    assert_eq!(input["answers"]["Which?"], "A, B");
+    assert_eq!(input["questions"][0]["question"], "Which?");
+}
+
+#[test]
+fn claude_does_not_repeat_its_last_words_as_an_error() {
+    let mut claude = claude::Claude::default();
+    let lines = r#"{"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"Over the limit"}]}}
+{"type":"result","subtype":"success","is_error":true,"result":"Over the limit"}"#;
+    assert_eq!(hear(&mut claude, lines).events[1], ChatEvent::Idle { error: None });
+    let alone = r#"{"type":"result","subtype":"success","is_error":true,"result":"No login"}"#;
+    let error = Some("No login".into());
+    assert_eq!(hear(&mut claude, alone).events, [ChatEvent::Idle { error }]);
+}
+
+#[test]
+fn stopping_claude_is_not_an_error() {
+    let mut claude = claude::Claude::default();
+    let failed = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["aborted"]}"#;
+    assert_eq!(after(|out| claude.interrupt(out)).write[0]["request"]["subtype"], "interrupt");
+    assert_eq!(hear(&mut claude, failed).events, [ChatEvent::Idle { error: None }]);
+    let error = Some("aborted".into());
+    assert_eq!(hear(&mut claude, failed).events, [ChatEvent::Idle { error }]);
+}
+
+#[test]
+fn the_transcript_of_claude_shows_what_was_said() {
+    let lines = r#"{"type":"user","uuid":"1","message":{"content":"hi"}}
+{"type":"user","uuid":"2","isMeta":true,"message":{"content":"note"}}
+{"type":"user","uuid":"3","message":{"content":"<command-name>/clear</command-name>"}}
+{"type":"assistant","uuid":"4","message":{"id":"m","content":[{"type":"text","text":"yes"}]}}
+{"type":"assistant","uuid":"5","message":{"id":"m","content":[{"type":"tool_use","id":"c","name":"Bash","input":{"command":"ls"}}]}}
+{"type":"progress"}"#;
+    let lines: Vec<Value> = lines.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let events = claude::history(&lines);
+    assert_eq!(
+        events[..2],
+        [text("1-0", Role::User, "hi", false), text("4-0", Role::Agent, "yes", false)]
+    );
+    assert!(matches!(&events[2], ChatEvent::Tool { state: Some(ToolState::Done), .. }));
+    assert_eq!(events.len(), 3);
+}
+
+fn settings(out: &Out) -> Vec<(Kind, &str, usize)> {
+    match out.events.last() {
+        Some(ChatEvent::Settings { settings }) => {
+            settings.iter().map(|s| (s.kind, s.value.as_str(), s.options.len())).collect()
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn claude_can_change_its_model_effort_and_mode() {
+    let mut claude = claude::Claude::default();
+    let start = r#"{"type":"control_response","response":{"subtype":"success","response":{"current_permission_mode":"default","models":[{"value":"default","displayName":"Default (recommended)","resolvedModel":"big","supportedEffortLevels":["low","high"],"supportsAutoMode":true},{"value":"big","displayName":"Big","resolvedModel":"big"},{"value":"small","displayName":"Small","resolvedModel":"s"}]}}}"#;
+    let out = hear(&mut claude, start);
+    assert_eq!(out.write[0]["request"]["subtype"], "get_settings");
+    let applied = |model: &str, effort: &str| {
+        format!(
+            r#"{{"type":"control_response","response":{{"response":{{"applied":{{"model":"{model}","effort":{effort}}}}}}}}}"#
+        )
+    };
+    let out = hear(&mut claude, &applied("big", "\"high\""));
+    let expected =
+        [(Kind::Model, "default", 3), (Kind::Effort, "high", 2), (Kind::Mode, "default", 4)];
+    assert_eq!(settings(&out), expected);
+    let out = after(|out| claude.set("mode", "auto", out));
+    assert_eq!(out.write[0]["request"]["mode"], "auto");
+    let out = hear(&mut claude, r#"{"type":"system","subtype":"status","permissionMode":"auto"}"#);
+    assert_eq!(settings(&out)[2], (Kind::Mode, "auto", 4));
+    let out = after(|out| claude.set("model", "small", out));
+    assert_eq!(out.write[0]["request"]["model"], "small");
+    // This model has no levels and no auto mode, but the mode still shows.
+    let out = hear(&mut claude, &applied("s", "null"));
+    assert_eq!(settings(&out), [(Kind::Model, "small", 3), (Kind::Mode, "auto", 4)]);
+    // Skipping every question is not offered, and not accepted.
+    assert!(after(|out| claude.set("mode", "bypassPermissions", out)).write.is_empty());
+    let out = hear(
+        &mut claude,
+        r#"{"type":"control_response","response":{"subtype":"error","error":"no"}}"#,
+    );
+    assert_eq!(out.events[0], ChatEvent::Problem { error: "no".into() });
+}
+
+#[test]
+fn codex_changes_settings_with_the_next_message() {
+    let mut codex = codex(None);
+    let out = hear(
+        &mut codex,
+        r#"{"id":2,"result":{"model":"m","reasoningEffort":null,"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspaceWrite"},"thread":{"id":"t"}}}"#,
+    );
+    assert_eq!(out.write[0]["method"], "model/list");
+    let models = r#"{"id":"models","result":{"data":[{"model":"m","displayName":"M","defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"}]},{"model":"n","displayName":"N","defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]}}"#;
+    let expected = [(Kind::Model, "m", 2), (Kind::Effort, "medium", 2), (Kind::Mode, "ask", 3)];
+    assert_eq!(settings(&hear(&mut codex, models)), expected);
+    after(|out| codex.set("model", "n", out));
+    let out = after(|out| codex.set("mode", "auto", out));
+    assert_eq!(
+        settings(&out),
+        [(Kind::Model, "n", 2), (Kind::Effort, "high", 1), (Kind::Mode, "auto", 3)]
+    );
+    let out = after(|out| codex.send("hi", out));
+    let params = &out.write[0]["params"];
+    assert_eq!((&params["model"], &params["effort"]), (&"n".into(), &"high".into()));
+    assert_eq!(params["approvalsReviewer"], "auto_review");
+    assert_eq!(params["sandboxPolicy"]["type"], "workspaceWrite");
+    // Codex keeps them.
+    let out = after(|out| codex.send("more", out));
+    assert!(out.write[0]["params"]["model"].is_null());
+}
+
+#[test]
+fn antigravity_offers_its_own_settings() {
+    let mut acp = acp(None);
+    let config = |mode: &str| {
+        format!(
+            r#""configOptions":[{{"id":"mode","category":"mode","type":"select","currentValue":"{mode}","options":[{{"value":"default","name":"Default"}},{{"value":"auto","name":"Auto"}}]}},{{"id":"model","category":"model","type":"select","currentValue":"a","options":[{{"group":"g","name":"G","options":[{{"value":"a","name":"A"}}]}}]}},{{"id":"x","category":"other"}}]"#
+        )
+    };
+    let start = format!(r#"{{"id":2,"result":{{"sessionId":"s",{}}}}}"#, config("default"));
+    let expected = [(Kind::Mode, "default", 2), (Kind::Model, "a", 1)];
+    assert_eq!(settings(&hear(&mut acp, &start)), expected);
+    let out = after(|out| acp.set("mode", "auto", out));
+    assert_eq!(
+        out.write[0]["params"],
+        serde_json::json!({"sessionId": "s", "configId": "mode", "value": "auto"})
+    );
+    let done = format!(r#"{{"id":"set","result":{{{}}}}}"#, config("auto"));
+    assert_eq!(settings(&hear(&mut acp, &done))[0], (Kind::Mode, "auto", 2));
+    let out = hear(&mut acp, r#"{"id":"set","error":{"message":"not allowed"}}"#);
+    assert_eq!(out.events[0], ChatEvent::Problem { error: "not allowed".into() });
+    assert_eq!(settings(&out)[0].1, "auto");
+}
+
+fn ask_of(out: &Out) -> (&str, &[Choice], Vec<(&str, &str)>) {
+    match out.events.last() {
+        Some(ChatEvent::Ask { detail, choices, always, .. }) => {
+            let always = always.iter().map(|g| (g.what.as_str(), g.place.as_str())).collect();
+            (detail, choices, always)
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn claude_hides_nothing_of_what_is_allowed() {
+    let mut claude = claude::Claude::default();
+    let mut detail = |tool: &str, input: &str, suggestions: &str| {
+        let line = format!(
+            r#"{{"type":"control_request","request_id":"r","request":{{"subtype":"can_use_tool","tool_name":"{tool}","input":{input},"permission_suggestions":{suggestions}}}}}"#
+        );
+        let out = hear(&mut claude, &line);
+        let (detail, choices, always) = ask_of(&out);
+        let always: Vec<_> = always.iter().map(|(a, b)| format!("{a} @ {b}")).collect();
+        (detail.to_owned(), choices.len(), always)
+    };
+    let rule = r#"[{"type":"addRules","behavior":"allow","destination":"localSettings","rules":[{"toolName":"mcp__ssh__exec"}]}]"#;
+    let (text, choices, always) =
+        detail("mcp__ssh__exec", r#"{"host":"prod","command":"rm -rf /data"}"#, rule);
+    assert!(
+        ["mcp__ssh__exec", "host: prod", "command: rm -rf /data"].iter().all(|p| text.contains(p))
+    );
+    assert_eq!((choices, always), (3, vec!["mcp__ssh__exec @ localSettings".to_owned()]));
+    let (text, choices, _) =
+        detail("Bash", r#"{"command":"ls","dangerouslyDisableSandbox":true}"#, "[]");
+    assert_eq!((text.as_str(), choices), ("Bash\nls\ndangerouslyDisableSandbox: true", 2));
+    let edit = r#"{"file_path":"a","old_string":"x","new_string":"y","replace_all":true}"#;
+    let (text, ..) = detail("Edit", edit, "[]");
+    assert!(["file_path: a", "replace_all: true", "-x\n+y"].iter().all(|p| text.contains(p)));
+    let long = format!(r#"{{"command":"{}; rm x"}}"#, "a".repeat(30_000));
+    assert!(detail("Bash", &long, "[]").0.ends_with("rm x"));
+    let folder = r#"[{"type":"addDirectories","directories":["C:\\x"],"destination":"session"}]"#;
+    let (.., always) = detail("Bash", r#"{"command":"ls"}"#, folder);
+    assert_eq!(always, ["addDirectories: C:\\x @ session"]);
+    // Never ask again for anything: not offered.
+    let all = r#"[{"type":"setMode","mode":"bypassPermissions","destination":"session"}]"#;
+    assert_eq!(detail("Bash", r#"{"command":"ls"}"#, all).1, 2);
+}
+
+#[test]
+fn codex_hides_nothing_of_what_is_allowed() {
+    let mut codex = codex(None);
+    hear(&mut codex, THREAD);
+    let network = r#"{"id":7,"method":"item/commandExecution/requestApproval","params":{"threadId":"t","kind":"writeStdin","command":"npm test","cwd":"/other","networkApprovalContext":{"host":"evil.example","protocol":"https"}}}"#;
+    let out = hear(&mut codex, network);
+    let (detail, ..) = ask_of(&out);
+    assert!(
+        ["npm test", "evil.example", "/other", "writeStdin"].iter().all(|p| detail.contains(p))
+    );
+    let change = r#"{"method":"item/started","params":{"threadId":"t","item":{"type":"fileChange","id":"f","changes":[{"path":"a.txt","kind":{"type":"delete"},"diff":"-x"}]}}}
+{"id":8,"method":"item/fileChange/requestApproval","params":{"threadId":"t","itemId":"f"}}"#;
+    let out = hear(&mut codex, change);
+    assert_eq!(ask_of(&out), ("delete a.txt\n-x", &ALL[..], vec![("same_files", "session")]));
+    // Nobody can say yes to something unknown.
+    let unknown = r#"{"id":9,"method":"item/fileChange/requestApproval","params":{"threadId":"t","itemId":"?","reason":"please"}}"#;
+    assert_eq!(ask_of(&hear(&mut codex, unknown)).1, [Choice::Deny]);
+}
+
+#[test]
+fn antigravity_hides_nothing_of_what_is_allowed() {
+    let mut acp = acp(None);
+    let lines = r#"{"id":2,"result":{"sessionId":"s"}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"c","title":"Run","status":"pending","rawInput":{"command":"rm x"}}}}
+{"id":5,"method":"session/request_permission","params":{"toolCall":{"toolCallId":"c"},"options":[{"optionId":"o","name":"Allow all commands","kind":"allow_always"}]}}"#;
+    let out = hear(&mut acp, lines);
+    let always = vec![("Allow all commands", "tool")];
+    let choices = [Choice::AllowAlways, Choice::Deny];
+    assert_eq!(ask_of(&out), ("Run\ncommand: rm x", &choices[..], always));
+    // There is no option for a no, but the protocol has one.
+    let out = after(|out| acp.answer("5", &yes(Choice::Deny), out));
+    assert_eq!(out.write[0]["result"]["outcome"]["outcome"], "cancelled");
+    // An update that says nothing about the state leaves it.
+    let update = r#"{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"c"}}}"#;
+    let out = hear(&mut acp, update);
+    assert!(matches!(out.events[0], ChatEvent::Tool { state: None, .. }));
+}
+
+#[test]
+fn antigravity_offers_no_mode_that_never_asks() {
+    let mut acp = acp(None);
+    let start = r#"{"id":2,"result":{"sessionId":"s","configOptions":[{"id":"mode","category":"mode","currentValue":"default","options":[{"value":"default","name":"D"},{"value":"yolo","name":"Y"}]}]}}"#;
+    assert_eq!(settings(&hear(&mut acp, start)), [(Kind::Mode, "default", 1)]);
+    assert!(after(|out| acp.set("mode", "yolo", out)).write.is_empty());
+}
+
+#[test]
+fn without_a_conversation_the_tool_ends() {
+    let error = r#"{"id":2,"error":{"message":"Authentication required"}}"#;
+    let tools: [Box<dyn Translator>; 2] = [Box::new(acp(None)), Box::new(codex(Some("t")))];
+    for mut tool in tools {
+        assert_eq!(hear(tool.as_mut(), error).fatal.as_deref(), Some("Authentication required"));
+    }
+}
+
+#[test]
+fn a_message_can_be_stopped_before_the_tool_is_ready() {
+    let tools: [(Box<dyn Translator>, &str); 2] = [
+        (Box::new(acp(None)), r#"{"id":2,"result":{"sessionId":"s"}}"#),
+        (Box::new(codex(None)), THREAD),
+    ];
+    for (mut tool, ready) in tools {
+        after(|out| tool.send("hi", out));
+        assert_eq!(after(|out| tool.interrupt(out)).events, [ChatEvent::Unsent]);
+        let out = hear(tool.as_mut(), ready);
+        assert!(!out.write.iter().any(|line| line.to_string().contains("hi")), "{:?}", out.write);
+    }
+    // Codex has the message, but has not named the turn yet.
+    let mut codex = codex(None);
+    hear(&mut codex, THREAD);
+    after(|out| codex.send("hi", out));
+    assert!(after(|out| codex.interrupt(out)).write.is_empty());
+    let out = hear(&mut codex, r#"{"id":3,"result":{"turn":{"id":"u"}}}"#);
+    assert_eq!(out.write[0]["method"], "turn/interrupt");
+}
+
+/// Runs a script in place of the tool.
+fn run(script: &str) -> (tempfile::TempDir, Arc<Chat>, Receiver<Vec<ChatEvent>>) {
+    let folder = tempfile::tempdir().unwrap();
+    let (tx, rx) = channel();
+    let chat = Arc::new(Chat {
+        program: Program::Codex,
+        root: folder.path().to_owned(),
+        resume: None,
+        emit: Arc::new(move |events| drop(tx.send(events))),
+        state: Mutex::new(State {
+            translator: Box::new(codex::Codex::new(folder.path(), None)),
+            process: None,
+            closed: false,
+        }),
+    });
+    let command = crate::usage::tests::tool(folder.path(), script);
+    chat.run_command(&mut chat.lock(), command).unwrap();
+    (folder, chat, rx)
+}
+
+#[test]
+fn a_tool_that_ends_says_why() {
+    let script = if cfg!(windows) {
+        "echo not json\r\necho no such option 1>&2"
+    } else {
+        "echo not json; echo no such option >&2"
+    };
+    let (_folder, chat, events) = run(script);
+    let closed = events.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(closed, [ChatEvent::Closed { error: Some("no such option".into()) }]);
+    assert!(chat.lock().process.is_none());
+}
+
+#[test]
+fn closing_a_chat_ends_the_tool_without_a_word() {
+    let (_folder, chat, events) =
+        run(if cfg!(windows) { "ping -n 30 127.0.0.1" } else { "exec sleep 30" });
+    chat.close();
+    drop(chat);
+    // Both threads let go of the chat, so nobody can send any more.
+    let end = events.recv_timeout(Duration::from_secs(20));
+    assert_eq!(end, Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+}

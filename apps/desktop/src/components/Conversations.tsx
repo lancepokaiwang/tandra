@@ -1,8 +1,11 @@
-import { type Conversation, listConversations } from '../api'
+import { type MouseEvent, useEffect, useRef } from 'react'
+import { type Conversation, copyText, listConversations, resumeCommand } from '../api'
 import { useLoaded } from '../hooks'
 import { describeError, timeAgo, useTexts } from '../i18n'
+import { keyOf } from '../panes'
 import { type ConversationOrder, useSettings } from '../settings'
 import { Icon } from './Icon'
+import { useMenu } from './Menu'
 
 const ORDERS: ConversationOrder[] = ['time', 'tool']
 
@@ -15,12 +18,19 @@ export function Conversations(props: {
   refresh: number
   /** Changes when the user asks for a refresh, which happens at once. */
   asked: number
-  selected: Conversation | undefined
+  /** The id of the one that is shown. */
+  selected: string | undefined
+  /** The keys of those that were deleted here. */
+  gone: string[]
   onOpen: (conversation: Conversation) => void
+  onResume: (conversation: Conversation) => void
+  /** Asks first. */
+  onDelete: (conversation: Conversation) => void
   onOrder: (order: ConversationOrder) => void
 }) {
   const t = useTexts()
   const { conversationOrder: order } = useSettings()
+  const openMenu = useMenu()
   const { value, error } = useLoaded(
     `${props.projectId}`,
     Math.floor(props.refresh / EVERY) + props.asked * 1e9,
@@ -33,11 +43,26 @@ export function Conversations(props: {
       </p>
     )
   }
-  const all = value?.flatMap((tool) => tool.conversations).sort((a, b) => b.at - a.at) ?? []
+  const all = (value ?? [])
+    .flatMap((tool) => tool.conversations)
+    .filter((c) => !props.gone.includes(keyOf({ type: 'conversation', conversation: c })))
+    .sort((a, b) => b.at - a.at)
   const failed = value?.filter((tool) => tool.error !== null) ?? []
+  const menu = (e: MouseEvent, c: Conversation) =>
+    openMenu(e, [
+      { label: t.openChat, icon: 'chat', run: () => props.onOpen(c) },
+      { label: t.resume, icon: c.tool, disabled: !c.resumable, run: () => props.onResume(c) },
+      { label: t.copyTitle, icon: 'copy', disabled: !c.title, run: () => copyText(c.title ?? '') },
+      {
+        label: t.copyResume,
+        icon: 'code',
+        disabled: !c.resumable,
+        run: () => copyText(resumeCommand(c)),
+      },
+      { label: t.deleteItem, icon: 'clear', disabled: !c.resumable, run: () => props.onDelete(c) },
+    ])
   const row = (c: Conversation) => {
-    const { selected } = props
-    const current = selected?.tool === c.tool && selected.id === c.id
+    const current = props.selected === c.id
     return (
       <li key={`${c.tool} ${c.id}`}>
         <button
@@ -45,6 +70,7 @@ export function Conversations(props: {
           title={c.title ?? t.untitled}
           aria-current={current ? 'true' : undefined}
           onClick={() => props.onOpen(c)}
+          onContextMenu={(e) => menu(e, c)}
         >
           <span className={`by ${c.tool}`} role="img" aria-label={t.programs[c.tool]}>
             <Icon name={c.tool} size={13} />
@@ -92,12 +118,9 @@ export function Conversations(props: {
   )
 }
 
-export function ConversationView(props: {
-  conversation: Conversation
-  onResume: (conversation: Conversation) => void
-}) {
+/** For a conversation that only its own app can open. */
+export function ImportFirst({ conversation: c }: { conversation: Conversation }) {
   const t = useTexts()
-  const { conversation: c } = props
   return (
     <article className="task-view" tabIndex={0}>
       <h3>{c.title ?? t.untitled}</h3>
@@ -106,14 +129,53 @@ export function ConversationView(props: {
         {t.origins[c.origin] && <span>{t.origins[c.origin]}</span>}
         <span>{t.lastActive(timeAgo(c.at, t))}</span>
       </p>
-      {c.resumable ? (
-        <button onClick={() => props.onResume(c)}>
-          <Icon name={c.tool} />
-          {t.resume}
-        </button>
-      ) : (
-        <p className="prose">{t.importFirst}</p>
-      )}
+      <p className="prose">{t.importFirst}</p>
     </article>
+  )
+}
+
+export function DeleteDialog(props: {
+  conversation: Conversation
+  onDelete: () => void
+  onClose: () => void
+}) {
+  const t = useTexts()
+  const dialog = useRef<HTMLDialogElement>(null)
+  const { conversation: c } = props
+  // The browser gives the focus back only when the dialog itself closes.
+  const close = () => dialog.current?.close()
+  useEffect(() => dialog.current?.showModal(), [])
+  return (
+    <dialog
+      ref={dialog}
+      className="settings confirm"
+      aria-labelledby="delete-title"
+      onClose={props.onClose}
+      onClick={(e) => e.target === e.currentTarget && close()}
+    >
+      <div className="settings-body">
+        <h2 id="delete-title">{t.deleteTitle}</h2>
+        <p className="what-goes">
+          <Icon name={c.tool} />
+          {c.title ?? t.untitled}
+        </p>
+        <p>{c.tool === 'claude' ? t.deleteToBin : t.deleteForGood(t.programs[c.tool])}</p>
+        <p>{t.deleteClosed}</p>
+        <footer>
+          <button autoFocus onClick={close}>
+            {t.cancel}
+          </button>
+          <button
+            className="danger"
+            onClick={() => {
+              props.onDelete()
+              close()
+            }}
+          >
+            {t.delete}
+          </button>
+        </footer>
+      </div>
+    </dialog>
   )
 }

@@ -3,6 +3,7 @@ import { Channel, invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { open } from '@tauri-apps/plugin-dialog'
+import { openUrl } from '@tauri-apps/plugin-opener'
 
 export type Project = { id: number; name: string; path: string; exists: boolean }
 export type Entry = { name: string; path: string; is_dir: boolean }
@@ -74,6 +75,7 @@ export type Conversation = {
   /** Milliseconds since 1970. */
   at: number
   origin: 'terminal' | 'vscode' | 'desktop' | 'app_or_editor' | 'unknown'
+  /** Also whether it can be deleted here. */
   resumable: boolean
 }
 export type Conversations = {
@@ -93,6 +95,22 @@ export const listTasks = (projectId: number) => invoke<Task[]>('project_tasks', 
 /** Past conversations with each tool in this project. */
 export const listConversations = (projectId: number) =>
   invoke<Conversations[]>('project_conversations', { projectId })
+
+/** Asks the tool itself to delete it, or moves its files to the recycle bin. */
+export const deleteConversation = (projectId: number, { tool, id }: Conversation) =>
+  invoke<void>('delete_conversation', { projectId, tool, id })
+
+/** What to type in a terminal to go on with it. */
+export function resumeCommand({ tool, id }: Conversation): string {
+  switch (tool) {
+    case 'claude':
+      return `claude --resume ${id}`
+    case 'codex':
+      return `codex resume ${id}`
+    case 'antigravity':
+      return `agy --conversation ${id}`
+  }
+}
 
 export const listActivity = () => invoke<Activity[]>('recent_activity')
 
@@ -125,12 +143,97 @@ export const openInVscode = (projectId: number, path = '') =>
 export const showInFileManager = (projectId: number, path = '') =>
   invoke<void>('project_reveal', { projectId, path })
 
+/** Opens a web page in the browser of the user. */
+export const openLink = (url: string) => openUrl(url)
+
 export const copyText = (text: string) => writeText(text)
 export const pasteText = () => readText()
 
 /** Also colors the title bar. `null` follows the system. */
 export async function setWindowTheme(theme: 'light' | 'dark' | null) {
   await getCurrentWindow().setTheme(theme)
+}
+
+export type ChatText = { id: string; role: 'user' | 'agent' | 'thought'; text: string }
+export type ChatTool = {
+  id: string
+  title: string
+  detail: string | null
+  output: string | null
+  state: 'running' | 'done' | 'failed'
+}
+/** What the tool will not ask about again, and where it keeps that. */
+export type Grant = { what: string; place: string }
+export type Choice = 'allow' | 'allow_always' | 'deny'
+export type Ask = {
+  id: string
+  title: 'command' | 'change' | 'permissions' | 'tool' | 'question'
+  detail: string
+  choices: Choice[]
+  always: Grant[]
+  questions: {
+    id: string
+    text: string
+    options: { label: string; description: string | null }[]
+    several: boolean
+    secret: boolean
+  }[]
+}
+export type Setting = {
+  id: string
+  kind: 'model' | 'effort' | 'mode'
+  value: string
+  options: { value: string; name: string }[]
+}
+export type Answer = { choice: Choice; answers: Record<string, string[]> }
+export type ChatEvent =
+  | { type: 'ready'; conversation: string | null; model: string | null }
+  | ({ type: 'text'; append: boolean } & ChatText)
+  | ({ type: 'tool' } & Omit<ChatTool, 'title' | 'state'> & {
+        title: string | null
+        state: ChatTool['state'] | null
+      })
+  | { type: 'working' }
+  | { type: 'unsent' }
+  | { type: 'output'; id: string; text: string }
+  | { type: 'settings'; settings: Setting[] }
+  | { type: 'problem'; error: string }
+  | ({ type: 'ask' } & Ask)
+  | { type: 'answered'; id: string }
+  | { type: 'idle'; error: string | null }
+  | { type: 'closed'; error: string | null }
+
+export type Chat = {
+  /** Fails if the tool could not be started. */
+  opened: Promise<unknown>
+  /** Starts a tool that waits for the user, so that it can offer its settings. */
+  prepare(): Promise<void>
+  set(setting: string, value: string): Promise<void>
+  send(text: string): Promise<void>
+  answer(ask: string, answer: Answer): Promise<void>
+  interrupt(): Promise<void>
+  close(): Promise<void>
+}
+
+/** Starts the official tool in the mode that it has for other programs. */
+export function openChat(
+  projectId: number,
+  tool: Subscription,
+  resume: string | null,
+  onEvents: (events: ChatEvent[]) => void,
+): Chat {
+  const events = new Channel<ChatEvent[]>(onEvents)
+  const opened = invoke<number>('chat_open', { projectId, tool, resume, events })
+  return {
+    opened,
+    prepare: async () => invoke<void>('chat_prepare', { id: await opened }),
+    set: async (setting, value) => invoke<void>('chat_set', { id: await opened, setting, value }),
+    send: async (text) => invoke<void>('chat_send', { id: await opened, text }),
+    answer: async (ask, answer) => invoke<void>('chat_answer', { id: await opened, ask, answer }),
+    interrupt: async () => invoke<void>('chat_interrupt', { id: await opened }),
+    // One that never opened has nothing to close.
+    close: () => opened.then((id) => invoke<void>('chat_close', { id })).catch(() => {}),
+  }
 }
 
 export type Terminal = {

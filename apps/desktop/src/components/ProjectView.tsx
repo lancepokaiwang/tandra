@@ -1,22 +1,34 @@
-import { type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, useCallback, useEffect, useState } from 'react'
-import { type Conversation, copyText, type FileChange, listTasks, openInVscode, type Project, readChanges } from '../api'
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  type PointerEvent,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
+import {
+  type Conversation,
+  deleteConversation,
+  listTasks,
+  openInVscode,
+  type Project,
+  readChanges,
+  type Subscription,
+} from '../api'
+import { Chats } from '../chats'
 import { useLoaded, useRefresh, useSlider } from '../hooks'
 import { useTexts } from '../i18n'
+import { EMPTY, forget, keep, keyOf, open, type Panes, type Shown } from '../panes'
 import { BROWSE_WIDTH, type Settings, useSettings } from '../settings'
 import { Changes } from './Changes'
-import { Conversations, ConversationView } from './Conversations'
+import { Conversations, DeleteDialog } from './Conversations'
+import { Editor } from './Editor'
 import { FileTree } from './FileTree'
 import { Icon } from './Icon'
-import { type MenuItem, useMenu, usePathItems } from './Menu'
-import { DiffView, FileView } from './Preview'
-import { Tasks, TaskView } from './Tasks'
+import { useMenu, usePathItems } from './Menu'
+import { Tasks } from './Tasks'
 import { Terminals } from './Terminals'
-
-type Shown =
-  | { type: 'file'; path: string }
-  | { type: 'change'; change: FileChange }
-  | { type: 'task'; id: number }
-  | { type: 'conversation'; conversation: Conversation }
 
 export function ProjectView(props: {
   project: Project
@@ -31,9 +43,43 @@ export function ProjectView(props: {
   const { project, active, target, browse, onLive, onError } = props
   const t = useTexts()
   const [tab, setTab] = useState<'files' | 'changes' | 'tasks' | 'conversations'>('files')
-  const [shown, setShown] = useState<Shown>()
+  const [shownIn, setPanes] = useState<Panes>(EMPTY)
+  const { groups, focus } = shownIn
+  /** What is in front on the side that is in use. */
+  const shown = groups[focus]?.tabs.find((tab) => tab.key === groups[focus]!.current)?.item
+  const show = (item: Shown) => setPanes((p) => open(p, item))
+  const [chats] = useState(() => new Chats(project.id))
+  const working = useSyncExternalStore(chats.subscribe, chats.working)
+  const [running, setRunning] = useState(0)
+  /** Conversations that go on in a terminal: the tool and the id. */
+  const [inTerminals, setInTerminals] = useState<string[]>([])
+  const lastChat = useRef(0)
+  const newChat = (tool: Subscription) => {
+    const item: Shown = { type: 'chat', tool, number: ++lastChat.current }
+    setPanes((p) => open(p, item, true))
+  }
+  /** Where the conversation is shown: the tab of a chat that began it, too. */
+  const itemOf = (c: Conversation): Shown => {
+    const key = chats.find(c.tool, c.id)
+    const tabs = groups.flatMap((group) => group.tabs)
+    return tabs.find((tab) => tab.key === key)?.item ?? { type: 'conversation', conversation: c }
+  }
+  const chat = shown?.type === 'chat' || shown?.type === 'conversation' ? keyOf(shown) : ''
+  const conversation = useSyncExternalStore(
+    chats.subscribe,
+    () => chats.state(chat)?.conversation ?? undefined,
+  )
+  useEffect(
+    () => chats.keepOnly(shownIn.groups.flatMap((group) => group.tabs.map((tab) => tab.key))),
+    [chats, shownIn],
+  )
+  useEffect(() => () => chats.keepOnly([]), [chats])
   /** The conversation to go on with. A new object for each click. */
   const [resume, setResume] = useState<{ conversation: Conversation }>()
+  /** Counts deletions, after which the list is read again. */
+  const [removed, setRemoved] = useState(0)
+  /** Deleted conversations. A list that was being read may still have them. */
+  const [gone, setGone] = useState<string[]>([])
   const [height, setHeight] = useState(300)
   /** The refresh icon turns once for each click. */
   const [turns, setTurns] = useState(0)
@@ -42,15 +88,15 @@ export function ProjectView(props: {
   const git = status.value
   const tasks = useLoaded(`${project.id}`, refresh, () => listTasks(project.id))
   const openTasks = tasks.value?.filter((task) => task.status !== 'done').length ?? 0
-  const shownTask = shown?.type === 'task' && tasks.value?.find((task) => task.id === shown.id)
 
   useEffect(() => {
     if (!target) return
     setTab('tasks')
-    setShown({ type: 'task', id: target.task })
+    setPanes((p) => open(p, { type: 'task', id: target.task }))
   }, [target])
 
-  const live = useCallback((count: number) => onLive(project.id, count), [onLive, project.id])
+  const live = running + working
+  useEffect(() => onLive(project.id, live), [onLive, project.id, live])
 
   const slider = useSlider<HTMLDivElement>()
   const openMenu = useMenu()
@@ -59,21 +105,6 @@ export function ProjectView(props: {
   const vscode = () => {
     onError(undefined)
     openInVscode(project.id).catch(onError)
-  }
-
-  const previewMenu = (e: MouseEvent) => {
-    if (!shown) return
-    const text = getSelection()?.toString() ?? ''
-    const copy: MenuItem = {
-      label: t.copy,
-      icon: 'copy',
-      disabled: !text,
-      run: () => copyText(text),
-    }
-    if (shown.type === 'task' || shown.type === 'conversation') return openMenu(e, [copy])
-    const { path } = shown.type === 'file' ? shown : shown.change
-    const exists = shown.type === 'file' || shown.change.kind !== 'deleted'
-    openMenu(e, [copy, ...pathItems(project, path, exists)])
   }
 
   const resize = (next: number) =>
@@ -108,6 +139,25 @@ export function ProjectView(props: {
     if (e.key === 'ArrowRight') props.onSettings({ browseWidth: fit(width + 24) })
   }
 
+  /** The conversation that the user may want to delete. */
+  const [doomed, setDoomed] = useState<Conversation>()
+  const remove = async (c: Conversation) => {
+    onError(undefined)
+    const item = itemOf(c)
+    try {
+      await chats.close(keyOf(item))
+      await deleteConversation(project.id, c)
+      setPanes((p) => forget(p, item))
+      setGone((all) => [...all, keyOf({ type: 'conversation', conversation: c })])
+    } catch (error) {
+      onError(error)
+      if (groups.some((group) => group.tabs.some((tab) => tab.key === keyOf(item)))) {
+        chats.open(keyOf(item), c.tool, c.id)
+      }
+    }
+    setRemoved((n) => n + 1)
+  }
+
   const toggle = browse ? t.collapseBrowse : t.expandBrowse
 
   return (
@@ -135,16 +185,34 @@ export function ProjectView(props: {
         <span className="path" title={project.path}>
           {project.path}
         </span>
-        <button onClick={vscode}>
-          <Icon name="external" />
-          {t.openInVscode}
-        </button>
+        <div className="open-in">
+          <button onClick={vscode}>
+            <Icon name="vscode" />
+            {t.openInVscode}
+          </button>
+          <button
+            aria-label={t.openOther}
+            title={t.openOther}
+            aria-haspopup="menu"
+            onClick={(e) => openMenu(e, pathItems(project))}
+          >
+            <Icon name="down" size={13} />
+          </button>
+        </div>
       </header>
       <div
         className={`work ${browse ? '' : 'folded'} ${dragged === undefined ? '' : 'dragged'}`}
         style={{ '--browse': `${width}px` } as CSSProperties}
       >
-        <div className="browse panel" inert={!browse}>
+        <div
+          className="browse panel"
+          inert={!browse}
+          // The first click has opened it already.
+          onDoubleClick={(e) => {
+            if (!(e.target as Element).closest('.row[aria-current]')) return
+            setPanes((p) => keep(p, p.focus, p.groups[p.focus]?.current ?? ''))
+          }}
+        >
           <div className="tabs slide" ref={slider}>
             <button
               aria-pressed={tab === 'files'}
@@ -203,7 +271,7 @@ export function ProjectView(props: {
               project={project}
               refresh={refresh}
               selected={shown?.type === 'file' ? shown.path : undefined}
-              onOpen={(path) => setShown({ type: 'file', path })}
+              onOpen={(path) => show({ type: 'file', path })}
             />
           </div>
           <div className="scroll" hidden={tab !== 'changes'}>
@@ -211,25 +279,37 @@ export function ProjectView(props: {
               project={project}
               status={status}
               selected={shown?.type === 'change' ? shown.change.path : undefined}
-              onOpen={(change) => setShown({ type: 'change', change })}
+              onOpen={(change) => show({ type: 'change', change })}
             />
           </div>
           <div className="scroll" hidden={tab !== 'tasks'}>
             <Tasks
               tasks={tasks}
               selected={shown?.type === 'task' ? shown.id : undefined}
-              onOpen={(id) => setShown({ type: 'task', id })}
+              onOpen={(id) => show({ type: 'task', id })}
             />
           </div>
           {tab === 'conversations' && (
             <div className="scroll">
               <Conversations
+                gone={gone}
                 projectId={project.id}
                 refresh={refresh}
-                asked={turns}
+                asked={turns + removed}
+                onResume={(conversation) => {
+                  // Two programs in the same conversation would get in each other's way.
+                  const item = itemOf(conversation)
+                  chats.close(keyOf(item)).then(() => setResume({ conversation }))
+                  setPanes((p) => forget(p, item))
+                }}
+                onDelete={setDoomed}
                 onOrder={(conversationOrder) => props.onSettings({ conversationOrder })}
-                selected={shown?.type === 'conversation' ? shown.conversation : undefined}
-                onOpen={(conversation) => setShown({ type: 'conversation', conversation })}
+                selected={conversation}
+                onOpen={(c) => {
+                  // It comes to the front there instead.
+                  if (inTerminals.includes(`${c.tool} ${c.id}`)) setResume({ conversation: c })
+                  else show(itemOf(c))
+                }}
               />
             </div>
           )}
@@ -250,31 +330,15 @@ export function ProjectView(props: {
           onDoubleClick={() => props.onSettings({ browseWidth: BROWSE_WIDTH.normal })}
           onKeyDown={widthKeys}
         />
-        <div className="preview panel" onContextMenu={previewMenu}>
-          {!shown && (
-            <div className="blank">
-              <Icon name="file" size={40} />
-              <p>{t.chooseFile}</p>
-            </div>
-          )}
-          {shownTask && <TaskView key={shownTask.id} task={shownTask} />}
-          {shown?.type === 'conversation' && (
-            <ConversationView
-              key={shown.conversation.id}
-              conversation={shown.conversation}
-              onResume={(conversation) => setResume({ conversation })}
-            />
-          )}
-          {shown?.type === 'file' && (
-            <FileView key={shown.path} projectId={project.id} path={shown.path} refresh={refresh} />
-          )}
-          {shown?.type === 'change' && shown.change.kind === 'repository' && (
-            <p className="hint">{t.nestedRepo}</p>
-          )}
-          {shown?.type === 'change' && shown.change.kind !== 'repository' && (
-            <DiffView key={shown.change.path} projectId={project.id} change={shown.change} refresh={refresh} />
-          )}
-        </div>
+        <Editor
+          project={project}
+          panes={shownIn}
+          onChange={setPanes}
+          refresh={refresh}
+          tasks={tasks.value}
+          chats={chats}
+          onChat={newChat}
+        />
       </div>
       <div
         className="splitter"
@@ -287,7 +351,14 @@ export function ProjectView(props: {
         onPointerMove={drag}
         onKeyDown={arrows}
       />
-      <Terminals projectId={project.id} active={active} resume={resume} onLive={live} />
+      <Terminals projectId={project.id} active={active} resume={resume} onLive={setRunning} onConversations={setInTerminals} />
+      {doomed && (
+        <DeleteDialog
+          conversation={doomed}
+          onDelete={() => remove(doomed)}
+          onClose={() => setDoomed(undefined)}
+        />
+      )}
     </section>
   )
 }

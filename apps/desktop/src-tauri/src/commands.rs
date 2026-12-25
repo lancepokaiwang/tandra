@@ -8,8 +8,9 @@ use serde::Serialize;
 use tandra_core::{Activity, Project, Store, TaskWithHandoff};
 use tandra_history::{Conversation, History, Homes, Tool};
 use tandra_workspace::{
-    Diff, Entry, GitStatus, Limit, Preview, Program, TerminalEvent, Terminals, git_diff,
-    git_status, list_dir, open_in_vscode, preview, show_in_file_manager, usage,
+    Answer, ChatEvent, Chats, Diff, Entry, GitStatus, Limit, Preview, Program, TerminalEvent,
+    Terminals, delete_conversation as delete_with_tool, git_diff, git_status, list_dir,
+    open_in_vscode, preview, show_in_file_manager, usage,
 };
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager, State};
@@ -60,6 +61,7 @@ pub struct App {
     /// A store that cannot be opened is reported in the window.
     store: Result<Mutex<Store>>,
     pub terminals: Terminals,
+    pub chats: Chats,
     history: History,
 }
 
@@ -68,8 +70,15 @@ impl App {
         Self {
             store: store.map(Mutex::new).map_err(Into::into),
             terminals: Terminals::default(),
+            chats: Chats::default(),
             history: History::new(Homes::of_user()),
         }
+    }
+
+    /// Ends every program that was started for the window.
+    pub fn close_all(&self) {
+        self.terminals.close_all();
+        self.chats.close_all();
     }
 
     fn store(&self) -> Result<MutexGuard<'_, Store>> {
@@ -155,6 +164,96 @@ pub async fn project_conversations(
         Ok(tools.map(read).into())
     })
     .await
+}
+
+/// Codex and Antigravity delete it themselves, for good. Claude Code has no
+/// command for one conversation, so its files go to the recycle bin.
+#[tauri::command]
+pub async fn delete_conversation(
+    handle: AppHandle,
+    project_id: i64,
+    tool: Program,
+    id: String,
+) -> Result<()> {
+    in_background(move || {
+        let app = handle.state::<App>();
+        let root = app.root(project_id)?;
+        if tool != Program::Claude {
+            return Ok(delete_with_tool(tool, &id, &root)?);
+        }
+        let files = app.history.claude_files(&root, &id);
+        if files.is_empty() {
+            return Err(tandra_workspace::Error::NotFound.into());
+        }
+        files.iter().try_for_each(|file| to_recycle_bin(file))
+    })
+    .await
+}
+
+/// Starts a conversation, or shows an earlier one and goes on with it.
+#[tauri::command]
+pub async fn chat_open(
+    handle: AppHandle,
+    project_id: i64,
+    tool: Program,
+    resume: Option<String>,
+    events: Channel<Vec<ChatEvent>>,
+) -> Result<u32> {
+    in_background(move || {
+        let app = handle.state::<App>();
+        let root = app.root(project_id)?;
+        let history = match &resume {
+            Some(id) if tool == Program::Claude => app.history.claude_transcript(&root, id),
+            _ => Vec::new(),
+        };
+        let emit = move |all| drop(events.send(all));
+        Ok(app.chats.open(tool, &root, resume.as_deref(), &history, emit)?)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn chat_send(handle: AppHandle, id: u32, text: String) -> Result<()> {
+    in_background(move || Ok(handle.state::<App>().chats.send(id, &text)?)).await
+}
+
+/// Starts the tool before the first message, so that it can say what there is
+/// to choose.
+#[tauri::command]
+pub async fn chat_prepare(handle: AppHandle, id: u32) -> Result<()> {
+    in_background(move || Ok(handle.state::<App>().chats.prepare(id)?)).await
+}
+
+#[tauri::command(async)]
+pub fn chat_set(app: State<App>, id: u32, setting: String, value: String) -> Result<()> {
+    Ok(app.chats.set(id, &setting, &value)?)
+}
+
+#[tauri::command(async)]
+pub fn chat_answer(app: State<App>, id: u32, ask: String, answer: Answer) -> Result<()> {
+    Ok(app.chats.answer(id, &ask, &answer)?)
+}
+
+#[tauri::command(async)]
+pub fn chat_interrupt(app: State<App>, id: u32) -> Result<()> {
+    Ok(app.chats.interrupt(id)?)
+}
+
+#[tauri::command(async)]
+pub fn chat_close(app: State<App>, id: u32) {
+    app.chats.close(id);
+}
+
+fn to_recycle_bin(path: &Path) -> Result<()> {
+    #[allow(unused_mut)]
+    let mut bin = trash::TrashContext::default();
+    // The other way asks for permission to control the Finder.
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        bin.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    bin.delete(path).map_err(|e| CommandError { code: "delete", detail: e.to_string() })
 }
 
 /// For work that can take many seconds. The other commands share a few

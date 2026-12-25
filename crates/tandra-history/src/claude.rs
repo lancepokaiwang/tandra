@@ -1,7 +1,7 @@
 //! Claude Code: one file per conversation, in a folder named after the place
 //! where it was started.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -32,6 +32,55 @@ struct Session {
 }
 
 pub fn list(home: &Path, project: &Project, cache: &Cache) -> Result<Vec<Conversation>, String> {
+    let found = transcripts(home, project, cache)?;
+    Ok(found.into_iter().map(|(_, conversation)| conversation).collect())
+}
+
+pub fn files(home: &Path, project: &Project, cache: &Cache, id: &str) -> Vec<PathBuf> {
+    let found = transcripts(home, project, cache).unwrap_or_default();
+    let Some((transcript, _)) = found.into_iter().find(|(_, c)| c.id == id) else {
+        return Vec::new();
+    };
+    // Subagents and long outputs, and copies of files from before an edit. The
+    // transcript is last: without it, a second try would not find the others.
+    let more = [transcript.with_extension(""), home.join("file-history").join(id)];
+    more.into_iter().filter(|path| path.is_dir()).chain([transcript]).collect()
+}
+
+/// The lines of a conversation as it is now. Going back to an earlier message
+/// leaves the rest in the file, on a branch that ends.
+pub fn transcript(home: &Path, project: &Project, cache: &Cache, id: &str) -> Vec<Value> {
+    let found = transcripts(home, project, cache).unwrap_or_default();
+    let Some((file, _)) = found.into_iter().find(|(_, c)| c.id == id) else { return Vec::new() };
+    let Ok(bytes) = fs::read(file) else { return Vec::new() };
+    let lines: Vec<Value> =
+        bytes.split(|b| *b == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).collect();
+    let by_id: HashMap<&str, &Value> =
+        lines.iter().filter_map(|line| Some((line["uuid"].as_str()?, line))).collect();
+    let said = |line: &&Value| {
+        (line["type"] == "user" || line["type"] == "assistant") && line["isSidechain"] != true
+    };
+    let mut branch = HashSet::new();
+    let mut next = lines.iter().rev().find(said).and_then(|line| line["uuid"].as_str());
+    while let Some(id) = next
+        && branch.insert(id)
+    {
+        // The second one is there where a summary took the place of the rest.
+        let line = by_id.get(id).copied().unwrap_or(&Value::Null);
+        next = line["parentUuid"].as_str().or(line["logicalParentUuid"].as_str());
+    }
+    // Tools that ran side by side have their results on short branches.
+    let ours = |line: &Value| {
+        let is = |field: &str| line[field].as_str().is_some_and(|id| branch.contains(id));
+        is("uuid") || (line["message"]["content"][0]["type"] == "tool_result" && is("parentUuid"))
+    };
+    let ours: Vec<bool> = lines.iter().map(ours).collect();
+    lines.into_iter().zip(ours).filter_map(|(line, ours)| ours.then_some(line)).collect()
+}
+
+type Found = Vec<(PathBuf, Conversation)>;
+
+fn transcripts(home: &Path, project: &Project, cache: &Cache) -> Result<Found, String> {
     let folders = match fs::read_dir(home.join("projects")) {
         Ok(folders) => folders,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -56,7 +105,7 @@ pub fn list(home: &Path, project: &Project, cache: &Cache) -> Result<Vec<Convers
                 None => names.iter().any(|name| same(&stored, name)),
             };
             if ours {
-                found.push(conversation);
+                found.push((file.path(), conversation));
             }
         }
     }

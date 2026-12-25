@@ -1,3 +1,5 @@
+import vscode from '../assets/vscode.svg'
+
 const PATHS = {
   overview: 'M4 5h7v6H4zM13 5h7v3h-7zM13 10h7v9h-7zM4 13h7v6H4z',
   folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
@@ -6,6 +8,11 @@ const PATHS = {
   code: 'M8 8l-4 4 4 4M16 8l4 4-4 4M13.5 6l-3 12',
   image: 'M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9.5h.01',
   branch: 'M7 4v11M7 15a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM17 4a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM17 9c0 4-5 3-9 6.500',
+  down: 'M6 9l6 6 6-6',
+  chat: 'M4 5h16v11H10l-4 4v-4H4z',
+  stop: 'M7 7h10v10H7z',
+  send: 'M12 19V5M6 11l6-6 6 6',
+  beside: 'M4 5h16v14H4zM12 5v14',
   chevron: 'M9 6l6 6-6 6',
   plus: 'M12 5v14M5 12h14',
   close: 'M6 6l12 12M18 6L6 18',
@@ -27,9 +34,11 @@ const PATHS = {
   shell: 'M4 6l6 6-6 6M12 18h8',
 }
 
-export type IconName = keyof typeof PATHS
+export type IconName = keyof typeof PATHS | 'vscode'
 
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
+  // The original, which must not be changed: https://code.visualstudio.com/brand
+  if (name === 'vscode') return <img className="logo" src={vscode} alt="" width={size} height={size} />
   return (
     <svg
       className={`icon icon-${name}`}

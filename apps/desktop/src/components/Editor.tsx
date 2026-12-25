@@ -1,0 +1,313 @@
+import { type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, useRef, useState } from 'react'
+import {
+  copyText,
+  type Project,
+  type Subscription,
+  type Task,
+} from '../api'
+import type { Chats } from '../chats'
+import { type Texts, useTexts } from '../i18n'
+import * as panes from '../panes'
+import type { Panes, Shown, Tab } from '../panes'
+import { ChatView } from './Chat'
+import { ImportFirst } from './Conversations'
+import { fileIcon, Icon, type IconName } from './Icon'
+import { type MenuItem, useMenu, usePathItems } from './Menu'
+import { DiffView, FileView } from './Preview'
+import { TaskView } from './Tasks'
+
+type Props = {
+  project: Project
+  panes: Panes
+  onChange: (change: (panes: Panes) => Panes) => void
+  refresh: number
+  tasks: Task[] | undefined
+  chats: Chats
+  /** Starts a new chat. */
+  onChat: (tool: Subscription) => void
+}
+
+export const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
+
+/** What was opened from the lists: tabs, on one or two sides. */
+export function Editor(props: Props) {
+  const t = useTexts()
+  const { groups, focus } = props.panes
+  /** The part of the width that the left side gets. */
+  const [ratio, setRatio] = useState(0.5)
+  const limit = (next: number) => Math.max(0.2, Math.min(next, 0.8))
+  const drag = (e: PointerEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
+    const { left, width } = e.currentTarget.parentElement!.getBoundingClientRect()
+    setRatio(limit((e.clientX - left) / width))
+  }
+  const arrows = (e: KeyboardEvent) => {
+    if (e.key === 'ArrowLeft') setRatio(limit(ratio - 0.05))
+    if (e.key === 'ArrowRight') setRatio(limit(ratio + 0.05))
+  }
+  if (groups.length === 0) {
+    return (
+      <div className="preview">
+        <div className="group panel">
+          <div className="blank">
+            <Icon name="file" size={40} />
+            <p>{t.chooseFile}</p>
+            <div className="launchers" role="group" aria-label={t.newChat}>
+              {TOOLS.map((tool) => (
+                <button
+                  key={tool}
+                  className={`launcher ${tool}`}
+                  aria-label={t.newChatWith(t.programs[tool])}
+                  onClick={() => props.onChat(tool)}
+                >
+                  <span className="tool">
+                    <Icon name={tool} size={22} />
+                  </span>
+                  {t.programs[tool]}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    )
+  }
+  return (
+    <div
+      className={`preview ${groups.length > 1 ? 'two' : ''}`}
+      style={{ '--left': `${ratio}fr`, '--right': `${1 - ratio}fr` } as CSSProperties}
+    >
+      {groups.map((group, at) => (
+        <section
+          key={group.id}
+          className={`group panel ${groups.length > 1 && at === focus ? 'focused' : ''}`}
+          aria-label={t.editor(at + 1)}
+          onPointerDownCapture={() => props.onChange((p) => panes.focus(p, at))}
+          onFocusCapture={() => props.onChange((p) => panes.focus(p, at))}
+        >
+          <Tabs {...props} at={at} />
+          {group.tabs.map((tab) => (
+            <Content key={tab.key} {...props} tab={tab} visible={tab.key === group.current} />
+          ))}
+        </section>
+      ))}
+      {groups.length > 1 && (
+        <div
+          className="splitter upright"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t.resizeSides}
+          aria-valuemin={20}
+          aria-valuemax={80}
+          aria-valuenow={Math.round(ratio * 100)}
+          tabIndex={0}
+          onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+          onPointerMove={drag}
+          onDoubleClick={() => setRatio(0.5)}
+          onKeyDown={arrows}
+        />
+      )}
+    </div>
+  )
+}
+
+function Tabs(props: Props & { at: number }) {
+  const t = useTexts()
+  const openMenu = useMenu()
+  const pathItems = usePathItems()
+  const { at, onChange } = props
+  const group = props.panes.groups[at]!
+  const menu = (e: MouseEvent, { key, item }: Tab) => {
+    const items: MenuItem[] = [
+      { label: t.close, icon: 'close', run: () => onChange((p) => panes.close(p, at, key)) },
+      {
+        label: t.closeOthers,
+        icon: 'close',
+        disabled: group.tabs.length < 2,
+        run: () => onChange((p) => panes.closeOthers(p, at, key)),
+      },
+      { label: t.openBeside, icon: 'beside', run: () => onChange((p) => panes.split(p, at, key)) },
+    ]
+    openMenu(e, [...items, ...itemsOf(props.project, item, pathItems)])
+  }
+  return (
+    <div className="editor-bar">
+      <div className="tabs" role="tablist">
+        {group.tabs.map((tab) => {
+          const { key, item, kept } = tab
+          const [icon, name, title] = describe(item, props.tasks, t, props.chats)
+          const current = key === group.current
+          return (
+            <span
+              key={key}
+              role="presentation"
+              className={`tab ${kept ? '' : 'passing'}`}
+              data-current={current ? '' : undefined}
+              // The middle button closes, like in a browser.
+              // Without this, it would start to scroll if there are many tabs.
+              onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+              onAuxClick={(e) => e.button === 1 && onChange((p) => panes.close(p, at, key))}
+              onContextMenu={(e) => menu(e, tab)}
+            >
+              <button
+                role="tab"
+                aria-selected={current}
+                title={title}
+                onClick={() => onChange((p) => panes.show(p, at, key))}
+                onDoubleClick={() => onChange((p) => panes.keep(p, at, key))}
+              >
+                <Icon name={icon} size={14} />
+                <span className="name">{name}</span>
+              </button>
+              <button
+                className="close"
+                aria-label={t.closeTerminal(name)}
+                onClick={() => onChange((p) => panes.close(p, at, key))}
+              >
+                <Icon name="close" size={12} />
+              </button>
+            </span>
+          )
+        })}
+      </div>
+      <button
+        className="ghost"
+        aria-label={t.newChat}
+        title={t.newChat}
+        aria-haspopup="menu"
+        onClick={(e) => {
+          const item = (tool: Subscription): MenuItem => ({
+            label: t.newChatWith(t.programs[tool]),
+            icon: tool,
+            run: () => props.onChat(tool),
+          })
+          openMenu(e, TOOLS.map(item))
+        }}
+      >
+        <Icon name="plus" />
+      </button>
+      <button
+        className="ghost"
+        aria-label={t.openBeside}
+        title={t.openBeside}
+        onClick={() => onChange((p) => panes.split(p, at, group.current))}
+      >
+        <Icon name="beside" />
+      </button>
+    </div>
+  )
+}
+
+const Content = (props: Props & { tab: Tab; visible: boolean }) => {
+  const { item } = props.tab
+  const { project, visible, tasks } = props
+  const openMenu = useMenu()
+  const pathItems = usePathItems()
+  const t = useTexts()
+  // A tab in the back stays as it is, and catches up when it is shown.
+  const refresh = useRef(props.refresh)
+  if (visible) refresh.current = props.refresh
+  /** For links. The page that they are in stays open. */
+  const openFile = (path: string) =>
+    props.onChange((p) => {
+      const kept = panes.keep(p, p.focus, p.groups[p.focus]!.current)
+      return panes.open(kept, { type: 'file', path, preview: true })
+    })
+  const menu = (e: MouseEvent) => {
+    const text = getSelection()?.toString() ?? ''
+    const copy: MenuItem = { label: t.copy, icon: 'copy', disabled: !text, run: () => copyText(text) }
+    openMenu(e, [copy, ...itemsOf(project, item, pathItems)])
+  }
+  const chat = (tool: Subscription, resume: string | null) => (
+    <ChatView
+      project={project}
+      chats={props.chats}
+      id={props.tab.key}
+      tool={tool}
+      resume={resume}
+      visible={visible}
+      // Next to the chat, which then stays in sight.
+      onOpenFile={(path) =>
+        props.onChange((p) => panes.openBeside(p, props.tab.key, { type: 'file', path, preview: true }))
+      }
+      onUse={() => props.onChange((p) => panes.keep(p, p.focus, props.tab.key))}
+    />
+  )
+  let view: ReactNode
+  switch (item.type) {
+    case 'file':
+      view = (
+        <FileView
+          projectId={project.id}
+          path={item.path}
+          preview={item.preview}
+          refresh={refresh.current}
+          onOpen={openFile}
+        />
+      )
+      break
+    case 'change':
+      view =
+        item.change.kind === 'repository' ? (
+          <p className="hint">{t.nestedRepo}</p>
+        ) : (
+          <DiffView projectId={project.id} change={item.change} refresh={refresh.current} />
+        )
+      break
+    case 'task': {
+      const task = tasks?.find((task) => task.id === item.id)
+      view = task && <TaskView task={task} />
+      break
+    }
+    case 'conversation':
+      view = item.conversation.resumable ? (
+        chat(item.conversation.tool, item.conversation.id)
+      ) : (
+        <ImportFirst conversation={item.conversation} />
+      )
+      break
+    case 'chat':
+      view = chat(item.tool, null)
+  }
+  return (
+    <div className="content" role="tabpanel" hidden={!visible} onContextMenu={menu}>
+      {view}
+    </div>
+  )
+}
+
+/** What else can be done with the file behind a tab. */
+function itemsOf(project: Project, item: Shown, pathItems: ReturnType<typeof usePathItems>) {
+  if (item.type === 'file') return pathItems(project, item.path, true)
+  if (item.type === 'change') return pathItems(project, item.change.path, item.change.kind !== 'deleted')
+  return []
+}
+
+/** Icon, short name and full name. */
+function describe(
+  item: Shown,
+  tasks: Task[] | undefined,
+  t: Texts,
+  chats: Chats,
+): [IconName, string, string] {
+  const last = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path
+  switch (item.type) {
+    case 'file':
+      return [fileIcon(item.path), last(item.path), item.path]
+    case 'change':
+      return ['branch', t.changesOf(last(item.change.path)), t.changesOf(item.change.path)]
+    case 'task': {
+      const title = tasks?.find((task) => task.id === item.id)?.title ?? `#${item.id}`
+      return ['task', title, title]
+    }
+    case 'conversation': {
+      const title = item.conversation.title ?? t.untitled
+      return [item.conversation.tool, title, title]
+    }
+    case 'chat': {
+      const said = chats.state(panes.keyOf(item))?.items.find((i) => i.kind === 'text' && i.role === 'user')
+      const title = said?.kind === 'text' ? said.text.slice(0, 80) : t.newChatWith(t.programs[item.tool])
+      return [item.tool, title, title]
+    }
+  }
+}

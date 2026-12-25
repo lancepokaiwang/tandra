@@ -133,7 +133,7 @@ export function usePathItems() {
               : ([
                   {
                     label: t.openInVscode,
-                    icon: 'external',
+                    icon: 'vscode',
                     run: () => openInVscode(project.id, path),
                   },
                 ] satisfies MenuItem[])),
