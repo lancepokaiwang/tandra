@@ -5,6 +5,7 @@ import { Overview } from './components/Overview'
 import { ProjectList } from './components/ProjectList'
 import { ProjectView } from './components/ProjectView'
 import { SettingsDialog } from './components/SettingsDialog'
+import { useUsage } from './components/Usage'
 import { useLoaded, useRefresh } from './hooks'
 import { describeError, detectLanguage, texts, TextsContext } from './i18n'
 import { SettingsContext, useSettingsStore } from './settings'
@@ -28,6 +29,7 @@ export function App() {
   const [refresh] = useRefresh(true, OVERVIEW_MS)
   const tasks = useLoaded('tasks', refresh, listOpenTasks)
   const activity = useLoaded('activity', refresh, listActivity)
+  const usage = useUsage(selected === null && !!projects?.length, refresh)
   /** The task that was clicked in the overview. A new object for each click. */
   const [target, setTarget] = useState<{ project: number; task: number }>()
 
@@ -118,6 +120,7 @@ export function App() {
                   live={live}
                   refresh={refresh}
                   activity={activity.value}
+                  usage={usage}
                   onSelect={select}
                   onTask={openTask}
                 />

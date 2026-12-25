@@ -55,6 +55,18 @@ export type Activity = {
   | { kind: 'decision'; reason: string }
 )
 
+/** The tools that have a subscription. */
+export type Subscription = Exclude<Program, 'shell'>
+export type Limit = {
+  window: 'five_hours' | 'week' | 'extra' | 'other'
+  /** The models that share the limit. `null` means all of them. */
+  name: string | null
+  /** From 0 to 100. `null` if the tool did not say. */
+  used: number | null
+  /** Seconds since 1970, or a date in ISO format. */
+  resets_at: number | string | null
+}
+
 export const listProjects = () => invoke<Project[]>('projects')
 
 /** Tasks of all projects that are not done. */
@@ -64,6 +76,10 @@ export const listOpenTasks = () => invoke<Task[]>('open_tasks')
 export const listTasks = (projectId: number) => invoke<Task[]>('project_tasks', { projectId })
 
 export const listActivity = () => invoke<Activity[]>('recent_activity')
+
+/** Starts the official tool in the background, which takes some seconds. */
+export const readUsage = (program: Subscription) =>
+  invoke<Limit[]>('subscription_usage', { program })
 
 /** Lets the user choose a folder. Gives `null` if they change their mind. */
 export async function addProject(): Promise<Project | null> {

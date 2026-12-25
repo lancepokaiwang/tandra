@@ -211,7 +211,7 @@ fn size(cols: u16, rows: u16) -> PtySize {
     PtySize { cols: cols.max(1), rows: rows.max(1), pixel_width: 0, pixel_height: 0 }
 }
 
-fn cli_name(program: Program) -> Option<&'static str> {
+pub(crate) fn cli_name(program: Program) -> Option<&'static str> {
     match program {
         Program::Claude => Some("claude"),
         Program::Codex => Some("codex"),
@@ -220,10 +220,15 @@ fn cli_name(program: Program) -> Option<&'static str> {
     }
 }
 
+/// Includes changes to PATH since this app was started.
+#[cfg(windows)]
+pub(crate) fn search_path() -> std::ffi::OsString {
+    CommandBuilder::new("").get_env("PATH").map(ToOwned::to_owned).unwrap_or_default()
+}
+
 #[cfg(windows)]
 fn command(program: Program, root: &Path) -> Result<CommandBuilder> {
-    // Includes changes to PATH since this app was started.
-    let path = CommandBuilder::new("").get_env("PATH").map(ToOwned::to_owned).unwrap_or_default();
+    let path = search_path();
     let Some(name) = cli_name(program) else {
         let shell = crate::find_in(&path, &["pwsh.exe"]);
         let mut command = CommandBuilder::new(shell.unwrap_or_else(|| "powershell.exe".into()));
@@ -246,15 +251,31 @@ fn cli_command(path: &std::ffi::OsStr, name: &str, root: &Path) -> Result<Comman
     if root.as_os_str().to_string_lossy().starts_with(r"\\") {
         return Err(Error::Terminal("network folders are not supported".into()));
     }
-    // cmd drops quotes from its own command line if the path contains `&` or
-    // brackets, but it keeps those that come from a variable.
+    let mut command = CommandBuilder::new("cmd.exe");
+    command.args(["/D", "/C", "%TANDRA_CLI%"]);
+    command.env("TANDRA_CLI", quoted(&file));
+    Ok(command)
+}
+
+/// cmd drops quotes from its own command line if the path contains `&` or
+/// brackets, but it keeps those that come from a variable.
+#[cfg(windows)]
+fn quoted(file: &Path) -> std::ffi::OsString {
     let mut quoted = std::ffi::OsString::from("\"");
     quoted.push(file);
     quoted.push("\"");
-    let mut command = CommandBuilder::new("cmd.exe");
-    command.args(["/D", "/C", "%TANDRA_CLI%"]);
-    command.env("TANDRA_CLI", quoted);
-    Ok(command)
+    quoted
+}
+
+/// Like [`cli_command`], for a tool that runs without a terminal.
+#[cfg(windows)]
+pub(crate) fn std_command(file: &Path) -> std::process::Command {
+    if file.extension().is_none_or(|e| e != "cmd") {
+        return std::process::Command::new(file);
+    }
+    let mut command = std::process::Command::new("cmd.exe");
+    command.args(["/D", "/C", "%TANDRA_CLI%"]).env("TANDRA_CLI", quoted(file));
+    command
 }
 
 /// A login shell knows the user's PATH even if the app was started from the

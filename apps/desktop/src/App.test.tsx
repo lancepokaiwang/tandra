@@ -24,6 +24,7 @@ beforeEach(() => {
     open_tasks: () => [],
     project_tasks: () => [],
     recent_activity: () => [],
+    subscription_usage: () => [],
     project_changes: () => ({ branch: 'main', changes: [] }),
     project_file: () => ({ kind: 'text', text: 'hello\nworld\n', truncated: false }),
   }
@@ -490,4 +491,52 @@ test('a folder has no entry for VS Code, which would open the whole project', as
   await rightClick(await screen.findByRole('button', { name: 'src' }))
   expect(await screen.findByRole('menuitem', { name: '複製路徑' })).toBeTruthy()
   expect(screen.queryByRole('menuitem', { name: '用 VS Code 開啟' })).toBeNull()
+})
+
+test('the overview shows how much of each subscription is used', async () => {
+  answers.subscription_usage = ({ program }) => {
+    if (program === 'codex') throw { code: 'not_installed', detail: '' }
+    return [
+      { window: 'week', name: null, used: 83.4, resets_at: 1900000000 },
+      { window: 'five_hours', name: 'Big', used: null, resets_at: null },
+    ]
+  }
+  render(<App />)
+  const panel = within(await screen.findByRole('region', { name: '用量限制' }))
+  const claude = within(panel.getByRole('group', { name: 'Claude Code' }))
+  expect(await claude.findByText('已用 83%')).toBeTruthy()
+  expect(claude.getByRole('meter', { name: '每週' }).getAttribute('aria-valuenow')).toBe('83')
+  expect(claude.getByText(/重設$/)).toBeTruthy()
+  // Unknown is not the same as unused.
+  expect(claude.getByText('無法取得')).toBeTruthy()
+  expect(claude.getAllByRole('meter')).toHaveLength(1)
+  expect(within(panel.getByRole('group', { name: 'Codex' })).getByText('沒有安裝。')).toBeTruthy()
+})
+
+test('Antigravity is asked only on request, and the answer stays', async () => {
+  answers.subscription_usage = () => [{ window: 'week', name: null, used: 5, resets_at: null }]
+  render(<App />)
+  const asked = () => calls.filter(([c, a]) => c === 'subscription_usage' && a.program === 'antigravity')
+  const card = async () => within(await screen.findByRole('group', { name: 'Antigravity' }))
+  await (await card()).findByText('只在你按更新時查詢。')
+  expect(asked()).toHaveLength(0)
+  await click('更新 Antigravity')
+  expect(await (await card()).findByText('已用 5%')).toBeTruthy()
+  await openProject('one')
+  await click(/^總覽/)
+  expect((await card()).getByText('已用 5%')).toBeTruthy()
+  expect(asked()).toHaveLength(1)
+})
+
+test('an old answer stays on screen when an update fails', async () => {
+  answers.subscription_usage = () => [{ window: 'week', name: null, used: 5, resets_at: null }]
+  render(<App />)
+  const card = within(await screen.findByRole('group', { name: 'Claude Code' }))
+  await card.findByText('已用 5%')
+  answers.subscription_usage = () => {
+    throw { code: 'usage', detail: 'offline' }
+  }
+  await click('更新 Claude Code')
+  expect(await card.findByText(/^無法取得用量。.*offline/)).toBeTruthy()
+  expect(card.getByText('已用 5%')).toBeTruthy()
 })

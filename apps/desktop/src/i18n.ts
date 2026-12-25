@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { Agent, ChangeKind, Program, Task } from './api'
+import type { Agent, ChangeKind, Limit, Program, Task } from './api'
 
 const en = {
   locale: 'en',
@@ -34,6 +34,18 @@ const en = {
     done: 'Finished',
   } satisfies Record<Task['status'], string>,
   decided: 'Decision',
+  usage: 'Usage limits',
+  refreshUsage: (name: string) => `Update ${name}`,
+  usageOnRequest: 'Updated only when you ask.',
+  usageLoading: 'Asking…',
+  usageAt: (ago: string) => `Updated ${ago}`,
+  windows: { five_hours: '5 hours', week: 'Week', extra: 'Extra usage', other: 'Other limit' } satisfies Record<
+    Limit['window'],
+    string
+  >,
+  used: (percent: number) => `${percent}% used`,
+  usedUnknown: 'Not available',
+  resets: (at: string) => `Resets ${at}`,
   collapseSidebar: 'Collapse sidebar',
   expandSidebar: 'Expand sidebar',
   collapseBrowse: 'Collapse file list',
@@ -121,6 +133,8 @@ const en = {
     editor: (detail: string) =>
       `VS Code could not be opened. Is it installed, with the "code" command in PATH? (${detail})`,
     file_manager: (detail: string) => `The file manager could not be opened: ${detail}`,
+    not_installed: () => 'Not installed.',
+    usage: (detail: string) => `The usage is not available. Is the tool signed in, and are you online? (${detail})`,
     io: (detail: string) => `The file could not be read: ${detail}`,
   },
   unknownError: (detail: string) => `Something went wrong: ${detail}`,
@@ -151,6 +165,15 @@ const zhTW: Texts = {
   created: '新任務',
   statusChanged: { todo: '回到待辦', in_progress: '開始進行', waiting: '等你處理', done: '完成' },
   decided: '決定',
+  usage: '用量限制',
+  refreshUsage: (name) => `更新 ${name}`,
+  usageOnRequest: '只在你按更新時查詢。',
+  usageLoading: '查詢中…',
+  usageAt: (ago) => `${ago}更新`,
+  windows: { five_hours: '5 小時', week: '每週', extra: '額外用量', other: '其他限制' },
+  used: (percent) => `已用 ${percent}%`,
+  usedUnknown: '無法取得',
+  resets: (at) => `${at} 重設`,
   collapseSidebar: '收合側欄',
   expandSidebar: '展開側欄',
   collapseBrowse: '收合檔案清單',
@@ -223,6 +246,8 @@ const zhTW: Texts = {
     editor: (detail) =>
       `無法開啟 VS Code。請確認已經安裝，而且 PATH 裡有 code 指令。（${detail}）`,
     file_manager: (detail) => `無法開啟檔案管理員：${detail}`,
+    not_installed: () => '沒有安裝。',
+    usage: (detail) => `無法取得用量。請確認這個工具已登入，而且網路正常。（${detail}）`,
     io: (detail) => `無法讀取檔案：${detail}`,
   },
   unknownError: (detail) => `發生錯誤：${detail}`,
@@ -245,6 +270,19 @@ export function timeAgo(at: string, t: Texts): string {
   if (minutes < 60) return format.format(-minutes, 'minute')
   if (minutes < 60 * 24) return format.format(-Math.round(minutes / 60), 'hour')
   return format.format(-Math.round(minutes / 60 / 24), 'day')
+}
+
+/** Seconds since 1970 or an ISO date, for example as "Dec 27, 19:55". */
+export function resetTime(at: number | string, t: Texts): string {
+  const date = new Date(typeof at === 'number' ? at * 1000 : at)
+  if (Number.isNaN(date.getTime())) return String(at)
+  return new Intl.DateTimeFormat(t.locale, {
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(date)
 }
 
 export function describeError(error: unknown, t: Texts): string {

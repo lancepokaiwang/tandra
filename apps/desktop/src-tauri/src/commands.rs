@@ -7,11 +7,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde::Serialize;
 use tandra_core::{Activity, Project, Store, TaskWithHandoff};
 use tandra_workspace::{
-    Diff, Entry, GitStatus, Preview, Program, TerminalEvent, Terminals, git_diff, git_status,
-    list_dir, open_in_vscode, preview, show_in_file_manager,
+    Diff, Entry, GitStatus, Limit, Preview, Program, TerminalEvent, Terminals, git_diff,
+    git_status, list_dir, open_in_vscode, preview, show_in_file_manager, usage,
 };
-use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::{AppHandle, Manager, State};
 
 /// The UI translates `code`; `detail` is the original message.
 #[derive(Debug, Clone, Serialize)]
@@ -123,6 +123,16 @@ pub fn project_tasks(app: State<App>, project_id: i64) -> Result<Vec<TaskWithHan
 #[tauri::command(async)]
 pub fn recent_activity(app: State<App>) -> Result<Vec<Activity>> {
     Ok(app.store()?.activity(30)?)
+}
+
+/// How much of a subscription is used.
+#[tauri::command(async)]
+pub fn subscription_usage(handle: AppHandle, program: Program) -> Result<Vec<Limit>> {
+    let failed = |e: String| CommandError { code: "usage", detail: e };
+    let cache = handle.path().app_cache_dir().map_err(|e| failed(e.to_string()))?;
+    let folder = cache.join("usage");
+    std::fs::create_dir_all(&folder).map_err(|e| failed(e.to_string()))?;
+    Ok(usage(program, &folder)?)
 }
 
 #[tauri::command(async)]
