@@ -43,11 +43,27 @@ export type Task = {
   updated_at: string
   latest_handoff: Handoff | null
 }
+export type Activity = {
+  project_id: number
+  task_id: number | null
+  /** The title of the task, or the decision itself. */
+  title: string
+  at: string
+} & (
+  | { kind: 'handoff'; from: Agent; to: Agent | null; next: string }
+  | { kind: 'status'; from: Task['status'] | null; to: Task['status'] }
+  | { kind: 'decision'; reason: string }
+)
 
 export const listProjects = () => invoke<Project[]>('projects')
 
 /** Tasks of all projects that are not done. */
 export const listOpenTasks = () => invoke<Task[]>('open_tasks')
+
+/** Done tasks included. */
+export const listTasks = (projectId: number) => invoke<Task[]>('project_tasks', { projectId })
+
+export const listActivity = () => invoke<Activity[]>('recent_activity')
 
 /** Lets the user choose a folder. Gives `null` if they change their mind. */
 export async function addProject(): Promise<Project | null> {

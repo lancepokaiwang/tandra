@@ -3,21 +3,22 @@ use std::process::{Command, Stdio};
 
 use crate::{Error, Result, resolve};
 
-/// Opens the project, and the file or folder at `rel` unless that is empty.
+/// Opens the project, and also the file at `rel` if there is one.
 pub fn open_in_vscode(root: &Path, rel: &str) -> Result<()> {
     let path = existing(root, rel)?;
-    let mut command = command().ok_or_else(missing)?;
+    let missing = "VS Code was not found";
+    let mut command = command().ok_or_else(|| Error::Editor(missing.into()))?;
     command.arg(root);
     if path.is_file() {
         command.arg(path);
     }
-    start(command, missing)
+    start(command, Error::Editor, missing)
 }
 
 /// Shows the project's folder, or the place of `rel` inside it.
 pub fn show_in_file_manager(root: &Path, rel: &str) -> Result<()> {
     let path = existing(root, rel)?;
-    start(reveal(&path, rel.is_empty()), || Error::Editor("no file manager was found".into()))
+    start(reveal(&path, rel.is_empty()), Error::FileManager, "no file manager was found")
 }
 
 /// Checks the path like `resolve`, but keeps the form that other programs
@@ -27,18 +28,18 @@ fn existing(root: &Path, rel: &str) -> Result<PathBuf> {
     Ok(rel.split('/').filter(|part| !part.is_empty()).fold(root.to_owned(), |p, n| p.join(n)))
 }
 
-fn missing() -> Error {
-    Error::Editor("VS Code was not found".into())
-}
-
-fn start(mut command: Command, not_found: fn() -> Error) -> Result<()> {
+fn start(mut command: Command, error: fn(String) -> Error, not_found: &str) -> Result<()> {
     let mut child =
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(
             |e| match e.kind() {
-                std::io::ErrorKind::NotFound => not_found(),
-                _ => Error::Editor(e.to_string()),
+                std::io::ErrorKind::NotFound => error(not_found.into()),
+                _ => error(e.to_string()),
             },
         )?;
+    // `open` always starts, and only its result says whether it found the app.
+    if cfg!(target_os = "macos") {
+        return if child.wait()?.success() { Ok(()) } else { Err(error(not_found.into())) };
+    }
     // Collects the process when it ends, so that none is left behind on Unix.
     std::thread::spawn(move || child.wait());
     Ok(())
@@ -48,15 +49,12 @@ fn start(mut command: Command, not_found: fn() -> Error) -> Result<()> {
 fn reveal(path: &Path, is_root: bool) -> Command {
     use std::os::windows::process::CommandExt;
     let mut command = Command::new("explorer.exe");
-    if is_root {
-        command.arg(path);
-    } else {
-        // Explorer wants the quotes around the path only.
-        let mut select = std::ffi::OsString::from("/select,\"");
-        select.push(path);
-        select.push("\"");
-        command.raw_arg(select);
-    }
+    // Explorer splits at commas unless there are quotes, and wants them around
+    // the path only.
+    let mut argument = std::ffi::OsString::from(if is_root { "\"" } else { "/select,\"" });
+    argument.push(path);
+    argument.push("\"");
+    command.raw_arg(argument);
     command
 }
 

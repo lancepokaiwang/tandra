@@ -11,6 +11,8 @@ export function SettingsDialog(props: {
   const t = useTexts()
   const dialog = useRef<HTMLDialogElement>(null)
   const { settings, onChange } = props
+  // The browser gives the focus back only when the dialog itself closes.
+  const close = () => dialog.current?.close()
   useEffect(() => dialog.current?.showModal(), [])
   return (
     <dialog
@@ -19,12 +21,12 @@ export function SettingsDialog(props: {
       aria-labelledby="settings-title"
       onClose={props.onClose}
       // The dialog fills its own box, so only the area around it is the target.
-      onClick={(e) => e.target === e.currentTarget && props.onClose()}
+      onClick={(e) => e.target === e.currentTarget && close()}
     >
       <div className="settings-body">
         <header>
           <h2 id="settings-title">{t.settings}</h2>
-          <button className="ghost" aria-label={t.close} onClick={props.onClose}>
+          <button className="ghost" aria-label={t.close} onClick={close}>
             <Icon name="close" />
           </button>
         </header>

@@ -1,7 +1,7 @@
-import { type Project, readChanges, type Task } from '../api'
+import { type Activity, type Project, readChanges, type Task } from '../api'
 import { useLoaded } from '../hooks'
-import { describeError, timeAgo, useTexts } from '../i18n'
-import { Avatar, Icon } from './Icon'
+import { describeError, timeAgo, type Texts, useTexts } from '../i18n'
+import { Avatar, Icon, type IconName } from './Icon'
 import { useMenu, usePathItems } from './Menu'
 
 export function Overview(props: {
@@ -9,7 +9,9 @@ export function Overview(props: {
   tasks: { value?: Task[]; error?: unknown }
   live: Record<number, number>
   refresh: number
+  activity: Activity[] | undefined
   onSelect: (id: number) => void
+  onTask: (project: number, task: number) => void
 }) {
   const t = useTexts()
   const tasks = props.tasks.value ?? []
@@ -43,7 +45,7 @@ export function Overview(props: {
                   <TaskCard
                     task={task}
                     project={props.projects.find((p) => p.id === task.project_id)}
-                    onSelect={props.onSelect}
+                    onTask={props.onTask}
                   />
                 </li>
               ))}
@@ -52,6 +54,7 @@ export function Overview(props: {
           </section>
         ))}
       </div>
+      <div className="columns">
       <section aria-label={t.projects}>
         <h3>{t.projects}</h3>
         <ul className="cards">
@@ -67,14 +70,74 @@ export function Overview(props: {
           ))}
         </ul>
       </section>
+      <section aria-label={t.recentActivity}>
+        <h3>{t.recentActivity}</h3>
+        {props.activity?.length === 0 && <p className="empty">{t.noActivity}</p>}
+        <ol className="activity">
+          {props.activity?.map((item, i) => (
+            <ActivityRow
+              key={`${item.at} ${item.kind} ${item.task_id} ${i}`}
+              item={item}
+              project={props.projects.find((p) => p.id === item.project_id)}
+              onTask={props.onTask}
+            />
+          ))}
+        </ol>
+      </section>
+      </div>
     </section>
+  )
+}
+
+function describeActivity(item: Activity, t: Texts): [IconName, string] {
+  switch (item.kind) {
+    case 'handoff':
+      return ['arrow', t.handedOver(t.agents[item.from], item.to && t.agents[item.to])]
+    case 'decision':
+      return ['decision', t.decided]
+    case 'status':
+      if (item.from === null) return ['plus', t.created]
+      return [item.to === 'done' ? 'check' : 'task', t.statusChanged[item.to]]
+  }
+}
+
+function ActivityRow(props: {
+  item: Activity
+  project: Project | undefined
+  onTask: (project: number, task: number) => void
+}) {
+  const t = useTexts()
+  const { item, project } = props
+  const [icon, what] = describeActivity(item, t)
+  const { task_id } = item
+  const kind = item.kind === 'status' ? item.to : item.kind
+  return (
+    <li className={kind}>
+      <span className="mark">
+        <Icon name={icon} size={13} />
+      </span>
+      <div>
+        <span className="what">
+          {what}
+          <time dateTime={item.at}>{timeAgo(item.at, t)}</time>
+        </span>
+        {task_id === null || !project?.exists ? (
+          <strong>{item.title}</strong>
+        ) : (
+          <button className="link" onClick={() => props.onTask(item.project_id, task_id)}>
+            {item.title}
+          </button>
+        )}
+        <small>{project?.name}</small>
+      </div>
+    </li>
   )
 }
 
 function TaskCard(props: {
   task: Task
   project: Project | undefined
-  onSelect: (id: number) => void
+  onTask: (project: number, task: number) => void
 }) {
   const t = useTexts()
   const { task, project } = props
@@ -83,7 +146,7 @@ function TaskCard(props: {
     <button
       className="task"
       disabled={!project?.exists}
-      onClick={() => props.onSelect(task.project_id)}
+      onClick={() => props.onTask(task.project_id, task.id)}
     >
       <strong>{task.title}</strong>
       {handoff?.next && (
@@ -94,7 +157,7 @@ function TaskCard(props: {
       <span className="facts">
         <span>{project?.name}</span>
         <span className="agents">
-          {handoff?.to && (
+          {handoff?.to && handoff.to === task.assignee && (
             <>
               {t.agents[handoff.from]} <Icon name="arrow" size={12} />{' '}
             </>
@@ -118,9 +181,9 @@ function ProjectCard(props: {
   const pathItems = usePathItems()
   const { project } = props
   // A missing folder has no git state, and asking would only give an error.
-  const git = useLoaded(`${project.id} ${project.exists}`, props.refresh, async () =>
+  const { value: git, error } = useLoaded(`${project.id} ${project.exists}`, props.refresh, async () =>
     project.exists ? readChanges(project.id) : null,
-  ).value
+  )
   return (
     <button
       className="card"
@@ -135,6 +198,11 @@ function ProjectCard(props: {
       </span>
       <span className="facts">
         {!project.exists && <span className="warn">{t.missingFolder}</span>}
+        {error !== undefined && (
+          <span className="warn" title={describeError(error, t)}>
+            {t.gitFailed}
+          </span>
+        )}
         {project.exists && git === null && <span>{t.notGit}</span>}
         {git && (
           <>

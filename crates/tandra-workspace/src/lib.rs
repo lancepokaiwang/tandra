@@ -25,6 +25,8 @@ pub enum Error {
     #[error("{0}")]
     Editor(String),
     #[error("{0}")]
+    FileManager(String),
+    #[error("{0}")]
     Io(std::io::Error),
 }
 
@@ -37,6 +39,7 @@ impl Error {
             Error::Git(_) => "git",
             Error::Terminal(_) => "terminal",
             Error::Editor(_) => "editor",
+            Error::FileManager(_) => "file_manager",
             Error::Io(_) => "io",
         }
     }

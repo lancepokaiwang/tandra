@@ -45,7 +45,7 @@ function EntryRow({ entry, ...shared }: Shared & { entry: Entry }) {
   const [open, setOpen] = useState(false)
   const openMenu = useMenu()
   const pathItems = usePathItems()
-  const menu = (e: React.MouseEvent) => openMenu(e, pathItems(shared.project, entry.path, true))
+  const menu = (e: React.MouseEvent) => openMenu(e, pathItems(shared.project, entry.path, true, entry.is_dir))
   if (!entry.is_dir) {
     return (
       <button
@@ -57,7 +57,7 @@ function EntryRow({ entry, ...shared }: Shared & { entry: Entry }) {
       >
         <span className="arrow" />
         <Icon name={fileIcon(entry.name)} />
-        {entry.name}
+        <span className="name">{entry.name}</span>
       </button>
     )
   }
@@ -74,7 +74,7 @@ function EntryRow({ entry, ...shared }: Shared & { entry: Entry }) {
           <Icon name="chevron" size={12} />
         </span>
         <Icon name={open ? 'folderOpen' : 'folder'} />
-        {entry.name}
+        <span className="name">{entry.name}</span>
       </button>
       <Collapse open={open}>
         <Folder {...shared} path={entry.path} />

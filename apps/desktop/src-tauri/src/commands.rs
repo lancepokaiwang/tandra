@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
-use tandra_core::{Project, Store, TaskWithHandoff};
+use tandra_core::{Activity, Project, Store, TaskWithHandoff};
 use tandra_workspace::{
     Diff, Entry, GitStatus, Preview, Program, TerminalEvent, Terminals, git_diff, git_status,
     list_dir, open_in_vscode, preview, show_in_file_manager,
@@ -112,6 +112,17 @@ pub fn projects(app: State<App>) -> Result<Vec<ProjectView>> {
 #[tauri::command(async)]
 pub fn open_tasks(app: State<App>) -> Result<Vec<TaskWithHandoff>> {
     app.open_tasks()
+}
+
+/// Done tasks included.
+#[tauri::command(async)]
+pub fn project_tasks(app: State<App>, project_id: i64) -> Result<Vec<TaskWithHandoff>> {
+    Ok(app.store()?.list_tasks_with_handoff(project_id, true)?)
+}
+
+#[tauri::command(async)]
+pub fn recent_activity(app: State<App>) -> Result<Vec<Activity>> {
+    Ok(app.store()?.activity(30)?)
 }
 
 #[tauri::command(async)]

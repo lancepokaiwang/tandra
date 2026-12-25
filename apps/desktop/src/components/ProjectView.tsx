@@ -1,25 +1,33 @@
-import { type KeyboardEvent, type MouseEvent, type PointerEvent, useCallback, useState } from 'react'
-import { copyText, type FileChange, openInVscode, type Project, readChanges } from '../api'
+import { type KeyboardEvent, type MouseEvent, type PointerEvent, useCallback, useEffect, useState } from 'react'
+import { copyText, type FileChange, listTasks, openInVscode, type Project, readChanges } from '../api'
 import { useLoaded, useRefresh, useSlider } from '../hooks'
 import { useTexts } from '../i18n'
 import { Changes } from './Changes'
 import { FileTree } from './FileTree'
 import { Icon } from './Icon'
-import { useMenu, usePathItems } from './Menu'
+import { type MenuItem, useMenu, usePathItems } from './Menu'
 import { DiffView, FileView } from './Preview'
+import { Tasks, TaskView } from './Tasks'
 import { Terminals } from './Terminals'
 
-type Shown = { type: 'file'; path: string } | { type: 'change'; change: FileChange }
+type Shown =
+  | { type: 'file'; path: string }
+  | { type: 'change'; change: FileChange }
+  | { type: 'task'; id: number }
 
 export function ProjectView(props: {
   project: Project
   active: boolean
+  /** A task to show, chosen outside of this view. */
+  target: { task: number } | undefined
+  browse: boolean
+  onBrowse: (open: boolean) => void
   onLive: (id: number, count: number) => void
   onError: (error: unknown) => void
 }) {
-  const { project, active, onLive, onError } = props
+  const { project, active, target, browse, onLive, onError } = props
   const t = useTexts()
-  const [tab, setTab] = useState<'files' | 'changes'>('files')
+  const [tab, setTab] = useState<'files' | 'changes' | 'tasks'>('files')
   const [shown, setShown] = useState<Shown>()
   const [height, setHeight] = useState(300)
   /** The refresh icon turns once for each click. */
@@ -27,6 +35,16 @@ export function ProjectView(props: {
   const [refresh, refreshNow] = useRefresh(active)
   const status = useLoaded(`${project.id}`, refresh, () => readChanges(project.id))
   const git = status.value
+  const tasks = useLoaded(`${project.id}`, refresh, () => listTasks(project.id))
+  const openTasks = tasks.value?.filter((task) => task.status !== 'done').length ?? 0
+  const shownTask = shown?.type === 'task' && tasks.value?.find((task) => task.id === shown.id)
+
+  useEffect(() => {
+    if (!target) return
+    setTab('tasks')
+    setShown({ type: 'task', id: target.task })
+  }, [target])
+
   const live = useCallback((count: number) => onLive(project.id, count), [onLive, project.id])
 
   const slider = useSlider<HTMLDivElement>()
@@ -38,15 +56,19 @@ export function ProjectView(props: {
     openInVscode(project.id).catch(onError)
   }
 
-  const shownPath = shown?.type === 'file' ? shown.path : shown?.change.path
   const previewMenu = (e: MouseEvent) => {
-    if (!shown || shownPath === undefined) return
+    if (!shown) return
     const text = getSelection()?.toString() ?? ''
+    const copy: MenuItem = {
+      label: t.copy,
+      icon: 'copy',
+      disabled: !text,
+      run: () => copyText(text),
+    }
+    if (shown.type === 'task') return openMenu(e, [copy])
+    const { path } = shown.type === 'file' ? shown : shown.change
     const exists = shown.type === 'file' || shown.change.kind !== 'deleted'
-    openMenu(e, [
-      { label: t.copy, icon: 'copy', disabled: !text, run: () => copyText(text) },
-      ...pathItems(project, shownPath, exists),
-    ])
+    openMenu(e, [copy, ...pathItems(project, path, exists)])
   }
 
   const resize = (next: number) =>
@@ -59,6 +81,8 @@ export function ProjectView(props: {
     if (e.key === 'ArrowDown') resize(height - 24)
   }
 
+  const toggle = browse ? t.collapseBrowse : t.expandBrowse
+
   return (
     <section
       className="project-view"
@@ -66,6 +90,14 @@ export function ProjectView(props: {
       style={{ gridTemplateRows: `auto minmax(0, 1fr) 8px ${height}px` }}
     >
       <header>
+        <button
+          className="ghost"
+          aria-label={toggle}
+          title={toggle}
+          onClick={() => props.onBrowse(!browse)}
+        >
+          <Icon name="panel" />
+        </button>
         <h2>{project.name}</h2>
         {git && (
           <span className="branch">
@@ -81,8 +113,8 @@ export function ProjectView(props: {
           {t.openInVscode}
         </button>
       </header>
-      <div className="work">
-        <div className="browse panel">
+      <div className={browse ? 'work' : 'work folded'}>
+        <div className="browse panel" inert={!browse}>
           <div className="tabs slide" ref={slider}>
             <button
               aria-pressed={tab === 'files'}
@@ -100,6 +132,18 @@ export function ProjectView(props: {
               {git && git.changes.length > 0 && (
                 <span className="count" key={git.changes.length}>
                   {git.changes.length}
+                </span>
+              )}
+            </button>
+            <button
+              aria-pressed={tab === 'tasks'}
+              data-current={tab === 'tasks' ? '' : undefined}
+              onClick={() => setTab('tasks')}
+            >
+              {t.tasks}
+              {openTasks > 0 && (
+                <span className="count" key={openTasks}>
+                  {openTasks}
                 </span>
               )}
             </button>
@@ -133,6 +177,13 @@ export function ProjectView(props: {
               onOpen={(change) => setShown({ type: 'change', change })}
             />
           </div>
+          <div className="scroll" hidden={tab !== 'tasks'}>
+            <Tasks
+              tasks={tasks}
+              selected={shown?.type === 'task' ? shown.id : undefined}
+              onOpen={(id) => setShown({ type: 'task', id })}
+            />
+          </div>
         </div>
         <div className="preview panel" onContextMenu={previewMenu}>
           {!shown && (
@@ -141,6 +192,7 @@ export function ProjectView(props: {
               <p>{t.chooseFile}</p>
             </div>
           )}
+          {shownTask && <TaskView key={shownTask.id} task={shownTask} />}
           {shown?.type === 'file' && (
             <FileView key={shown.path} projectId={project.id} path={shown.path} refresh={refresh} />
           )}

@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { Agent, ChangeKind, Program } from './api'
+import type { Agent, ChangeKind, Program, Task } from './api'
 
 const en = {
   locale: 'en',
@@ -11,6 +11,33 @@ const en = {
   nothingRunning: 'No task is in progress.',
   nothingTodo: 'No open tasks.',
   nextStep: 'Next',
+  tasks: 'Tasks',
+  noTasks: 'No tasks yet. Agents add them, or you can with "tandra task add".',
+  finishedPart: 'Done so far',
+  latestHandoff: 'Latest handoff',
+  updated: 'Updated',
+  statuses: {
+    todo: 'To do',
+    in_progress: 'In progress',
+    waiting: 'Waiting for you',
+    done: 'Done',
+  } satisfies Record<Task['status'], string>,
+  recentActivity: 'Recent activity',
+  noActivity: 'Nothing has happened yet.',
+  handedOver: (from: string, to: string | null) =>
+    to === null ? `${from} left a handoff` : `${from} handed over to ${to}`,
+  created: 'New task',
+  statusChanged: {
+    todo: 'Back to do',
+    in_progress: 'Started',
+    waiting: 'Waiting for you',
+    done: 'Finished',
+  } satisfies Record<Task['status'], string>,
+  decided: 'Decision',
+  collapseSidebar: 'Collapse sidebar',
+  expandSidebar: 'Expand sidebar',
+  collapseBrowse: 'Collapse file list',
+  expandBrowse: 'Expand file list',
   unassigned: 'Unassigned',
   summary: (projects: number, waiting: number) =>
     waiting === 0
@@ -19,6 +46,7 @@ const en = {
   changeCount: (n: number) => (n === 1 ? '1 change' : `${n} changes`),
   clean: 'No changes',
   notGit: 'No git',
+  gitFailed: 'Git could not be read',
   live: (n: number) => (n === 1 ? '1 terminal running' : `${n} terminals running`),
   startTool: 'Start a tool',
   copy: 'Copy',
@@ -92,6 +120,7 @@ const en = {
     terminal: (detail: string) => `The terminal could not be started: ${detail}`,
     editor: (detail: string) =>
       `VS Code could not be opened. Is it installed, with the "code" command in PATH? (${detail})`,
+    file_manager: (detail: string) => `The file manager could not be opened: ${detail}`,
     io: (detail: string) => `The file could not be read: ${detail}`,
   },
   unknownError: (detail: string) => `Something went wrong: ${detail}`,
@@ -110,12 +139,29 @@ const zhTW: Texts = {
   nothingRunning: '沒有進行中的任務。',
   nothingTodo: '沒有待辦的任務。',
   nextStep: '下一步',
+  tasks: '任務',
+  noTasks: '還沒有任務。agent 會建立，你也可以用 tandra task add 新增。',
+  finishedPart: '已完成的部分',
+  latestHandoff: '最近一次交接',
+  updated: '更新',
+  statuses: { todo: '待辦', in_progress: '進行中', waiting: '等你處理', done: '完成' },
+  recentActivity: '最近活動',
+  noActivity: '還沒有任何活動。',
+  handedOver: (from, to) => (to === null ? `${from} 留下交接` : `${from} 交接給 ${to}`),
+  created: '新任務',
+  statusChanged: { todo: '回到待辦', in_progress: '開始進行', waiting: '等你處理', done: '完成' },
+  decided: '決定',
+  collapseSidebar: '收合側欄',
+  expandSidebar: '展開側欄',
+  collapseBrowse: '收合檔案清單',
+  expandBrowse: '展開檔案清單',
   unassigned: '未指派',
   summary: (projects, waiting) =>
     waiting === 0 ? `${projects} 個專案，沒有事情在等你` : `${projects} 個專案，${waiting} 件等你處理`,
   changeCount: (n) => `${n} 個變更`,
   clean: '沒有變更',
   notGit: '沒有 git',
+  gitFailed: '無法讀取 git',
   live: (n) => `${n} 個終端機執行中`,
   startTool: '啟動工具',
   copy: '複製',
@@ -176,6 +222,7 @@ const zhTW: Texts = {
     terminal: (detail) => `無法啟動終端機：${detail}`,
     editor: (detail) =>
       `無法開啟 VS Code。請確認已經安裝，而且 PATH 裡有 code 指令。（${detail}）`,
+    file_manager: (detail) => `無法開啟檔案管理員：${detail}`,
     io: (detail) => `無法讀取檔案：${detail}`,
   },
   unknownError: (detail) => `發生錯誤：${detail}`,

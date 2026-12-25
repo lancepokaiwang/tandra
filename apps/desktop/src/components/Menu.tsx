@@ -121,13 +121,22 @@ function revealText(t: Texts) {
 /** The menu of a project, or of a file or folder in it. */
 export function usePathItems() {
   const t = useTexts()
-  return (project: Project, path = '', exists = project.exists): MenuItem[] => {
+  return (project: Project, path = '', exists = project.exists, isDir = false): MenuItem[] => {
     const separator = project.path.includes('\\') ? '\\' : '/'
     const full = [project.path, ...path.split('/').filter(Boolean)].join(separator)
     return [
       ...(exists
         ? ([
-            { label: t.openInVscode, icon: 'external', run: () => openInVscode(project.id, path) },
+            // For a folder this would open the whole project instead.
+            ...(isDir
+              ? []
+              : ([
+                  {
+                    label: t.openInVscode,
+                    icon: 'external',
+                    run: () => openInVscode(project.id, path),
+                  },
+                ] satisfies MenuItem[])),
             { label: revealText(t), icon: 'folder', run: () => showInFileManager(project.id, path) },
           ] satisfies MenuItem[])
         : []),

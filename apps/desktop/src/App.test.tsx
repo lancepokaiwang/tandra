@@ -22,6 +22,8 @@ beforeEach(() => {
     project_dir: ({ projectId, path }) =>
       path === '' ? [entry('src', true), entry(`only-in-${projectId}.md`)] : [entry('src/main.rs')],
     open_tasks: () => [],
+    project_tasks: () => [],
+    recent_activity: () => [],
     project_changes: () => ({ branch: 'main', changes: [] }),
     project_file: () => ({ kind: 'text', text: 'hello\nworld\n', truncated: false }),
   }
@@ -379,4 +381,113 @@ test('settings that cannot be read fall back to the defaults', async () => {
   render(<App />)
   expect(await screen.findByRole('button', { name: '設定' })).toBeTruthy()
   expect(document.documentElement.dataset.theme).toBe('system')
+})
+
+test('a project shows its tasks, and a task shows its handoff', async () => {
+  const open = task(1, 1, '選資料庫', 'waiting')
+  open.description = '比較三種資料庫'
+  open.latest_handoff = {
+    id: 1,
+    task_id: 1,
+    from: 'claude-code',
+    to: 'codex',
+    done: '讀完文件',
+    next: '請你決定',
+    at: open.updated_at,
+  }
+  answers.project_tasks = () => [task(2, 1, '舊任務', 'done'), open]
+  render(<App />)
+  await openProject('one')
+  const tab = await screen.findByRole('button', { name: /^任務/ })
+  // Done tasks do not count.
+  await waitFor(() => expect(tab.textContent).toBe('任務1'))
+  await userEvent.click(tab)
+  const rows = screen.getAllByRole('button', { name: /選資料庫|舊任務/ })
+  expect(rows.map((r) => r.textContent)).toEqual([
+    expect.stringContaining('選資料庫'),
+    expect.stringContaining('舊任務'),
+  ])
+  await userEvent.click(rows[0]!)
+  for (const text of ['比較三種資料庫', '讀完文件', '請你決定'])
+    expect(await screen.findByText(text)).toBeTruthy()
+})
+
+test('a task in the overview opens in its project', async () => {
+  const open = { ...task(1, 1, '選資料庫', 'waiting'), description: '比較三種資料庫' }
+  answers.open_tasks = answers.project_tasks = () => [open]
+  render(<App />)
+  await click(/選資料庫/)
+  expect(await screen.findByText('比較三種資料庫')).toBeTruthy()
+  expect(screen.getByRole('button', { name: /^任務/ }).getAttribute('aria-pressed')).toBe('true')
+})
+
+test('the overview lists what happened last', async () => {
+  const at = new Date(Date.now() - 60_000).toISOString()
+  const base = { project_id: 1, task_id: 1, title: '登入頁', at }
+  answers.recent_activity = () => [
+    { ...base, kind: 'handoff', from: 'claude-code', to: 'codex', next: '寫測試' },
+    { ...base, kind: 'status', from: 'in_progress', to: 'done' },
+    { ...base, kind: 'decision', task_id: null, title: '用 SQLite', reason: '單一檔案' },
+  ]
+  render(<App />)
+  const region = within(await screen.findByRole('region', { name: '最近活動' }))
+  const rows = (await region.findAllByRole('listitem')).map((r) => r.textContent)
+  expect(rows[0]).toContain('Claude Code 交接給 Codex')
+  expect(rows[0]).toContain('登入頁')
+  expect(rows[1]).toContain('完成')
+  expect(rows[2]).toContain('用 SQLite')
+})
+
+test('both sides fold away and stay that way', async () => {
+  const first = render(<App />)
+  await openProject('one')
+  const file = await screen.findByText('only-in-1.md')
+  await click('收合檔案清單')
+  expect(file.closest('[inert]')).toBeTruthy()
+  await click('收合側欄')
+  first.unmount()
+  render(<App />)
+  expect(await screen.findByRole('button', { name: '展開側欄' })).toBeTruthy()
+  // The names stay for screen readers when only the icons are visible.
+  await openProject('one')
+  await click('展開檔案清單')
+  expect((await screen.findByText('only-in-1.md')).closest('[inert]')).toBeNull()
+})
+
+test('settings and other pages leave running terminals alone', async () => {
+  answers.terminal_open = () => 7
+  answers.terminal_resize = answers.terminal_close = () => null
+  render(<App />)
+  await openProject('one')
+  const region = within(await screen.findByRole('region', { name: '終端機' }))
+  await userEvent.click(region.getByRole('button', { name: 'Codex' }))
+  await waitFor(() => expect(calls.some(([c]) => c === 'terminal_open')).toBe(true))
+  await click('設定')
+  await userEvent.click(screen.getByRole('radio', { name: '深色' }))
+  await userEvent.selectOptions(screen.getByLabelText('終端機字級'), '18')
+  await click('關閉')
+  await click(/^總覽/)
+  await openProject('one')
+  const count = (command: string) => calls.filter(([c]) => c === command).length
+  expect([count('terminal_open'), count('terminal_close')]).toEqual([1, 0])
+  await click('關閉 Codex')
+  await waitFor(() => expect(count('terminal_close')).toBe(1))
+})
+
+test('the overview says when git fails in a project', async () => {
+  answers.project_changes = () => {
+    throw { code: 'git', detail: 'dubious ownership' }
+  }
+  render(<App />)
+  const cards = within(await screen.findByRole('region', { name: '專案' }))
+  const warnings = await cards.findAllByText('無法讀取 git')
+  expect(warnings[0]!.title).toContain('dubious ownership')
+})
+
+test('a folder has no entry for VS Code, which would open the whole project', async () => {
+  render(<App />)
+  await openProject('one')
+  await rightClick(await screen.findByRole('button', { name: 'src' }))
+  expect(await screen.findByRole('menuitem', { name: '複製路徑' })).toBeTruthy()
+  expect(screen.queryByRole('menuitem', { name: '用 VS Code 開啟' })).toBeNull()
 })

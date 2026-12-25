@@ -7,12 +7,23 @@ export type Settings = {
   theme: 'system' | 'light' | 'dark'
   fontSize: number
   motion: boolean
+  /** Whether the list of projects shows names, or only icons. */
+  sidebar: boolean
+  /** Whether projects show the list of files, changes and tasks. */
+  browse: boolean
 }
 
 export const FONT_SIZES = [11, 12, 13, 14, 15, 16, 18, 20]
 
 const KEY = 'tandra.settings'
-const DEFAULTS: Settings = { language: 'system', theme: 'system', fontSize: 13, motion: true }
+const DEFAULTS: Settings = {
+  language: 'system',
+  theme: 'system',
+  fontSize: 13,
+  motion: true,
+  sidebar: true,
+  browse: true,
+}
 
 /** Takes over only what is valid, because the file can come from any version. */
 function read(): Settings {
@@ -29,6 +40,8 @@ function read(): Settings {
     theme: choose(saved.theme, ['system', 'light', 'dark'], DEFAULTS.theme),
     fontSize: choose(saved.fontSize, FONT_SIZES, DEFAULTS.fontSize),
     motion: choose(saved.motion, [true, false], DEFAULTS.motion),
+    sidebar: choose(saved.sidebar, [true, false], DEFAULTS.sidebar),
+    browse: choose(saved.browse, [true, false], DEFAULTS.browse),
   }
 }
 

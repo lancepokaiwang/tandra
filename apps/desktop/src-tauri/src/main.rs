@@ -22,6 +22,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::projects,
             commands::open_tasks,
+            commands::project_tasks,
+            commands::recent_activity,
             commands::add_project,
             commands::project_dir,
             commands::project_file,

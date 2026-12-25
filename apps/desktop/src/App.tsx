@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { addProject, listOpenTasks, listProjects, type Project } from './api'
+import { addProject, listActivity, listOpenTasks, listProjects, type Project } from './api'
 import { MenuProvider } from './components/Menu'
 import { Overview } from './components/Overview'
 import { ProjectList } from './components/ProjectList'
@@ -10,7 +10,7 @@ import { describeError, detectLanguage, texts, TextsContext } from './i18n'
 import { SettingsContext, useSettingsStore } from './settings'
 
 /** The overview asks git about every project, so it does that less often. */
-const OVERVIEW_MS = 3000
+const OVERVIEW_MS = 5000
 
 export function App() {
   const [settings, changeSettings] = useSettingsStore()
@@ -27,6 +27,9 @@ export function App() {
   const version = useRef(0)
   const [refresh] = useRefresh(true, OVERVIEW_MS)
   const tasks = useLoaded('tasks', refresh, listOpenTasks)
+  const activity = useLoaded('activity', refresh, listActivity)
+  /** The task that was clicked in the overview. A new object for each click. */
+  const [target, setTarget] = useState<{ project: number; task: number }>()
 
   const language =
     settings.language === 'system' ? detectLanguage(navigator.languages) : settings.language
@@ -39,6 +42,11 @@ export function App() {
     setActionError(undefined)
     setSelected(id)
     if (id !== null) setVisited((ids) => (ids.includes(id) ? ids : [...ids, id]))
+  }
+
+  const openTask = (project: number, task: number) => {
+    select(project)
+    setTarget({ project, task })
   }
 
   useEffect(() => {
@@ -81,7 +89,7 @@ export function App() {
     <TextsContext value={t}>
       <SettingsContext value={settings}>
         <MenuProvider onError={setActionError}>
-          <div className="app">
+          <div className={settings.sidebar ? 'app' : 'app narrow'}>
             <ProjectList
               projects={projects ?? []}
               selected={selected}
@@ -90,6 +98,8 @@ export function App() {
               onSelect={select}
               onAdd={add}
               onSettings={() => setSettingsOpen(true)}
+              expanded={settings.sidebar}
+              onExpand={(sidebar) => changeSettings({ sidebar })}
             />
             <main>
               {[listError, actionError].map(
@@ -107,7 +117,9 @@ export function App() {
                   tasks={tasks}
                   live={live}
                   refresh={refresh}
+                  activity={activity.value}
                   onSelect={select}
+                  onTask={openTask}
                 />
               )}
               {projects
@@ -117,6 +129,9 @@ export function App() {
                     key={p.id}
                     project={p}
                     active={p.id === selected}
+                    target={target?.project === p.id ? target : undefined}
+                    browse={settings.browse}
+                    onBrowse={(browse) => changeSettings({ browse })}
                     onLive={countLive}
                     onError={setActionError}
                   />

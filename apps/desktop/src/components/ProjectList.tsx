@@ -13,15 +13,18 @@ export function ProjectList(props: {
   onSelect: (id: number | null) => void
   onAdd: () => void
   onSettings: () => void
+  expanded: boolean
+  onExpand: (expanded: boolean) => void
 }) {
   const t = useTexts()
   const slider = useSlider<HTMLDivElement>()
   const openMenu = useMenu()
   const pathItems = usePathItems()
+  const toggle = props.expanded ? t.collapseSidebar : t.expandSidebar
   const current = (id: number | null) =>
     id === props.selected ? ({ 'aria-current': 'page', 'data-current': '' } as const) : {}
   return (
-    <nav className="sidebar" aria-label={t.projects}>
+    <nav className={props.expanded ? 'sidebar' : 'sidebar rail'} aria-label={t.projects}>
       <h1>
         <svg viewBox="0 0 512 512" width="24" height="24" aria-hidden="true">
           <rect x="24" y="24" width="464" height="464" rx="104" fill="#1f5145" />
@@ -29,10 +32,18 @@ export function ProjectList(props: {
           <circle cx="160" cy="300" r="30" fill="#e8a33d" />
           <circle cx="352" cy="300" r="30" fill="#e8a33d" />
         </svg>
-        Tandra
+        <span className="name">Tandra</span>
+        <button
+          className="ghost"
+          aria-label={toggle}
+          title={toggle}
+          onClick={() => props.onExpand(!props.expanded)}
+        >
+          <Icon name="panel" />
+        </button>
       </h1>
       <div className="places slide" ref={slider}>
-        <button className="place" onClick={() => props.onSelect(null)} {...current(null)}>
+        <button className="place" title={t.overview} onClick={() => props.onSelect(null)} {...current(null)}>
           <span className="place-icon">
             <Icon name="overview" />
           </span>
@@ -49,7 +60,7 @@ export function ProjectList(props: {
             <li key={p.id} onContextMenu={(e) => openMenu(e, pathItems(p))}>
               <button
                 className="place"
-                title={p.path}
+                title={`${p.name}\n${p.path}`}
                 disabled={!p.exists}
                 onClick={() => props.onSelect(p.id)}
                 {...current(p.id)}
@@ -70,11 +81,11 @@ export function ProjectList(props: {
         </ul>
       </div>
       <div className="sidebar-end">
-        <button className="add" onClick={props.onAdd}>
+        <button className="add" title={t.addProject} onClick={props.onAdd}>
           <Icon name="plus" />
-          {t.addProject}
+          <span className="name">{t.addProject}</span>
         </button>
-        <button className="place" onClick={props.onSettings}>
+        <button className="place" title={t.settings} onClick={props.onSettings}>
           <span className="place-icon">
             <Icon name="settings" />
           </span>

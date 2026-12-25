@@ -135,7 +135,9 @@ cargo install --locked --path crates/tandra-cli
 
 「總覽」列出所有專案的分支與變更數，以及等你處理、進行中和待辦的任務。任務來自 agent 寫入的共用紀錄。
 
-點進專案可以看檔案、看 git 變更、開 Claude Code、Codex、Antigravity 或一般終端機。切換專案時，其他專案的終端機會繼續跑。檔案只能看，要修改請按「用 VS Code 開啟」。
+最近的交接與決定也列在這裡。
+
+點進專案可以看檔案、看 git 變更、看任務與交接內容，也可以開 Claude Code、Codex、Antigravity 或一般終端機。切換專案時，其他專案的終端機會繼續跑。檔案只能看，要修改請按「用 VS Code 開啟」。
 
 專案清單與 `tandra project list` 相同。在專案、檔案、變更、預覽和終端機上按右鍵有更多功能。左下角的「設定」可以改外觀、語言、終端機字級和動畫。
 

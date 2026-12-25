@@ -46,6 +46,11 @@ export function Terminals(props: {
     return same.length > 1 ? `${label} ${same.indexOf(tab) + 1}` : label
   }
 
+  useEffect(() => {
+    const tab = slider.current?.querySelector('[data-current]')
+    tab?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [current, slider])
+
   const running = tabs.filter((tab) => !tab.ended).length
   useEffect(() => onLive(running), [onLive, running])
 
@@ -97,7 +102,7 @@ export function Terminals(props: {
                 onClick={() => start(program)}
               >
                 <Icon name="plus" size={12} />
-                {t.programs[program]}
+                <span className="name">{t.programs[program]}</span>
               </button>
             ))}
           </div>
@@ -180,10 +185,17 @@ function Screen(props: {
       // A hidden terminal has no size, and keeps the one it had.
       if (holder.offsetParent !== null) fit.fit()
     }
-    const observer = new ResizeObserver(() => resize.current())
+    // Panels that slide change the size many times, and the program would draw
+    // itself again for each.
+    let settled: ReturnType<typeof setTimeout>
+    const observer = new ResizeObserver(() => {
+      clearTimeout(settled)
+      settled = setTimeout(() => resize.current(), 60)
+    })
     observer.observe(holder)
     return () => {
       closed = true
+      clearTimeout(settled)
       observer.disconnect()
       terminal.close()
       xterm.dispose()
@@ -208,9 +220,11 @@ function Screen(props: {
       await copyText(xterm.getSelection())
       xterm.clearSelection()
     }
+    // Reading fails if the clipboard is empty or holds a picture.
+    const paste = async () => xterm.paste(await pasteText().catch(() => ''))
     openMenu(e, [
       { label: t.copy, icon: 'copy', disabled: !xterm.hasSelection(), run: act(copy) },
-      { label: t.paste, icon: 'paste', run: act(async () => xterm.paste(await pasteText())) },
+      { label: t.paste, icon: 'paste', run: act(paste) },
       { label: t.clear, icon: 'clear', run: act(() => xterm.clear()) },
     ])
   }
