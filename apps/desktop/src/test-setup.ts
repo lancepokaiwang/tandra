@@ -5,3 +5,8 @@ afterEach(() => {
   cleanup()
   localStorage.clear()
 })
+
+// jsdom has the element, but not this method.
+HTMLDialogElement.prototype.showModal = function () {
+  this.open = true
+}

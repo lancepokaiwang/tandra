@@ -1,0 +1,59 @@
+const PATHS = {
+  overview: 'M4 5h7v6H4zM13 5h7v3h-7zM13 10h7v9h-7zM4 13h7v6H4z',
+  folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  folderOpen: 'M3 17V7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v1M3 17l2.5-7H22l-2.6 7.6a2 2 0 0 1-1.9 1.4H5a2 2 0 0 1-2-2z',
+  file: 'M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM14 3v5h5',
+  code: 'M8 8l-4 4 4 4M16 8l4 4-4 4M13.5 6l-3 12',
+  image: 'M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9.5h.01',
+  branch: 'M7 4v11M7 15a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM17 4a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM17 9c0 4-5 3-9 6.500',
+  chevron: 'M9 6l6 6-6 6',
+  plus: 'M12 5v14M5 12h14',
+  close: 'M6 6l12 12M18 6L6 18',
+  refresh: 'M20 11a8 8 0 1 0-2 6M20 5v6h-6',
+  external: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
+  copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
+  paste: 'M9 4h6v3H9zM9 5H5v15h14V5h-4M9 12h6M9 16h4',
+  clear: 'M4 7h16M10 11v5M14 11v5M6 7l1 13h10l1-13M9 7V4h6v3',
+  settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5zM9 14.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5z',
+  check: 'M5 13l4 4L19 7',
+  arrow: 'M5 12h14M13 6l6 6-6 6',
+  // Plain shapes of our own, not the logos of the tools.
+  claude: 'M12 4v16M4 12h16M6.500 6.500l11 11M17.500 6.500l-11 11',
+  codex: 'M12 3l8 4.500v9L12 21l-8-4.500v-9zM12 12l8-4.500M12 12v9M12 12L4 7.500',
+  antigravity: 'M12 20V6M6 11l6-6 6 6M5 20h14',
+  shell: 'M4 6l6 6-6 6M12 18h8',
+}
+
+export type IconName = keyof typeof PATHS
+
+export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
+  return (
+    <svg
+      className={`icon icon-${name}`}
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      aria-hidden="true"
+    >
+      <path d={PATHS[name]} />
+    </svg>
+  )
+}
+
+export function fileIcon(path: string): IconName {
+  if (/\.(png|jpe?g|gif|webp|svg|ico)$/i.test(path)) return 'image'
+  if (/\.(rs|[cm]?[jt]sx?|py|go|java|kt|c|h|cpp|cs|rb|php|swift|sh|ps1|sql|css|html|vue|json|toml|ya?ml)$/i.test(path))
+    return 'code'
+  return 'file'
+}
+
+/** The first letter of a project, in a color that stays the same. */
+export function Avatar({ name }: { name: string }) {
+  let hash = 0
+  for (const char of name) hash = (hash * 31 + char.codePointAt(0)!) % 360
+  return (
+    <span className="avatar" style={{ '--hue': hash } as React.CSSProperties} aria-hidden="true">
+      {[...name][0]?.toUpperCase()}
+    </span>
+  )
+}

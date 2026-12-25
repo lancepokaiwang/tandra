@@ -2,15 +2,26 @@ import { FitAddon } from '@xterm/addon-fit'
 import { type ITheme, Terminal as Xterm } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { useEffect, useRef, useState } from 'react'
-import { openTerminal, type Program } from '../api'
+import { copyText, openTerminal, pasteText, type Program } from '../api'
+import { useSlider } from '../hooks'
 import { describeError, useTexts } from '../i18n'
+import { useDark, useSettings } from '../settings'
+import { Icon } from './Icon'
+import { useMenu } from './Menu'
 
 const PROGRAMS: Program[] = ['claude', 'codex', 'antigravity', 'shell']
 
 type Tab = { key: number; program: Program; ended: boolean }
 
-export function Terminals({ projectId, active }: { projectId: number; active: boolean }) {
+export function Terminals(props: {
+  projectId: number
+  active: boolean
+  /** Gets the number of programs that run now. */
+  onLive: (count: number) => void
+}) {
+  const { projectId, active, onLive } = props
   const t = useTexts()
+  const slider = useSlider<HTMLDivElement>()
   const [tabs, setTabs] = useState<Tab[]>([])
   const [current, setCurrent] = useState(0)
   const nextKey = useRef(1)
@@ -35,34 +46,63 @@ export function Terminals({ projectId, active }: { projectId: number; active: bo
     return same.length > 1 ? `${label} ${same.indexOf(tab) + 1}` : label
   }
 
+  const running = tabs.filter((tab) => !tab.ended).length
+  useEffect(() => onLive(running), [onLive, running])
+
   return (
-    <div className="terminals" role="region" aria-label={t.terminals}>
-      <div className="terminal-bar">
-        <div className="tabs">
-          {tabs.map((tab) => (
-            <span key={tab.key} className={tab.ended ? 'tab ended' : 'tab'}>
-              <button aria-pressed={tab.key === current} onClick={() => setCurrent(tab.key)}>
-                {name(tab)}
+    <div className="terminals panel" role="region" aria-label={t.terminals}>
+      {tabs.length === 0 ? (
+        <div className="launch">
+          <p>{t.noTerminals}</p>
+          <div className="launchers">
+            {PROGRAMS.map((program) => (
+              <button key={program} className={`launcher ${program}`} onClick={() => start(program)}>
+                <span className="tool">
+                  <Icon name={program} size={22} />
+                </span>
+                {t.programs[program]}
               </button>
-              <button
-                className="close"
-                aria-label={t.closeTerminal(name(tab))}
-                onClick={() => close(tab.key)}
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="terminal-bar">
+          <div className="tabs slide" ref={slider}>
+            {tabs.map((tab) => (
+              <span
+                key={tab.key}
+                className={`tab ${tab.program} ${tab.ended ? 'ended' : ''}`}
+                data-current={tab.key === current ? '' : undefined}
               >
-                ×
+                <button aria-pressed={tab.key === current} onClick={() => setCurrent(tab.key)}>
+                  <Icon name={tab.program} size={14} />
+                  {name(tab)}
+                </button>
+                <button
+                  className="close"
+                  aria-label={t.closeTerminal(name(tab))}
+                  onClick={() => close(tab.key)}
+                >
+                  <Icon name="close" size={12} />
+                </button>
+              </span>
+            ))}
+          </div>
+          <div className="start" role="group" aria-label={t.startTool}>
+            {PROGRAMS.map((program) => (
+              <button
+                key={program}
+                className={program}
+                title={t.programs[program]}
+                onClick={() => start(program)}
+              >
+                <Icon name="plus" size={12} />
+                {t.programs[program]}
               </button>
-            </span>
-          ))}
+            ))}
+          </div>
         </div>
-        <div className="start">
-          {PROGRAMS.map((program) => (
-            <button key={program} onClick={() => start(program)}>
-              + {t.programs[program]}
-            </button>
-          ))}
-        </div>
-      </div>
-      {tabs.length === 0 && <p className="hint">{t.noTerminals}</p>}
+      )}
       {tabs.map((tab) => (
         <Screen
           key={tab.key}
@@ -85,6 +125,10 @@ function Screen(props: {
   const t = useTexts()
   const element = useRef<HTMLDivElement>(null)
   const screen = useRef<Xterm>(null)
+  const resize = useRef(() => {})
+  const { fontSize } = useSettings()
+  const dark = useDark()
+  const openMenu = useMenu()
   const [error, setError] = useState<unknown>()
   // The program outlives many renders, so it reads these when it ends.
   const latest = useRef({ t, onEnd: props.onEnd })
@@ -92,12 +136,11 @@ function Screen(props: {
 
   useEffect(() => {
     const holder = element.current!
-    const dark = window.matchMedia('(prefers-color-scheme: dark)')
     const xterm = new Xterm({
       fontFamily: '"Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", monospace',
-      fontSize: 13,
+      fontSize,
       scrollback: 10_000,
-      theme: dark.matches ? DARK : LIGHT,
+      theme: dark ? DARK : LIGHT,
     })
     const fit = new FitAddon()
     xterm.loadAddon(fit)
@@ -106,11 +149,6 @@ function Screen(props: {
     fit.fit()
     xterm.focus()
     screen.current = xterm
-
-    const recolor = () => {
-      xterm.options.theme = dark.matches ? DARK : LIGHT
-    }
-    dark.addEventListener('change', recolor)
 
     let closed = false
     const terminal = openTerminal(
@@ -138,19 +176,44 @@ function Screen(props: {
     const deselect = () => setTimeout(() => xterm.clearSelection())
     holder.addEventListener('copy', deselect)
 
-    const observer = new ResizeObserver(() => {
+    resize.current = () => {
       // A hidden terminal has no size, and keeps the one it had.
       if (holder.offsetParent !== null) fit.fit()
-    })
+    }
+    const observer = new ResizeObserver(() => resize.current())
     observer.observe(holder)
     return () => {
       closed = true
       observer.disconnect()
-      dark.removeEventListener('change', recolor)
       terminal.close()
       xterm.dispose()
     }
+    // The other values change a running terminal below, without a new one.
   }, [props.projectId, props.program])
+
+  useEffect(() => {
+    const { options } = screen.current!
+    options.theme = dark ? DARK : LIGHT
+    options.fontSize = fontSize
+    resize.current()
+  }, [dark, fontSize])
+
+  const menu = (e: React.MouseEvent) => {
+    const xterm = screen.current!
+    const act = (run: () => unknown) => async () => {
+      await run()
+      xterm.focus()
+    }
+    const copy = async () => {
+      await copyText(xterm.getSelection())
+      xterm.clearSelection()
+    }
+    openMenu(e, [
+      { label: t.copy, icon: 'copy', disabled: !xterm.hasSelection(), run: act(copy) },
+      { label: t.paste, icon: 'paste', run: act(async () => xterm.paste(await pasteText())) },
+      { label: t.clear, icon: 'clear', run: act(() => xterm.clear()) },
+    ])
+  }
 
   useEffect(() => {
     if (props.visible) screen.current?.focus()
@@ -163,7 +226,7 @@ function Screen(props: {
           {describeError(error, t)}
         </p>
       )}
-      <div ref={element} className="xterm-holder" />
+      <div ref={element} className="xterm-holder" onContextMenu={menu} />
     </div>
   )
 }
@@ -178,14 +241,14 @@ function isClipboardKey(e: KeyboardEvent, hasSelection: boolean): boolean {
 }
 
 const DARK: ITheme = {
-  background: '#151917',
+  background: '#141a18',
   foreground: '#dfe5e1',
   cursor: '#e8a33d',
   selectionBackground: '#3d5a51',
 }
 
 const LIGHT: ITheme = {
-  background: '#fbfbf9',
+  background: '#ffffff',
   foreground: '#26302c',
   cursor: '#a8620c',
   selectionBackground: '#c5dbd3',

@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
-use tandra_core::{Project, Store};
+use tandra_core::{Project, Store, TaskWithHandoff};
 use tandra_workspace::{
     Diff, Entry, GitStatus, Preview, Program, TerminalEvent, Terminals, git_diff, git_status,
-    list_dir, open_in_vscode, preview,
+    list_dir, open_in_vscode, preview, show_in_file_manager,
 };
 use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -78,6 +78,16 @@ impl App {
         Ok(projects.into_iter().map(Into::into).collect())
     }
 
+    /// Everything that is not done, in all projects.
+    fn open_tasks(&self) -> Result<Vec<TaskWithHandoff>> {
+        let store = self.store()?;
+        let mut tasks = Vec::new();
+        for project in store.list_projects()? {
+            tasks.extend(store.list_tasks_with_handoff(project.id, false)?);
+        }
+        Ok(tasks)
+    }
+
     fn add_project(&self, path: &str) -> Result<ProjectView> {
         let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned());
         Ok(self.store()?.add_project(name.as_deref().unwrap_or(path), path)?.into())
@@ -97,6 +107,11 @@ impl App {
 #[tauri::command(async)]
 pub fn projects(app: State<App>) -> Result<Vec<ProjectView>> {
     app.projects()
+}
+
+#[tauri::command(async)]
+pub fn open_tasks(app: State<App>) -> Result<Vec<TaskWithHandoff>> {
+    app.open_tasks()
 }
 
 #[tauri::command(async)]
@@ -130,8 +145,13 @@ pub fn project_diff(
 }
 
 #[tauri::command(async)]
-pub fn project_in_vscode(app: State<App>, project_id: i64) -> Result<()> {
-    Ok(open_in_vscode(&app.root(project_id)?)?)
+pub fn project_in_vscode(app: State<App>, project_id: i64, path: String) -> Result<()> {
+    Ok(open_in_vscode(&app.root(project_id)?, &path)?)
+}
+
+#[tauri::command(async)]
+pub fn project_reveal(app: State<App>, project_id: i64, path: String) -> Result<()> {
+    Ok(show_in_file_manager(&app.root(project_id)?, &path)?)
 }
 
 /// `events` carries the output as raw bytes, and at the end `{ "exit": code }`.
@@ -210,6 +230,24 @@ mod tests {
         app.add_project(dir.path().to_str().unwrap()).unwrap();
         let again = app.add_project(dir.path().to_str().unwrap());
         assert_eq!(again.unwrap_err().code, "duplicate_project");
+    }
+
+    #[test]
+    fn open_tasks_come_from_every_project() {
+        use tandra_core::{Status, TaskPatch};
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(&dir);
+        for name in ["one", "two"] {
+            let path = dir.path().join(name);
+            let id = app.add_project(path.to_str().unwrap()).unwrap().id;
+            let store = app.store().unwrap();
+            store.create_task(id, name, "", None).unwrap();
+            let done = store.create_task(id, "done", "", None).unwrap();
+            let patch = TaskPatch { status: Some(Status::Done), ..Default::default() };
+            store.update_task(id, done.id, patch).unwrap();
+        }
+        let titles: Vec<_> = app.open_tasks().unwrap().into_iter().map(|t| t.task.title).collect();
+        assert_eq!(titles, ["one", "two"]);
     }
 
     #[test]

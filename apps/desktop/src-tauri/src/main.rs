@@ -11,6 +11,7 @@ use tauri::{Manager, RunEvent};
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(App::new(Store::open_default().map(|(store, _)| store)))
         // A reloaded page has lost its terminals, so nobody could close them.
         .on_page_load(|webview, page| {
@@ -20,12 +21,14 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::projects,
+            commands::open_tasks,
             commands::add_project,
             commands::project_dir,
             commands::project_file,
             commands::project_changes,
             commands::project_diff,
             commands::project_in_vscode,
+            commands::project_reveal,
             commands::terminal_open,
             commands::terminal_write,
             commands::terminal_resize,

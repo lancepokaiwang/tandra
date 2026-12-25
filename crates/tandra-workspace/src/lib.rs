@@ -7,7 +7,7 @@ mod terminal;
 
 #[cfg(windows)]
 use editor::find_in;
-pub use editor::open_in_vscode;
+pub use editor::{open_in_vscode, show_in_file_manager};
 pub use files::{Entry, Preview, list_dir, preview, resolve};
 pub use git::{ChangeKind, Diff, FileChange, GitStatus, git_diff, git_status};
 pub use terminal::{Program, TerminalEvent, Terminals};

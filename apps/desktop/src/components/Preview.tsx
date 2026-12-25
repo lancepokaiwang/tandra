@@ -2,7 +2,9 @@ import { memo, type ReactNode, useMemo } from 'react'
 import { type FileChange, type Preview, readDiff, readFile } from '../api'
 import { parseDiff } from '../diff'
 import { useLoaded } from '../hooks'
+import { highlight } from '../highlight'
 import { describeError, useTexts } from '../i18n'
+import { fileIcon, Icon } from './Icon'
 
 /** More rows than this make the window slow. */
 const MAX_DIFF_LINES = 5000
@@ -34,7 +36,10 @@ function Frame(props: { title: string; error: unknown; children: ReactNode }) {
   const t = useTexts()
   return (
     <>
-      <h3 title={props.title}>{props.title}</h3>
+      <h3 title={props.title}>
+        <Icon name={fileIcon(props.title)} />
+        {props.title}
+      </h3>
       {props.error !== undefined && (
         <p role="alert" className="error">
           {describeError(props.error, t)}
@@ -52,7 +57,7 @@ function FileContent({ preview, name }: { preview: Preview; name: string }) {
       return (
         <>
           {preview.truncated && <p className="notice">{t.truncated}</p>}
-          <TextContent text={preview.text} />
+          <TextContent text={preview.text} path={name} />
         </>
       )
     case 'image':
@@ -68,13 +73,14 @@ function FileContent({ preview, name }: { preview: Preview; name: string }) {
   }
 }
 
-const TextContent = memo(({ text }: { text: string }) => {
+const TextContent = memo(({ text, path }: { text: string; path: string }) => {
   const count = text.split('\n').length - (text.endsWith('\n') ? 1 : 0)
   const numbers = Array.from({ length: count }, (_, i) => i + 1).join('\n')
+  const html = highlight(path, text)
   return (
     <div className="code text" tabIndex={0}>
       <pre aria-hidden="true">{numbers}</pre>
-      <pre>{text}</pre>
+      {html === null ? <pre>{text}</pre> : <pre dangerouslySetInnerHTML={{ __html: html }} />}
     </div>
   )
 })

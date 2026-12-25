@@ -1,39 +1,47 @@
-import { useEffect, useRef, useState } from 'react'
-import { addProject, listProjects, type Project } from './api'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { addProject, listOpenTasks, listProjects, type Project } from './api'
+import { MenuProvider } from './components/Menu'
+import { Overview } from './components/Overview'
 import { ProjectList } from './components/ProjectList'
 import { ProjectView } from './components/ProjectView'
-import { describeError, detectLanguage, type Language, texts, TextsContext } from './i18n'
+import { SettingsDialog } from './components/SettingsDialog'
+import { useLoaded, useRefresh } from './hooks'
+import { describeError, detectLanguage, texts, TextsContext } from './i18n'
+import { SettingsContext, useSettingsStore } from './settings'
 
-const LANGUAGE_KEY = 'tandra.language'
-
-function savedLanguage(): Language {
-  const saved = localStorage.getItem(LANGUAGE_KEY)
-  return saved === 'zh-TW' || saved === 'en' ? saved : detectLanguage(navigator.languages)
-}
+/** The overview asks git about every project, so it does that less often. */
+const OVERVIEW_MS = 3000
 
 export function App() {
-  const [language, setLanguage] = useState(savedLanguage)
+  const [settings, changeSettings] = useSettingsStore()
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [projects, setProjects] = useState<Project[]>()
-  const [selected, setSelected] = useState<number>()
+  /** `null` is the overview. */
+  const [selected, setSelected] = useState<number | null>(null)
   // Projects that were opened once stay mounted, so their terminals go on.
   const [visited, setVisited] = useState<number[]>([])
+  const [live, setLive] = useState<Record<number, number>>({})
   const [listError, setListError] = useState<unknown>()
-  const [addError, setAddError] = useState<unknown>()
+  const [actionError, setActionError] = useState<unknown>()
   // An answer counts only if nothing newer has happened since the question.
   const version = useRef(0)
-  const t = texts[language]
+  const [refresh] = useRefresh(true, OVERVIEW_MS)
+  const tasks = useLoaded('tasks', refresh, listOpenTasks)
 
+  const language =
+    settings.language === 'system' ? detectLanguage(navigator.languages) : settings.language
+  const t = texts[language]
   useEffect(() => {
     document.documentElement.lang = language
   }, [language])
 
-  const select = (id: number) => {
+  const select = (id: number | null) => {
+    setActionError(undefined)
     setSelected(id)
-    setVisited((ids) => (ids.includes(id) ? ids : [...ids, id]))
+    if (id !== null) setVisited((ids) => (ids.includes(id) ? ids : [...ids, id]))
   }
 
   useEffect(() => {
-    let started = false
     const load = async () => {
       const asked = ++version.current
       try {
@@ -41,9 +49,6 @@ export function App() {
         if (asked !== version.current) return
         setProjects(list)
         setListError(undefined)
-        const first = list.find((p) => p.exists)
-        if (first && !started) select(first.id)
-        started = true
       } catch (e) {
         if (asked === version.current) setListError(e)
       }
@@ -55,7 +60,7 @@ export function App() {
   }, [])
 
   const add = async () => {
-    setAddError(undefined)
+    setActionError(undefined)
     try {
       const project = await addProject()
       if (!project) return
@@ -63,41 +68,70 @@ export function App() {
       setProjects((list = []) => [...list.filter((p) => p.id !== project.id), project])
       select(project.id)
     } catch (e) {
-      setAddError(e)
+      setActionError(e)
     }
   }
 
-  const changeLanguage = (next: Language) => {
-    localStorage.setItem(LANGUAGE_KEY, next)
-    setLanguage(next)
-  }
+  const countLive = useCallback(
+    (id: number, count: number) => setLive((all) => ({ ...all, [id]: count })),
+    [],
+  )
 
   return (
     <TextsContext value={t}>
-      <div className="app">
-        <ProjectList
-          projects={projects ?? []}
-          selected={selected}
-          onSelect={select}
-          onAdd={add}
-          language={language}
-          onLanguage={changeLanguage}
-        />
-        <main>
-          {[listError, addError].map(
-            (error, i) =>
-              error !== undefined && (
-                <p key={i} role="alert" className="error">
-                  {describeError(error, t)}
-                </p>
-              ),
+      <SettingsContext value={settings}>
+        <MenuProvider onError={setActionError}>
+          <div className="app">
+            <ProjectList
+              projects={projects ?? []}
+              selected={selected}
+              waiting={tasks.value?.filter((task) => task.status === 'waiting').length ?? 0}
+              live={live}
+              onSelect={select}
+              onAdd={add}
+              onSettings={() => setSettingsOpen(true)}
+            />
+            <main>
+              {[listError, actionError].map(
+                (error, i) =>
+                  error !== undefined && (
+                    <p key={i} role="alert" className="error banner">
+                      {describeError(error, t)}
+                    </p>
+                  ),
+              )}
+              {projects?.length === 0 && <p className="hint">{t.noProjects}</p>}
+              {projects && projects.length > 0 && selected === null && (
+                <Overview
+                  projects={projects}
+                  tasks={tasks}
+                  live={live}
+                  refresh={refresh}
+                  onSelect={select}
+                />
+              )}
+              {projects
+                ?.filter((p) => visited.includes(p.id))
+                .map((p) => (
+                  <ProjectView
+                    key={p.id}
+                    project={p}
+                    active={p.id === selected}
+                    onLive={countLive}
+                    onError={setActionError}
+                  />
+                ))}
+            </main>
+          </div>
+          {settingsOpen && (
+            <SettingsDialog
+              settings={settings}
+              onChange={changeSettings}
+              onClose={() => setSettingsOpen(false)}
+            />
           )}
-          {projects?.length === 0 && <p className="hint">{t.noProjects}</p>}
-          {projects
-            ?.filter((p) => visited.includes(p.id))
-            .map((p) => <ProjectView key={p.id} project={p} active={p.id === selected} />)}
-        </main>
-      </div>
+        </MenuProvider>
+      </SettingsContext>
     </TextsContext>
   )
 }

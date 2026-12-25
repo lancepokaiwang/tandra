@@ -1,5 +1,7 @@
 /** The only file that talks to the backend. */
 import { Channel, invoke } from '@tauri-apps/api/core'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { open } from '@tauri-apps/plugin-dialog'
 
 export type Project = { id: number; name: string; path: string; exists: boolean }
@@ -22,8 +24,30 @@ export type FileChange = { path: string; old_path: string | null; kind: ChangeKi
 export type GitStatus = { branch: string | null; changes: FileChange[] }
 export type Diff = { text: string; truncated: boolean }
 export type Program = 'claude' | 'codex' | 'antigravity' | 'shell'
+export type Agent = 'claude-code' | 'codex' | 'antigravity'
+export type Handoff = {
+  id: number
+  from: Agent
+  to: Agent | null
+  done: string
+  next: string
+  at: string
+}
+export type Task = {
+  id: number
+  project_id: number
+  title: string
+  description: string
+  status: 'todo' | 'in_progress' | 'waiting' | 'done'
+  assignee: Agent | null
+  updated_at: string
+  latest_handoff: Handoff | null
+}
 
 export const listProjects = () => invoke<Project[]>('projects')
+
+/** Tasks of all projects that are not done. */
+export const listOpenTasks = () => invoke<Task[]>('open_tasks')
 
 /** Lets the user choose a folder. Gives `null` if they change their mind. */
 export async function addProject(): Promise<Project | null> {
@@ -43,7 +67,20 @@ export const readChanges = (projectId: number) =>
 export const readDiff = (projectId: number, change: FileChange) =>
   invoke<Diff>('project_diff', { projectId, path: change.path, oldPath: change.old_path })
 
-export const openInVscode = (projectId: number) => invoke<void>('project_in_vscode', { projectId })
+/** An empty path means the project itself. */
+export const openInVscode = (projectId: number, path = '') =>
+  invoke<void>('project_in_vscode', { projectId, path })
+
+export const showInFileManager = (projectId: number, path = '') =>
+  invoke<void>('project_reveal', { projectId, path })
+
+export const copyText = (text: string) => writeText(text)
+export const pasteText = () => readText()
+
+/** Also colors the title bar. `null` follows the system. */
+export async function setWindowTheme(theme: 'light' | 'dark' | null) {
+  await getCurrentWindow().setTheme(theme)
+}
 
 export type Terminal = {
   /** Fails if the program could not be started. */

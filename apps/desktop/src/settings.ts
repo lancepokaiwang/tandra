@@ -1,0 +1,69 @@
+import { createContext, useContext, useEffect, useState } from 'react'
+import { setWindowTheme } from './api'
+import type { Language } from './i18n'
+
+export type Settings = {
+  language: 'system' | Language
+  theme: 'system' | 'light' | 'dark'
+  fontSize: number
+  motion: boolean
+}
+
+export const FONT_SIZES = [11, 12, 13, 14, 15, 16, 18, 20]
+
+const KEY = 'tandra.settings'
+const DEFAULTS: Settings = { language: 'system', theme: 'system', fontSize: 13, motion: true }
+
+/** Takes over only what is valid, because the file can come from any version. */
+function read(): Settings {
+  let saved: Partial<Record<keyof Settings, unknown>> = {}
+  try {
+    saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') ?? {}
+  } catch {
+    // Broken settings are the same as none.
+  }
+  const choose = <T>(value: unknown, allowed: readonly T[], fallback: T) =>
+    allowed.includes(value as T) ? (value as T) : fallback
+  return {
+    language: choose(saved.language, ['system', 'zh-TW', 'en'], DEFAULTS.language),
+    theme: choose(saved.theme, ['system', 'light', 'dark'], DEFAULTS.theme),
+    fontSize: choose(saved.fontSize, FONT_SIZES, DEFAULTS.fontSize),
+    motion: choose(saved.motion, [true, false], DEFAULTS.motion),
+  }
+}
+
+export function useSettingsStore(): [Settings, (change: Partial<Settings>) => void] {
+  const [settings, setSettings] = useState(read)
+  const { theme, motion } = settings
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    setWindowTheme(theme === 'system' ? null : theme).catch(() => {})
+  }, [theme])
+  useEffect(() => {
+    document.documentElement.dataset.motion = motion ? 'on' : 'off'
+  }, [motion])
+  const change = (part: Partial<Settings>) => {
+    const next = { ...settings, ...part }
+    localStorage.setItem(KEY, JSON.stringify(next))
+    setSettings(next)
+  }
+  return [settings, change]
+}
+
+export const SettingsContext = createContext<Settings>(DEFAULTS)
+export const useSettings = () => useContext(SettingsContext)
+
+/** Whether the window is dark now, also when it follows the system. */
+export function useDark(): boolean {
+  const { theme } = useSettings()
+  const [system, setSystem] = useState(
+    () => window.matchMedia('(prefers-color-scheme: dark)').matches,
+  )
+  useEffect(() => {
+    const query = window.matchMedia('(prefers-color-scheme: dark)')
+    const update = () => setSystem(query.matches)
+    query.addEventListener('change', update)
+    return () => query.removeEventListener('change', update)
+  }, [])
+  return theme === 'system' ? system : theme === 'dark'
+}

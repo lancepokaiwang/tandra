@@ -8,9 +8,7 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault()
   }
 })
-window.addEventListener('contextmenu', (e) => {
-  const inTerminal = e.target instanceof Element && e.target.closest('.xterm')
-  if (!inTerminal && getSelection()?.isCollapsed !== false) e.preventDefault()
-})
+// The menu of the browser offers to reload, too. Tandra shows its own.
+window.addEventListener('contextmenu', (e) => e.preventDefault())
 
 createRoot(document.getElementById('root')!).render(<App />)
