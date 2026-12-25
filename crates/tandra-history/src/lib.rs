@@ -85,7 +85,6 @@ impl History {
 
     /// Everything that Claude Code keeps for one conversation of `project`, the
     /// transcript last. Empty if there is no such conversation.
-
     pub fn claude_files(&self, project: &Path, id: &str) -> Vec<PathBuf> {
         claude::files(&self.homes.claude, &paths::Project::new(project), &self.claude, id)
     }

@@ -166,7 +166,7 @@ impl Translator for Claude {
                 let id = message["message"]["id"].as_str().unwrap_or("");
                 let streamed = self.streamed.contains(id);
                 let blocks = message["message"]["content"].as_array().into_iter().flatten();
-                if let Some(text) = blocks.filter_map(|block| string(&block["text"])).last() {
+                if let Some(text) = blocks.filter_map(|block| string(&block["text"])).next_back() {
                     self.last_text = Some(text);
                 }
                 out.events.extend(
