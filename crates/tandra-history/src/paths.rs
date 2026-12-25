@@ -49,6 +49,22 @@ fn inside(project: &Path, path: &str) -> bool {
     }
 }
 
+/// Finds the project that a folder belongs to.
+pub struct Owners(Vec<(i64, Project)>);
+
+impl Owners {
+    pub fn new(projects: &[(i64, PathBuf)]) -> Self {
+        let mut projects: Vec<_> = projects.iter().collect();
+        // Of a project inside another one, the inner one counts.
+        projects.sort_by_key(|(_, path)| std::cmp::Reverse(path.as_os_str().len()));
+        Self(projects.into_iter().map(|(id, path)| (*id, Project::new(path))).collect())
+    }
+
+    pub fn of(&self, folder: &str) -> Option<i64> {
+        self.0.iter().find(|(_, project)| project.holds(folder)).map(|(id, _)| *id)
+    }
+}
+
 /// The path in a `file://` address, whose characters may be percent-encoded.
 pub fn from_uri(uri: &str) -> Option<String> {
     let rest = uri.strip_prefix("file://")?.as_bytes();

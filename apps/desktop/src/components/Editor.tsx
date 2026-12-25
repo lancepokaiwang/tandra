@@ -25,6 +25,10 @@ type Props = {
   chats: Chats
   /** Starts a new chat. */
   onChat: (tool: Subscription) => void
+  /** Starts another agent with a task. */
+  onHandOver: (task: Task, to: Subscription) => void
+  /** The agent of a chat writes a handoff first. */
+  onPassOn: (chat: string, from: Subscription, to: Subscription) => void
 }
 
 export const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
@@ -230,6 +234,7 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
       onOpenFile={(path) =>
         props.onChange((p) => panes.openBeside(p, props.tab.key, { type: 'file', path, preview: true }))
       }
+      onPassOn={(to) => props.onPassOn(props.tab.key, tool, to)}
       onUse={() => props.onChange((p) => panes.keep(p, p.focus, props.tab.key))}
     />
   )
@@ -256,7 +261,7 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
       break
     case 'task': {
       const task = tasks?.find((task) => task.id === item.id)
-      view = task && <TaskView task={task} />
+      view = task && <TaskView task={task} onHandOver={props.onHandOver} />
       break
     }
     case 'conversation':

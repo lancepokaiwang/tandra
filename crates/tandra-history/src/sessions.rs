@@ -1,0 +1,259 @@
+//! What the agents do right now, whether they run in Tandra, in an editor or in
+//! an app of their own. Claude Code has a command for that, and the others are
+//! known by the end of their records.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use memchr::memmem;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{Homes, Tool, antigravity, open_database, paths, tokens::walk};
+
+/// Records do not tell whether the program still runs, so older ones do not
+/// count. What has ended is also no news any more after that.
+const RECENT: Duration = Duration::from_secs(3600);
+
+/// In the order of how much the user should know about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// It needs a permission or an answer to go on.
+    Waiting,
+    Busy,
+    /// Its turn is over.
+    Idle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Session {
+    pub tool: Tool,
+    /// Of the conversation.
+    pub id: String,
+    pub project_id: i64,
+    pub state: State,
+    /// In milliseconds since 1970.
+    pub since: i64,
+}
+
+/// A session as Claude Code itself reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Running {
+    pub id: String,
+    pub folder: String,
+    pub state: State,
+    pub since: i64,
+}
+
+#[derive(Default)]
+pub struct Watch {
+    codex: HashMap<PathBuf, Rollout>,
+}
+
+/// What is known of a record so far. Only what is new gets read.
+#[derive(Default)]
+struct Rollout {
+    read: u64,
+    id: String,
+    folder: String,
+    helper: bool,
+    state: Option<State>,
+    since: i64,
+}
+
+impl Watch {
+    /// The sessions in `projects`, with those first that wait.
+    pub fn sessions(
+        &mut self,
+        homes: &Homes,
+        projects: &[(i64, PathBuf)],
+        claude: &[Running],
+    ) -> Vec<Session> {
+        let owners = paths::Owners::new(projects);
+        let oldest = millis(SystemTime::now() - RECENT);
+        let claude = claude.iter().cloned().map(|running| (Tool::Claude, running));
+        let codex = self.codex(&homes.codex).into_iter().map(|r| (Tool::Codex, r));
+        let gemini = antigravity(&homes.gemini).into_iter().map(|r| (Tool::Antigravity, r));
+        let mut found: Vec<_> = claude
+            .chain(codex)
+            .chain(gemini)
+            .filter(|(_, running)| running.state != State::Idle || running.since >= oldest)
+            .filter_map(|(tool, Running { id, folder, state, since })| {
+                let project_id = owners.of(&folder)?;
+                Some(Session { tool, id, project_id, state, since })
+            })
+            .collect();
+        found.sort_by_key(|s| (s.state, std::cmp::Reverse(s.since)));
+        found
+    }
+
+    /// Since when each running session of Claude Code does what it does. Changes
+    /// whenever one of them does something else. Empty if that is not there.
+    pub fn claude_since(homes: &Homes) -> HashMap<String, i64> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Entry {
+            session_id: String,
+            status_updated_at: i64,
+        }
+        let files = fs::read_dir(homes.claude.join("sessions")).into_iter().flatten().flatten();
+        let files = files.map(|file| file.path());
+        files
+            .filter(|file| file.extension().is_some_and(|e| e == "json"))
+            .filter_map(|file| serde_json::from_slice(&fs::read(file).ok()?).ok())
+            .map(|entry: Entry| (entry.session_id, entry.status_updated_at))
+            .collect()
+    }
+
+    fn codex(&mut self, home: &Path) -> Vec<Running> {
+        let mut files = Vec::new();
+        walk(&home.join("sessions"), &mut files);
+        files.retain(|file| file.extension().is_some_and(|e| e == "jsonl") && is_recent(file));
+        self.codex.retain(|file, _| files.contains(file));
+        let mut found = Vec::new();
+        for file in files {
+            let rollout = self.codex.entry(file.clone()).or_default();
+            // The next time may go better.
+            if rollout.update(&file).is_err() || rollout.helper {
+                continue;
+            }
+            let Some(mut state) = rollout.state else { continue };
+            let lock = home.join("thread-writer-locks").join(format!("{}.lock", rollout.id));
+            if state == State::Busy && is_free(&lock) {
+                // The program was closed or has crashed in the middle of a turn.
+                state = State::Idle;
+            }
+            let (id, folder) = (rollout.id.clone(), rollout.folder.clone());
+            found.push(Running { id, folder, state, since: rollout.since });
+        }
+        found
+    }
+}
+
+impl Rollout {
+    fn update(&mut self, path: &Path) -> io::Result<()> {
+        let mut file = File::open(path)?;
+        let about = file.metadata()?;
+        if about.len() < self.read {
+            *self = Self::default();
+        }
+        if about.len() == self.read {
+            return Ok(());
+        }
+        file.seek(SeekFrom::Start(self.read))?;
+        let mut file = BufReader::with_capacity(1 << 18, file);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let length = file.read_until(b'\n', &mut line)?;
+            // The rest of the last line is still to come.
+            if line.last() != Some(&b'\n') {
+                return Ok(());
+            }
+            self.read += length as u64;
+            self.line(&line, millis(about.modified()?));
+        }
+    }
+
+    fn line(&mut self, line: &[u8], now: i64) {
+        // Inside of a text, the quotes would have a backslash.
+        let has = |word: &str| memmem::find(line, word.as_bytes()).is_some();
+        let state = if has(r#""type":"task_started""#) {
+            State::Busy
+        } else if has(r#""type":"task_complete""#) || has(r#""type":"turn_aborted""#) {
+            State::Idle
+        } else {
+            if self.id.is_empty() && has(r#""type":"session_meta""#) {
+                let line: Value = serde_json::from_slice(line).unwrap_or_default();
+                let about = &line["payload"];
+                self.id = about["id"].as_str().unwrap_or_default().into();
+                self.folder = about["cwd"].as_str().unwrap_or_default().into();
+                self.helper = about["source"].is_object();
+            }
+            return;
+        };
+        let line: Value = serde_json::from_slice(line).unwrap_or_default();
+        if line["type"] != "event_msg" {
+            return;
+        }
+        let at = if state == State::Busy { "started_at" } else { "completed_at" };
+        self.state = Some(state);
+        self.since = line["payload"][at].as_i64().map_or(now, |seconds| seconds * 1000);
+    }
+}
+
+fn antigravity(home: &Path) -> Vec<Running> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    for folder in antigravity::FOLDERS {
+        let folder = home.join(folder);
+        let files = fs::read_dir(folder.join("conversations")).into_iter().flatten().flatten();
+        let mut files: Vec<_> = files.map(|file| file.path()).collect();
+        files.retain(|file| {
+            let mut log = file.as_os_str().to_owned();
+            log.push("-wal");
+            // What is new may be in the log beside it.
+            file.extension().is_some_and(|e| e == "db")
+                && (is_recent(file) || is_recent(Path::new(&log)))
+        });
+        if files.is_empty() {
+            continue;
+        }
+        let mut places = antigravity::roots(&folder.join("conversation_summaries.db"));
+        for file in files {
+            let id = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let Some(folder) = places.remove(&id) else { continue };
+            let Ok(Some(state)) = last_steps(&file) else { continue };
+            if seen.insert(id.clone()) {
+                let since = file.metadata().and_then(|about| about.modified()).map_or(0, millis);
+                found.push(Running { id, folder, state, since });
+            }
+        }
+    }
+    found
+}
+
+/// The numbers are from the definition of `CortexStepStatus` in Antigravity.
+fn last_steps(file: &Path) -> rusqlite::Result<Option<State>> {
+    /// A step where the model says something. If it wants more, others follow.
+    const ANSWER: i64 = 15;
+    const DONE: i64 = 3;
+    const WAITING: i64 = 9;
+    let db = open_database(file)?;
+    let mut query = db.prepare("SELECT step_type, status FROM steps ORDER BY idx DESC LIMIT 20")?;
+    let steps = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let steps = steps.collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
+    let Some(last) = steps.first() else { return Ok(None) };
+    // Several tools can run at once.
+    let mut together = steps.iter().take_while(|(kind, _)| *kind != ANSWER);
+    if together.any(|(_, status)| *status == WAITING) || last.1 == WAITING {
+        return Ok(Some(State::Waiting));
+    }
+    Ok(Some(match last {
+        // Canceled, failed and interrupted.
+        (ANSWER, DONE) | (_, 6 | 7 | 12) => State::Idle,
+        _ => State::Busy,
+    }))
+}
+
+/// Whether nobody holds the lock any more. This only looks, so that it is never
+/// in the way of the program, and only Windows can do that.
+fn is_free(lock: &Path) -> bool {
+    use std::io::Read;
+    cfg!(windows) && File::open(lock).is_ok_and(|mut lock| lock.read(&mut [0]).is_ok())
+}
+
+fn is_recent(file: &Path) -> bool {
+    let modified = file.metadata().and_then(|about| about.modified());
+    // A time in the future is recent, too.
+    modified.is_ok_and(|at| at.elapsed().map_or(true, |age| age < RECENT))
+}
+
+fn millis(at: SystemTime) -> i64 {
+    let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
+    i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+}

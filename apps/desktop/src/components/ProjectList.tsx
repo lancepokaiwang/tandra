@@ -1,6 +1,8 @@
+import type { Now } from '../agents'
 import type { Project } from '../api'
 import { useSlider } from '../hooks'
 import { useTexts } from '../i18n'
+import { AgentState } from './Agents'
 import { Avatar, Icon } from './Icon'
 import { useMenu, usePathItems } from './Menu'
 
@@ -13,6 +15,9 @@ export function ProjectList(props: {
   waiting: number
   /** How many programs run in the terminals of each project. */
   live: Record<number, number>
+  agents: Now[]
+  /** Projects where an agent has finished since the user looked. */
+  news: number[]
   onSelect: (place: Place) => void
   onAdd: () => void
   onSettings: () => void
@@ -24,6 +29,11 @@ export function ProjectList(props: {
   const openMenu = useMenu()
   const pathItems = usePathItems()
   const toggle = props.expanded ? t.collapseSidebar : t.expandSidebar
+  /** The most important one. They are in that order. */
+  const stateOf = (id: number) => {
+    const state = props.agents.find((agent) => agent.project_id === id)?.state
+    return state === 'idle' && !props.news.includes(id) ? undefined : state
+  }
   const current = (id: Place) =>
     id === props.selected ? ({ 'aria-current': 'page', 'data-current': '' } as const) : {}
   return (
@@ -89,7 +99,8 @@ export function ProjectList(props: {
                   {p.name}
                   {!p.exists && <small>{t.missingFolder}</small>}
                 </span>
-                {!!props.live[p.id] && (
+                {stateOf(p.id) && <AgentState state={stateOf(p.id)!} />}
+                {!!props.live[p.id] && !stateOf(p.id) && (
                   <span className="live" title={t.live(props.live[p.id]!)}>
                     {props.live[p.id]}
                   </span>

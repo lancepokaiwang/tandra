@@ -11,7 +11,10 @@ import type { Answer, Ask, Project, Subscription } from '../api'
 import { type Chats, type Item, START } from '../chats'
 import { describeError, useTexts } from '../i18n'
 import { Icon } from './Icon'
+import { useMenu } from './Menu'
 import { MarkdownPage } from './Preview'
+
+const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
 
 /** Older ones are drawn when they are asked for. */
 const STEP = 100
@@ -27,9 +30,12 @@ export function ChatView(props: {
   onOpenFile: (path: string) => void
   /** Something was written, so the tab must not make room for another one. */
   onUse: () => void
+  /** Another agent should go on. */
+  onPassOn: (to: Subscription) => void
 }) {
   const { chats, id, tool, resume } = props
   const t = useTexts()
+  const openMenu = useMenu()
   const chat = useSyncExternalStore(chats.subscribe, () => chats.state(id)) ?? START
   const [count, setCount] = useState(STEP)
   const text = chat.draft
@@ -166,6 +172,20 @@ export function ChatView(props: {
             </select>
           </label>
         ))}
+        <button
+          aria-haspopup="menu"
+          title={t.passOnHint}
+          disabled={chat.busy || chat.closed || chat.items.length === 0}
+          onClick={(e) =>
+            openMenu(
+              e,
+              TOOLS.map((to) => ({ label: t.programs[to], icon: to, run: () => props.onPassOn(to) })),
+            )
+          }
+        >
+          <Icon name="arrow" size={13} />
+          {t.passOn}
+        </button>
       </div>
     </div>
   )

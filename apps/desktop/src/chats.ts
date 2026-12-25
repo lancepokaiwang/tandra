@@ -1,3 +1,4 @@
+import type { Local } from './agents'
 import {
   type Answer,
   type Ask,
@@ -235,6 +236,36 @@ export class Chats {
     for (const [key, entry] of this.all) {
       if (entry.tool === tool && entry.state.conversation === conversation) return key
     }
+  }
+
+  /** What they do now, as JSON, so that the same is equal to itself. */
+  now = () =>
+    JSON.stringify(
+      [...this.all].map(([chat, { tool, state }]): Local => ({
+        tool,
+        id: state.conversation,
+        state: state.asks.length > 0 ? 'waiting' : state.busy ? 'busy' : 'idle',
+        chat,
+      })),
+    )
+
+  /** Waits for the end of the turn. The state is gone if the chat is closed. */
+  rest(key: string): Promise<ChatState | undefined> {
+    return new Promise((resolve) => {
+      const look = () => {
+        const state = this.state(key)
+        if (state?.busy) return
+        this.listeners.delete(look)
+        resolve(state)
+      }
+      this.listeners.add(look)
+      look()
+    })
+  }
+
+  /** Shows a problem that did not come from the tool. */
+  report(key: string, error: unknown) {
+    this.change(key, (state) => ({ ...state, error }))
   }
 
   working = () => [...this.all.values()].filter(({ state }) => state.busy).length

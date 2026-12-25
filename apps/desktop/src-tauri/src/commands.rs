@@ -1,16 +1,20 @@
 //! What the window may ask for. It names projects by id and files by their path
 //! inside the project, never by a full path.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tandra_core::{Activity, Project, Store, TaskWithHandoff, Work};
-use tandra_history::{Conversation, History, Homes, Ledger, Spent, Tool};
+use tandra_history::{
+    Conversation, History, Homes, Ledger, Running, Session, Spent, State as Doing, Tool, Watch,
+};
 use tandra_workspace::{
-    Answer, ChatEvent, Chats, Diff, Entry, GitStatus, Limit, Preview, Program, TerminalEvent,
-    Terminals, delete_conversation as delete_with_tool, git_diff, git_status, list_dir,
-    open_in_vscode, preview, show_in_file_manager, usage,
+    Answer, ChatEvent, Chats, ClaudeSession, Diff, Entry, GitStatus, Limit, Preview, Program,
+    TerminalEvent, Terminals, claude_sessions, delete_conversation as delete_with_tool, git_diff,
+    git_status, list_dir, open_in_vscode, preview, show_in_file_manager, usage,
 };
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
@@ -73,6 +77,16 @@ pub struct App {
     history: History,
     /// Only one at a time can bring it up to date.
     ledger: Mutex<()>,
+    agents: Mutex<Agents>,
+}
+
+/// What was found out about the sessions of all agents.
+#[derive(Default)]
+struct Agents {
+    watch: Watch,
+    claude: Vec<ClaudeSession>,
+    /// When Claude Code was asked, and what its records looked like then.
+    asked: Option<(Instant, HashMap<String, i64>)>,
 }
 
 impl App {
@@ -83,6 +97,7 @@ impl App {
             chats: Chats::default(),
             history: History::new(Homes::of_user()),
             ledger: Mutex::default(),
+            agents: Mutex::default(),
         }
     }
 
@@ -112,6 +127,38 @@ impl App {
             tasks.extend(store.list_tasks_with_handoff(project.id, false)?);
         }
         Ok(tasks)
+    }
+
+    /// What the agents do now in all projects. A tool that is not there or does
+    /// not answer has no sessions.
+    fn agents(&self) -> Result<Vec<Session>> {
+        /// Also without a sign of news, because a program can end without one.
+        const ASK_AGAIN: Duration = Duration::from_secs(30);
+        let projects = self.store()?.list_projects()?;
+        let projects: Vec<_> = projects.into_iter().map(|p| (p.id, p.path.into())).collect();
+        let homes = self.history.homes();
+        let mut agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
+        let Agents { watch, claude, asked } = &mut *agents;
+        let since = Watch::claude_since(homes);
+        let known = |(at, then): &(Instant, _)| at.elapsed() < ASK_AGAIN && *then == since;
+        if !asked.as_ref().is_some_and(known) {
+            *claude = claude_sessions().unwrap_or_default();
+            *asked = Some((Instant::now(), since.clone()));
+        }
+        let claude: Vec<_> = claude
+            .iter()
+            .map(|session| Running {
+                id: session.id.clone(),
+                folder: session.folder.clone(),
+                state: match session {
+                    s if s.is_waiting() => Doing::Waiting,
+                    s if s.is_busy() => Doing::Busy,
+                    _ => Doing::Idle,
+                },
+                since: since.get(&session.id).copied().unwrap_or(session.started_at),
+            })
+            .collect();
+        Ok(watch.sessions(homes, &projects, &claude))
     }
 
     /// What all models took, from the records that the tools keep.
@@ -302,6 +349,11 @@ pub async fn subscription_usage(handle: AppHandle, program: Program) -> Result<V
 #[tauri::command(async)]
 pub fn work(app: State<App>, now: String) -> Result<Vec<Work>> {
     Ok(app.store()?.work(&now)?)
+}
+
+#[tauri::command]
+pub async fn agents(handle: AppHandle) -> Result<Vec<Session>> {
+    in_background(move || handle.state::<App>().agents()).await
 }
 
 /// The first time can take a while, because there may be many records.

@@ -122,7 +122,7 @@ fn ask(mut command: Command, program: Program, limit: Duration) -> Result<Vec<Li
     }
 }
 
-fn read_lines(child: &mut Child) -> Receiver<String> {
+pub(crate) fn read_lines(child: &mut Child) -> Receiver<String> {
     let (tx, rx) = channel();
     if let Some(output) = child.stdout.take() {
         thread::spawn(move || {
@@ -140,14 +140,14 @@ fn read_lines(child: &mut Child) -> Receiver<String> {
 }
 
 /// `None` once the output has ended or the time is over.
-fn next_line(lines: &Receiver<String>, end: Instant) -> Option<String> {
+pub(crate) fn next_line(lines: &Receiver<String>, end: Instant) -> Option<String> {
     // Without this check, lines that keep coming would never let it end.
     let left = end.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())?;
     lines.recv_timeout(left).ok()
 }
 
 /// Gives the program a moment to end by itself, then ends it.
-fn stop(mut child: Child) -> Option<ExitStatus> {
+pub(crate) fn stop(mut child: Child) -> Option<ExitStatus> {
     drop(child.stdin.take());
     let give_up = Instant::now() + Duration::from_secs(2);
     while Instant::now() < give_up {

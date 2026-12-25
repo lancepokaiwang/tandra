@@ -2,11 +2,13 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type PointerEvent,
+  useCallback,
   useEffect,
   useRef,
   useState,
   useSyncExternalStore,
 } from 'react'
+import { AGENTS, type Local, type Now, takeOver, writeHandoff } from '../agents'
 import {
   type Conversation,
   deleteConversation,
@@ -15,11 +17,12 @@ import {
   type Project,
   readChanges,
   type Subscription,
+  type Task,
 } from '../api'
 import { Chats } from '../chats'
 import { useLoaded, useRefresh, useSlider } from '../hooks'
 import { useTexts } from '../i18n'
-import { EMPTY, forget, keep, keyOf, open, type Panes, type Shown } from '../panes'
+import { EMPTY, forget, keep, keyOf, open, type Panes, show as front, type Shown } from '../panes'
 import { BROWSE_WIDTH, type Settings, useSettings } from '../settings'
 import { Changes } from './Changes'
 import { Conversations, DeleteDialog } from './Conversations'
@@ -33,14 +36,17 @@ import { Terminals } from './Terminals'
 export function ProjectView(props: {
   project: Project
   active: boolean
-  /** A task to show, chosen outside of this view. */
-  target: { task: number } | undefined
+  /** A task or an agent to show, chosen outside of this view. */
+  target: { task: number } | { agent: Now } | undefined
+  /** Of all projects. */
+  agents: Now[]
   browse: boolean
   onSettings: (change: Partial<Settings>) => void
   onLive: (id: number, count: number) => void
+  onLocal: (id: number, now: Local[]) => void
   onError: (error: unknown) => void
 }) {
-  const { project, active, target, browse, onLive, onError } = props
+  const { project, active, target, browse, onLive, onLocal, onError } = props
   const t = useTexts()
   const [tab, setTab] = useState<'files' | 'changes' | 'tasks' | 'conversations'>('files')
   const [shownIn, setPanes] = useState<Panes>(EMPTY)
@@ -54,10 +60,38 @@ export function ProjectView(props: {
   /** Conversations that go on in a terminal: the tool and the id. */
   const [inTerminals, setInTerminals] = useState<string[]>([])
   const lastChat = useRef(0)
-  const newChat = (tool: Subscription) => {
+  const newChat = (tool: Subscription, message?: string) => {
     const item: Shown = { type: 'chat', tool, number: ++lastChat.current }
+    if (message) {
+      chats.open(keyOf(item), tool, null)
+      chats.send(keyOf(item), message)
+    }
     setPanes((p) => open(p, item, true))
   }
+  const handOver = (task: Task, to: Subscription) => newChat(to, takeOver(task, to, t.languageName))
+  /** The agent of a chat writes down where it is, and then the next one starts. */
+  const passOn = async (key: string, from: Subscription, to: Subscription) => {
+    const handoffs = async () =>
+      (await listTasks(project.id)).filter((task) => task.latest_handoff?.to === AGENTS[to])
+    try {
+      const known = (await handoffs()).map((task) => task.latest_handoff!.id)
+      chats.send(key, writeHandoff(from, to, t.languageName))
+      const state = await chats.rest(key)
+      if (!state || state.closed || state.error !== undefined) return
+      const task = (await handoffs()).find((task) => !known.includes(task.latest_handoff!.id))
+      if (task) handOver(task, to)
+      else chats.report(key, t.noHandoff(t.programs[from], t.programs[to]))
+    } catch (error) {
+      chats.report(key, error)
+    }
+  }
+  const now = useSyncExternalStore(chats.subscribe, chats.now)
+  /** The programs in terminals that need an answer, as JSON. */
+  const [blocked, setBlocked] = useState('[]')
+  const tellBlocked = useCallback((programs: Local[]) => setBlocked(JSON.stringify(programs)), [])
+  useEffect(() => {
+    onLocal(project.id, [...JSON.parse(now), ...JSON.parse(blocked)] as Local[])
+  }, [now, onLocal, project.id, blocked])
   /** Where the conversation is shown: the tab of a chat that began it, too. */
   const itemOf = (c: Conversation): Shown => {
     const key = chats.find(c.tool, c.id)
@@ -91,6 +125,15 @@ export function ProjectView(props: {
 
   useEffect(() => {
     if (!target) return
+    if ('agent' in target) {
+      setTab('conversations')
+      const { chat } = target.agent
+      setPanes((p) => {
+        const at = p.groups.findIndex((group) => group.tabs.some((tab) => tab.key === chat))
+        return chat && at >= 0 ? front(p, at, chat) : p
+      })
+      return
+    }
     setTab('tasks')
     setPanes((p) => open(p, { type: 'task', id: target.task }))
   }, [target])
@@ -293,6 +336,7 @@ export function ProjectView(props: {
             <div className="scroll">
               <Conversations
                 gone={gone}
+                agents={props.agents.filter((agent) => agent.project_id === project.id)}
                 projectId={project.id}
                 refresh={refresh}
                 asked={turns + removed}
@@ -337,7 +381,9 @@ export function ProjectView(props: {
           refresh={refresh}
           tasks={tasks.value}
           chats={chats}
-          onChat={newChat}
+          onChat={(tool) => newChat(tool)}
+          onHandOver={handOver}
+          onPassOn={passOn}
         />
       </div>
       <div
@@ -351,7 +397,7 @@ export function ProjectView(props: {
         onPointerMove={drag}
         onKeyDown={arrows}
       />
-      <Terminals projectId={project.id} active={active} resume={resume} onLive={setRunning} onConversations={setInTerminals} />
+      <Terminals projectId={project.id} active={active} resume={resume} onLive={setRunning} onConversations={setInTerminals} onBlocked={tellBlocked} />
       {doomed && (
         <DeleteDialog
           conversation={doomed}

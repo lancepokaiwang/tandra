@@ -162,10 +162,7 @@ impl Ledger {
 
     /// All sums, with the project that each folder belongs to.
     pub fn spent(&self, projects: &[(i64, PathBuf)]) -> rusqlite::Result<Vec<Spent>> {
-        let mut projects: Vec<_> =
-            projects.iter().map(|(id, path)| (*id, paths::Project::new(path), path)).collect();
-        // Of a project inside another one, the inner one counts.
-        projects.sort_by_key(|(.., path)| std::cmp::Reverse(path.as_os_str().len()));
+        let projects = paths::Owners::new(projects);
         let mut query = self.0.prepare(
             "SELECT tool, folder, month, model, long, fast, input, cached,
                     write_short, write_long, output
@@ -177,9 +174,7 @@ impl Ledger {
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
             let folder: String = row.get(1)?;
-            let project = *owners.entry(folder).or_insert_with_key(|folder| {
-                projects.iter().find(|(_, p, _)| p.holds(folder)).map(|(id, ..)| *id)
-            });
+            let project = *owners.entry(folder).or_insert_with_key(|folder| projects.of(folder));
             let (month, model): (String, String) = (row.get(2)?, row.get(3)?);
             let key = (month, project, row.get::<_, String>(0)?, model, row.get(4)?, row.get(5)?);
             sums.entry(key).or_default().add(Tokens {
@@ -305,7 +300,7 @@ fn number(id: &str) -> i64 {
 }
 
 /// Every file below `folder`.
-fn walk(folder: &Path, found: &mut Vec<PathBuf>) {
+pub fn walk(folder: &Path, found: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         // Links are not followed, so this always ends.
         match entry.file_type() {
