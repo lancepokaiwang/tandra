@@ -1,17 +1,22 @@
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 
 use tandra_workspace::{ChangeKind, FileChange, git_diff, git_status};
 use tempfile::TempDir;
 
-fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git")
+/// Brings its own identity, because not every computer has one set.
+fn run_git(dir: &Path, args: &[&str]) -> Output {
+    Command::new("git")
         .current_dir(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false"])
         .args(args)
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = run_git(dir, args);
     assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
@@ -81,8 +86,8 @@ fn reports_conflicts() {
     git(p, &["switch", "-q", "main"]);
     fs::write(p.join("a.txt"), "main\n").unwrap();
     commit_all(p);
-    let merge = Command::new("git").current_dir(p).args(["merge", "-q", "other"]).output();
-    assert!(!merge.unwrap().status.success());
+    let merge = run_git(p, &["merge", "other"]);
+    assert!(String::from_utf8_lossy(&merge.stdout).contains("CONFLICT"), "{merge:?}");
     assert_eq!(
         git_status(p).unwrap().unwrap().changes,
         vec![change("a.txt", ChangeKind::Conflicted)]
