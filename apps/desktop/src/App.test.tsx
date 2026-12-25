@@ -36,6 +36,8 @@ beforeEach(() => {
     terminal_write: () => null,
     terminal_close: () => null,
     recent_activity: () => [],
+    work: () => [],
+    tokens: () => [],
     subscription_usage: () => [],
     project_changes: () => ({ branch: 'main', changes: [] }),
     project_file: () => ({ kind: 'text', text: 'hello\nworld\n', truncated: false }),
@@ -1078,4 +1080,58 @@ test('a conversation runs in a terminal or in a chat, not in both', async () => 
   await userEvent.click(row)
   expect(screen.queryByRole('log')).toBeNull()
   expect(sent('chat_open')).toHaveLength(1)
+})
+
+const spent = (more: object) => ({
+  tool: 'claude', project_id: 1, month: '2026-12', model: 'claude-opus-5-6', long: false, fast: false,
+  input: 0, cached: 0, write_short: 0, write_long: 0, output: 0, ...more,
+})
+
+test('the bill adds up by project, and leaves out what has no price', async () => {
+  answers.tokens = () => [
+    spent({ output: 1_000_000 }),
+    spent({ tool: 'codex', project_id: null, model: 'codex-auto-review', input: 5_000_000 }),
+    spent({ month: '2026-11', input: 1_000_000 }),
+  ]
+  render(<App />)
+  await click('統計與帳單')
+  const bill = await screen.findByRole('region', { name: 'AI 帳單' })
+  const text = () => bill.querySelector('.receipt')!.textContent
+  expect(within(within(bill).getByRole('region', { name: 'one' })).getByText('$20.00')).toBeTruthy()
+  expect(within(bill).getByRole('region', { name: '其他資料夾' }).textContent).toContain('未定價')
+  expect(text()).toContain('合計$20.00')
+  expect(text()).toContain('不含價格不明的模型：codex-auto-review')
+  expect(text()).toContain('Antigravity無資料')
+  expect(text()).toContain('僅供娛樂，非真實帳單')
+  // A price of one's own.
+  await userEvent.click(within(bill).getByText('單價表'))
+  await userEvent.type(within(bill).getByLabelText('codex-auto-review 輸入'), '2')
+  expect(text()).toContain('合計$30.00')
+  const input = within(bill).getByLabelText('codex-auto-review 輸入')
+  await userEvent.clear(input)
+  await userEvent.type(input, '4')
+  expect(text()).toContain('合計$40.00')
+  await userEvent.click(within(bill).getByRole('button', { name: '還原' }))
+  expect(text()).toContain('合計$20.00')
+  await userEvent.selectOptions(within(bill).getByLabelText('月份'), '2026-11')
+  expect(text()).toContain('合計$4.00')
+})
+
+test('the statistics add up by project and by agent', async () => {
+  const task = (id: number, more: object) => ({
+    task_id: id, project_id: 1, status: 'todo', assignee: null, seconds: 0, done_at: null, ...more,
+  })
+  answers.work = () => [
+    task(1, { status: 'done', assignee: 'codex', seconds: 5400, done_at: new Date().toISOString() }),
+    task(2, { status: 'in_progress', assignee: 'codex', seconds: 1800 }),
+    task(3, { project_id: 2 }),
+  ]
+  render(<App />)
+  await click('統計與帳單')
+  const part = await screen.findByRole('region', { name: '統計' })
+  const row = (name: string) => within(part).getByRole('row', { name: new RegExp(`^${name}`) }).textContent
+  expect(row('one')).toBe('one1 / 22 小時 0 分')
+  expect(row('two')).toBe('two0 / 10 分')
+  expect(row('Codex')).toBe('Codex1 / 22 小時 0 分')
+  expect(part.querySelector('.weeks li:last-child b')!.textContent).toBe('1')
 })

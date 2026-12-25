@@ -4,13 +4,16 @@ import { useTexts } from '../i18n'
 import { Avatar, Icon } from './Icon'
 import { useMenu, usePathItems } from './Menu'
 
+/** A project, the overview (`null`), or the statistics and the bill. */
+export type Place = number | null | 'report'
+
 export function ProjectList(props: {
   projects: Project[]
-  selected: number | null
+  selected: Place
   waiting: number
   /** How many programs run in the terminals of each project. */
   live: Record<number, number>
-  onSelect: (id: number | null) => void
+  onSelect: (place: Place) => void
   onAdd: () => void
   onSettings: () => void
   expanded: boolean
@@ -21,7 +24,7 @@ export function ProjectList(props: {
   const openMenu = useMenu()
   const pathItems = usePathItems()
   const toggle = props.expanded ? t.collapseSidebar : t.expandSidebar
-  const current = (id: number | null) =>
+  const current = (id: Place) =>
     id === props.selected ? ({ 'aria-current': 'page', 'data-current': '' } as const) : {}
   return (
     <nav className={props.expanded ? 'sidebar' : 'sidebar rail'} aria-label={t.projects}>
@@ -58,6 +61,17 @@ export function ProjectList(props: {
               {props.waiting}
             </span>
           )}
+        </button>
+        <button
+          className="place"
+          title={t.report}
+          onClick={() => props.onSelect('report')}
+          {...current('report')}
+        >
+          <span className="place-icon">
+            <Icon name="receipt" />
+          </span>
+          <span className="name">{t.report}</span>
         </button>
         <h2>{t.projects}</h2>
         <ul>

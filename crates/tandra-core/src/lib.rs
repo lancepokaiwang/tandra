@@ -6,6 +6,7 @@ mod path;
 mod project;
 mod record;
 mod task;
+mod work;
 
 pub use activity::{Activity, ActivityKind};
 pub use db::{Error, Result, Store, default_data_dir};
@@ -13,3 +14,4 @@ pub use path::normalize_path;
 pub use project::Project;
 pub use record::{Context, Decision, Handoff, NewHandoff, TaskWithHandoff};
 pub use task::{Agent, Status, Task, TaskEvent, TaskPatch};
+pub use work::Work;

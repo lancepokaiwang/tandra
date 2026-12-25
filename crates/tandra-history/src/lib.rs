@@ -7,10 +7,13 @@ mod antigravity;
 mod claude;
 mod codex;
 mod paths;
+mod tokens;
 
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+
+pub use tokens::{Ledger, Spent, Tokens};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -75,6 +78,10 @@ pub struct History {
 impl History {
     pub fn new(homes: Homes) -> Self {
         Self { homes, claude: claude::Cache::default() }
+    }
+
+    pub fn homes(&self) -> &Homes {
+        &self.homes
     }
 
     /// What was said in one conversation of `project`, in the format of Claude

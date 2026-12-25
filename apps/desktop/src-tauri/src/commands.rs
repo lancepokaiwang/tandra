@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
-use tandra_core::{Activity, Project, Store, TaskWithHandoff};
-use tandra_history::{Conversation, History, Homes, Tool};
+use tandra_core::{Activity, Project, Store, TaskWithHandoff, Work};
+use tandra_history::{Conversation, History, Homes, Ledger, Spent, Tool};
 use tandra_workspace::{
     Answer, ChatEvent, Chats, Diff, Entry, GitStatus, Limit, Preview, Program, TerminalEvent,
     Terminals, delete_conversation as delete_with_tool, git_diff, git_status, list_dir,
@@ -63,6 +63,8 @@ pub struct App {
     pub terminals: Terminals,
     pub chats: Chats,
     history: History,
+    /// Only one at a time can bring it up to date.
+    ledger: Mutex<()>,
 }
 
 impl App {
@@ -72,6 +74,7 @@ impl App {
             terminals: Terminals::default(),
             chats: Chats::default(),
             history: History::new(Homes::of_user()),
+            ledger: Mutex::default(),
         }
     }
 
@@ -101,6 +104,18 @@ impl App {
             tasks.extend(store.list_tasks_with_handoff(project.id, false)?);
         }
         Ok(tasks)
+    }
+
+    /// What all models took, from the records that the tools keep.
+    fn tokens(&self, ledger: &Path) -> Result<Vec<Spent>> {
+        let projects = self.store()?.list_projects()?;
+        let projects: Vec<_> = projects.into_iter().map(|p| (p.id, p.path.into())).collect();
+        let _one = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
+        let spent = Ledger::open(ledger).and_then(|mut ledger| {
+            ledger.update(self.history.homes())?;
+            ledger.spent(&projects)
+        });
+        spent.map_err(|e| CommandError { code: "tokens", detail: e.to_string() })
     }
 
     fn add_project(&self, path: &str) -> Result<ProjectView> {
@@ -273,6 +288,19 @@ pub async fn subscription_usage(handle: AppHandle, program: Program) -> Result<V
     let folder = cache.join("usage");
     std::fs::create_dir_all(&folder).map_err(|e| failed(e.to_string()))?;
     in_background(move || Ok(usage(program, &folder)?)).await
+}
+
+/// How long tasks were in progress. `now` is the time of the window.
+#[tauri::command(async)]
+pub fn work(app: State<App>, now: String) -> Result<Vec<Work>> {
+    Ok(app.store()?.work(&now)?)
+}
+
+/// The first time can take a while, because there may be many records.
+#[tauri::command]
+pub async fn tokens(handle: AppHandle) -> Result<Vec<Spent>> {
+    let ledger = tandra_core::default_data_dir()?.join("tokens.db");
+    in_background(move || handle.state::<App>().tokens(&ledger)).await
 }
 
 #[tauri::command(async)]

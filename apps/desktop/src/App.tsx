@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { addProject, listActivity, listOpenTasks, listProjects, type Project } from './api'
 import { MenuProvider } from './components/Menu'
 import { Overview } from './components/Overview'
-import { ProjectList } from './components/ProjectList'
+import { type Place, ProjectList } from './components/ProjectList'
 import { ProjectView } from './components/ProjectView'
+import { Report } from './components/Report'
 import { SettingsDialog } from './components/SettingsDialog'
 import { useUsage } from './components/Usage'
 import { useLoaded, useRefresh } from './hooks'
@@ -17,8 +18,7 @@ export function App() {
   const [settings, changeSettings] = useSettingsStore()
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [projects, setProjects] = useState<Project[]>()
-  /** `null` is the overview. */
-  const [selected, setSelected] = useState<number | null>(null)
+  const [selected, setSelected] = useState<Place>(null)
   // Projects that were opened once stay mounted, so their terminals go on.
   const [visited, setVisited] = useState<number[]>([])
   const [live, setLive] = useState<Record<number, number>>({})
@@ -40,10 +40,10 @@ export function App() {
     document.documentElement.lang = language
   }, [language])
 
-  const select = (id: number | null) => {
+  const select = (id: Place) => {
     setActionError(undefined)
     setSelected(id)
-    if (id !== null) setVisited((ids) => (ids.includes(id) ? ids : [...ids, id]))
+    if (typeof id === 'number') setVisited((ids) => (ids.includes(id) ? ids : [...ids, id]))
   }
 
   const openTask = (project: number, task: number) => {
@@ -125,6 +125,7 @@ export function App() {
                   onTask={openTask}
                 />
               )}
+              {projects && selected === 'report' && <Report projects={projects} />}
               {projects
                 ?.filter((p) => visited.includes(p.id))
                 .map((p) => (
