@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS handoffs (
     to_agent   TEXT,
     done       TEXT NOT NULL,
     next       TEXT NOT NULL,
-    at         TEXT NOT NULL
+    at         TEXT NOT NULL,
+    request    TEXT
 );
 CREATE INDEX IF NOT EXISTS handoffs_by_project ON handoffs(project_id);
 CREATE TABLE IF NOT EXISTS decisions (
@@ -163,6 +164,7 @@ impl Store {
         let store = Store { conn };
         let tx = store.write_tx()?;
         tx.execute_batch(SCHEMA)?;
+        add_column(&tx, "handoffs", "request", "TEXT")?;
         tx.commit()?;
         Ok(store)
     }
@@ -172,6 +174,16 @@ impl Store {
     pub(crate) fn write_tx(&self) -> Result<Transaction<'_>> {
         Ok(Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?)
     }
+}
+
+/// For a table of an earlier version. Programs of that version still work with
+/// it, because they name the columns that they write.
+fn add_column(conn: &Connection, table: &str, column: &str, kind: &str) -> Result<()> {
+    let known = "SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2";
+    if conn.query_row(known, [table, column], |r| r.get::<_, i64>(0))? == 0 {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;
+    }
+    Ok(())
 }
 
 /// The current UTC time in RFC 3339 format with milliseconds.

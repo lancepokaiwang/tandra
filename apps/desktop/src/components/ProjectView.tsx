@@ -68,26 +68,40 @@ export function ProjectView(props: {
     const item: Shown = { type: 'chat', tool, number: ++lastChat.current }
     if (message) {
       chats.open(keyOf(item), tool, null)
-      chats.send(keyOf(item), message)
+      chats.send(keyOf(item), message, 'start')
     }
     setPanes((p) => open(p, item, true))
   }
   const handOver = (task: Task, to: Subscription) => newChat(to, takeOver(task, to, t.languageName))
   /** The agent of a chat writes down where it is, and then the next one starts. */
+  const passing = useRef(new Set<string>())
   const passOn = async (key: string, from: Subscription, to: Subscription) => {
+    if (passing.current.has(key)) return
+    passing.current.add(key)
+    const request = crypto.randomUUID()
     const handoffs = async () =>
       (await listTasks(project.id)).filter(({ latest_handoff: last }) => last?.from === AGENTS[from] && last.to === AGENTS[to])
     try {
       const known = (await handoffs()).map((task) => task.latest_handoff!.id)
-      chats.send(key, writeHandoff(from, to, t.languageName), true)
+      chats.send(key, writeHandoff(from, to, request, t.languageName), 'tandra')
       const state = await chats.rest(key)
       if (!state || state.closed || state.stopped || state.error !== undefined) return
-      const task = (await handoffs()).find((task) => !known.includes(task.latest_handoff!.id))
-      if (task) handOver(task, to)
+      const fresh = (await handoffs()).filter((task) => !known.includes(task.latest_handoff!.id))
+      const mine = fresh.find((task) => task.latest_handoff!.request === request)
+      if (mine) handOver(mine, to)
+      // Another chat can have written them, so the user has to know.
+      else if (fresh.length > 0) chats.offer(key, { to, tasks: fresh })
       else chats.report(key, t.noHandoff(t.programs[from], t.programs[to]))
     } catch (error) {
       chats.report(key, error)
+    } finally {
+      passing.current.delete(key)
     }
+  }
+  /** Without a task, nobody takes over. */
+  const choose = (key: string, task?: Task) => {
+    const offer = chats.takeOffer(key)
+    if (offer && task) handOver(task, offer.to)
   }
   const now = useSyncExternalStore(chats.subscribe, chats.now)
   /** The programs in terminals that need an answer, as JSON. */
@@ -404,6 +418,7 @@ export function ProjectView(props: {
           onChat={(tool) => newChat(tool)}
           onHandOver={handOver}
           onPassOn={passOn}
+          onChoose={choose}
         />
       </div>
       <div

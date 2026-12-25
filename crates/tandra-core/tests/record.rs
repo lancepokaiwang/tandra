@@ -1,7 +1,7 @@
 mod common;
 
 use common::store_with_project;
-use tandra_core::{Agent, Error, NewHandoff, Status, TaskPatch};
+use tandra_core::{Agent, Error, NewHandoff, Status, Store, TaskPatch};
 
 #[test]
 fn handoff_reassigns_task() {
@@ -15,6 +15,7 @@ fn handoff_reassigns_task() {
             to: Some(Agent::Codex),
             done: "寫完解析器".into(),
             next: "補測試".into(),
+            request: None,
         },
     )
     .unwrap();
@@ -36,6 +37,7 @@ fn context_is_bounded() {
                 to: None,
                 done: format!("{i}"),
                 next: "n".into(),
+                request: None,
             },
         )
         .unwrap();
@@ -49,7 +51,14 @@ fn context_is_bounded() {
 }
 
 fn handoff(task_id: i64, to: Option<Agent>) -> NewHandoff {
-    NewHandoff { task_id, from: Agent::ClaudeCode, to, done: "d".into(), next: "n".into() }
+    NewHandoff {
+        task_id,
+        from: Agent::ClaudeCode,
+        to,
+        done: "d".into(),
+        next: "n".into(),
+        request: None,
+    }
 }
 
 #[test]
@@ -123,4 +132,42 @@ fn handoff_without_any_text_is_rejected() {
     assert!(matches!(s.add_handoff(p, with("", " \n")), Err(Error::Invalid(_))));
     assert_eq!(s.context(p).unwrap().tasks, vec![t.clone()]);
     s.add_handoff(p, with("", "start here")).unwrap();
+}
+
+#[test]
+fn a_handoff_keeps_the_code_of_its_request() {
+    let (s, p) = store_with_project();
+    let t = s.create_task(p, "x", "", None).unwrap();
+    let asked = NewHandoff { request: Some(" abc ".into()), ..handoff(t.id, Some(Agent::Codex)) };
+    assert_eq!(s.add_handoff(p, asked).unwrap().request.as_deref(), Some("abc"));
+    let latest = s.list_tasks_with_handoff(p, false).unwrap().remove(0).latest_handoff.unwrap();
+    assert_eq!(latest.request.as_deref(), Some("abc"));
+}
+
+/// The records of an earlier version have no such code.
+#[test]
+fn records_of_an_earlier_version_stay_readable() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = rusqlite::Connection::open(dir.path().join("tandra.db")).unwrap();
+    old.execute_batch(
+        "CREATE TABLE projects (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+             path TEXT NOT NULL, path_key TEXT NOT NULL UNIQUE);
+         CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL,
+             title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL, assignee TEXT,
+             updated_at TEXT NOT NULL);
+         CREATE TABLE handoffs (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL,
+             task_id INTEGER NOT NULL, from_agent TEXT NOT NULL, to_agent TEXT, done TEXT NOT NULL,
+             next TEXT NOT NULL, at TEXT NOT NULL);
+         INSERT INTO projects VALUES (1, 'a', '/w/a', '/w/a');
+         INSERT INTO tasks VALUES (1, 1, 'x', '', 'todo', NULL, '2026-12-25T00:00:00Z');
+         INSERT INTO handoffs VALUES (1, 1, 1, 'codex', NULL, 'd', 'n', '2026-12-25T00:00:00Z');",
+    )
+    .unwrap();
+    drop(old);
+    // Twice, because the change must be made only once.
+    for _ in 0..2 {
+        let s = Store::open(dir.path()).unwrap();
+        let first = s.context(1).unwrap().handoffs.pop().unwrap();
+        assert_eq!((first.next.as_str(), first.request), ("n", None));
+    }
 }

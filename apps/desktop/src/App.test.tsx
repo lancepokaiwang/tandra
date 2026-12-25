@@ -1294,6 +1294,9 @@ test('a finished task has nothing to hand over', async () => {
   expect(screen.queryByRole('group', { name: '交接給' })).toBeNull()
 })
 
+/** The code in the message that asks for a handoff. */
+const codeOf = (message: number) => /request "([^"]+)"/.exec(sent('chat_send')[message]!.text as string)![1]
+
 test('a chat writes its handoff, and then the next agent starts', async () => {
   const old = { id: 3, from: 'codex', to: 'antigravity', done: 'x', next: 'y', at: '2026-12-25T00:00:00Z' }
   answers.project_tasks = () => [toDo({ latest_handoff: old })]
@@ -1308,11 +1311,12 @@ test('a chat writes its handoff, and then the next agent starts', async () => {
   await waitFor(() => expect(sent('chat_send')).toHaveLength(2))
   expect(sent('chat_send')[1]!.text).toContain('add_handoff')
   expect(sent('chat_open')).toHaveLength(1)
-  answers.project_tasks = () => [toDo({ latest_handoff: { ...old, id: 4 } })]
+  answers.project_tasks = () => [toDo({ latest_handoff: { ...old, id: 4, request: codeOf(1) } })]
   await say({ type: 'idle', error: null })
   await waitFor(() => expect(sent('chat_send')).toHaveLength(3))
   expect(sent('chat_open')[1]).toMatchObject({ tool: 'antigravity' })
   expect(sent('chat_send')[2]!.text).toContain('#7 "Fix it"')
+  expect(screen.queryByRole('group', { name: /要交接哪個任務/ })).toBeNull()
 })
 
 test('without a handoff no other agent starts', async () => {
@@ -1370,6 +1374,123 @@ test('a handoff of another agent does not count', async () => {
   await say({ type: 'idle', error: null })
   expect((await screen.findByRole('alert')).textContent).toContain('沒有寫下交接')
   expect(sent('chat_open')).toHaveLength(1)
+})
+
+const passed = (id: number, more: object = {}) => ({
+  id, from: 'codex', to: 'antigravity', done: 'x', next: 'y', at: '2026-12-25T00:00:00Z', request: null, ...more,
+})
+const whichTask = () => screen.findByRole('group', { name: /要交接哪個任務/ })
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+
+test('the handoff of this chat counts, also when another chat has handed over later', async () => {
+  answers.project_tasks = () => [toDo({})]
+  await passingOn()
+  answers.project_tasks = () => [
+    toDo({ id: 99, title: 'Other chat', latest_handoff: passed(5, { request: 'of-another-chat' }) }),
+    toDo({ latest_handoff: passed(4, { request: codeOf(1) }) }),
+  ]
+  await say({ type: 'idle', error: null })
+  await waitFor(() => expect(sent('chat_send')).toHaveLength(3))
+  expect(sent('chat_send')[2]!.text).toContain('#7 "Fix it"')
+  await settle()
+  expect(sent('chat_open')).toHaveLength(2)
+})
+
+test('a single handoff that cannot be checked starts nobody until the user chooses it', async () => {
+  answers.project_tasks = () => [toDo({})]
+  await passingOn()
+  answers.project_tasks = () => [
+    toDo({}),
+    toDo({ id: 99, title: 'Other chat', latest_handoff: passed(5) }),
+  ]
+  await say({ type: 'idle', error: null })
+  const group = await whichTask()
+  expect(sent('chat_open')).toHaveLength(1)
+  const row = within(group).getByRole('button', { name: /#99.*Other chat/ })
+  // Two clicks at once still start one agent.
+  act(() => {
+    fireEvent.click(row)
+    fireEvent.click(row)
+  })
+  await waitFor(() => expect(sent('chat_send')).toHaveLength(3))
+  await settle()
+  expect(sent('chat_open')).toHaveLength(2)
+  expect(sent('chat_send')).toHaveLength(3)
+  expect(sent('chat_send')[2]!.text).toContain('#99 "Other chat"')
+})
+
+test('a handoff that cannot be checked can be left alone', async () => {
+  answers.project_tasks = () => [toDo({})]
+  await passingOn()
+  answers.project_tasks = () => [toDo({ latest_handoff: passed(4, { request: 'of-another-chat' }) })]
+  await say({ type: 'idle', error: null })
+  await userEvent.click(within(await whichTask()).getByRole('button', { name: '取消' }))
+  expect(screen.queryByRole('group', { name: /要交接哪個任務/ })).toBeNull()
+  await settle()
+  expect(sent('chat_open')).toHaveLength(1)
+  expect(sent('chat_send')).toHaveLength(2)
+  expect(await draft()).toBe('my draft')
+})
+
+test('the first request that is written stays the only one while it runs', async () => {
+  const waiting: (() => void)[] = []
+  answers.project_tasks = () => [toDo({})]
+  render(<App />)
+  await newChat()
+  await say(READY)
+  await userEvent.type(await composer(), 'go{Enter}')
+  await say({ type: 'idle', error: null })
+  await settle()
+  answers.project_tasks = () => new Promise((resolve) => waiting.push(() => resolve([toDo({})])))
+  for (let i = 0; i < 2; i++) {
+    await click('交接…')
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Antigravity' }))
+  }
+  answers.project_tasks = () => [toDo({})]
+  await act(async () => waiting.forEach((answer) => answer()))
+  await settle()
+  expect(sent('chat_send').filter(({ text }) => /add_handoff/.test(text as string))).toHaveLength(1)
+})
+
+test('a message is not lost when the tool cannot be started', async () => {
+  let refuse: (error: unknown) => void = () => {}
+  answers.chat_open = () => new Promise((_, reject) => (refuse = reject))
+  render(<App />)
+  await newChat()
+  await userEvent.type(await composer(), 'unsent message{Enter}')
+  await userEvent.type(await composer(), 'later draft')
+  await act(async () => refuse({ code: 'not_installed', detail: 'codex' }))
+  answers.chat_open = () => 2
+  await click('重新連線')
+  expect(await draft()).toBe('unsent message\nlater draft')
+  await settle()
+  expect(sent('chat_send')).toEqual([])
+  await say(READY)
+  await userEvent.type(await composer(), '{Enter}')
+  expect(sent('chat_send')).toEqual([{ id: 2, text: 'unsent message\nlater draft' }])
+})
+
+test('a task that could not be handed over is sent again by hand, apart from the draft', async () => {
+  answers.project_tasks = () => [toDo({})]
+  let refuse: (error: unknown) => void = () => {}
+  answers.chat_open = () => new Promise((_, reject) => (refuse = reject))
+  render(<App />)
+  await openProject('one')
+  await click(/^任務/)
+  await click(/Fix it/)
+  await userEvent.click(within(screen.getByRole('group', { name: '交接給' })).getByRole('button', { name: 'Claude Code' }))
+  await userEvent.type(await composer(), 'mine')
+  await act(async () => refuse({ code: 'not_installed', detail: 'claude' }))
+  answers.chat_open = () => 2
+  await click('重新連線')
+  expect(await draft()).toBe('mine')
+  await settle()
+  expect(sent('chat_send')).toEqual([])
+  await click('送出接手指示')
+  await waitFor(() => expect(sent('chat_send')).toHaveLength(1))
+  expect(sent('chat_send')[0]!.text).toContain('#7 "Fix it"')
+  expect(await draft()).toBe('mine')
+  expect(screen.queryByRole('button', { name: '送出接手指示' })).toBeNull()
 })
 
 const HELPER = { type: 'helper', id: 'h', parent: null, kind: 'agent', title: 'Look around', tool: 's', state: 'running', note: null, can_stop: true } as const

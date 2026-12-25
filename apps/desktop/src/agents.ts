@@ -78,11 +78,11 @@ export const takeOver = (task: { id: number; title: string }, to: Subscription, 
 
 Answer in ${language}.`
 
-/** What the current agent is told before. */
-export const writeHandoff = (from: Subscription, to: Subscription, language: string) =>
+/** What the current agent is told before. The handoff is found again by the code. */
+export const writeHandoff = (from: Subscription, to: Subscription, request: string, language: string) =>
   `Another agent will go on with this work. Hand it over now, and do nothing else.
 
 1. Find the task of this conversation with list_tasks of the tandra MCP server. If there is none, create it with create_task.
-2. Call add_handoff for it with from "${AGENTS[from]}" and to "${AGENTS[to]}". The other agent does not see this conversation, so write down what is done, which files matter, and what comes next.
+2. Call add_handoff for it with from "${AGENTS[from]}", to "${AGENTS[to]}" and request "${request}". The other agent does not see this conversation, so write down what is done, which files matter, and what comes next.
 
 Answer in ${language}.`

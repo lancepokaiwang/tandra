@@ -2226,8 +2226,29 @@ button.primary {
   gap: 1px;
   text-align: left;
 }
-.ask fieldset small {
+.ask fieldset small,
+.which-task small {
   color: var(--muted);
+}
+.which-task p {
+  margin: 6px 0 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.which-task > button {
+  display: block;
+  width: 100%;
+  margin-top: 7px;
+  text-align: left;
+}
+.which-task > button small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ask > pre {
+  white-space: pre-wrap;
 }
 
 .report > header {
