@@ -168,6 +168,7 @@ const en = {
     ask: 'Edit in the project, ask for the rest',
     own: 'As set up in Codex',
   } as Record<string, string>,
+  useFolder: 'use the folder ',
   alwaysMeans: '“Always allow” covers:',
   grants: {
     same_command: 'this command',
@@ -390,6 +391,7 @@ const zhTW: Texts = {
     xhigh: '很高',
     max: '最高',
   },
+  useFolder: '使用資料夾 ',
   alwaysMeans: '「一律允許」包含：',
   grants: {
     same_command: '這個指令',

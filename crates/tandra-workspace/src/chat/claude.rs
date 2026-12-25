@@ -282,6 +282,10 @@ fn grants(request: &Value) -> Vec<Grant> {
                     });
                 }
             }
+            Some("addDirectories") => {
+                let folders = update["directories"].as_array().into_iter().flatten();
+                folders.filter_map(string).for_each(|path| add(format!("addDirectories: {path}")));
+            }
             _ => add(fields(update, &["destination"])),
         }
     }

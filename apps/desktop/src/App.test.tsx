@@ -939,12 +939,16 @@ test('the agent acts only after a yes', async () => {
   render(<App />)
   await newChat()
   const choices = ['allow', 'allow_always', 'deny']
-  const always = [{ what: 'Bash(rm:*)', place: 'localSettings' }]
+  const always = [
+    { what: 'Bash(rm:*)', place: 'localSettings' },
+    { what: 'addDirectories: C:\\x', place: 'session' },
+  ]
   await say(READY, { type: 'ask', id: 'q', title: 'command', detail: 'rm x', choices, always, questions: [] })
   const ask = within(await screen.findByRole('group', { name: '要執行這個指令嗎？' }))
   expect(ask.getByText('rm x')).toBeTruthy()
   // It says how far the second button goes.
   expect(ask.getByText('Bash(rm:*)').parentElement!.textContent).toContain('以後在這個專案都允許')
+  expect(ask.getByText('使用資料夾 C:\\x')).toBeTruthy()
   await userEvent.click(ask.getByRole('button', { name: '拒絕' }))
   expect(sent('chat_answer')).toEqual([{ id: 1, ask: 'q', answer: { choice: 'deny', answers: {} } }])
   await say({ type: 'answered', id: 'q' })

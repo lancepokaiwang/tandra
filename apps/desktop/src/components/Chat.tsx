@@ -272,7 +272,7 @@ function Question(props: { ask: Ask; onAnswer: (answer: Answer) => void }) {
           <ul>
             {ask.always.map(({ what, place }, i) => (
               <li key={i}>
-                <code>{t.grants[what] ?? what}</code> {t.places[place] ?? place}
+                <code>{t.grants[what] ?? what.replace(/^addDirectories: /, t.useFolder)}</code> {t.places[place] ?? place}
               </li>
             ))}
           </ul>

@@ -434,6 +434,9 @@ fn claude_hides_nothing_of_what_is_allowed() {
     assert!(["file_path: a", "replace_all: true", "-x\n+y"].iter().all(|p| text.contains(p)));
     let long = format!(r#"{{"command":"{}; rm x"}}"#, "a".repeat(30_000));
     assert!(detail("Bash", &long, "[]").0.ends_with("rm x"));
+    let folder = r#"[{"type":"addDirectories","directories":["C:\\x"],"destination":"session"}]"#;
+    let (.., always) = detail("Bash", r#"{"command":"ls"}"#, folder);
+    assert_eq!(always, ["addDirectories: C:\\x @ session"]);
     // Never ask again for anything: not offered.
     let all = r#"[{"type":"setMode","mode":"bypassPermissions","destination":"session"}]"#;
     assert_eq!(detail("Bash", r#"{"command":"ls"}"#, all).1, 2);
