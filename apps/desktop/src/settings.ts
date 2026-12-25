@@ -2,6 +2,8 @@ import { createContext, useContext, useEffect, useState } from 'react'
 import { setWindowTheme } from './api'
 import type { Language } from './i18n'
 
+export type ConversationOrder = 'time' | 'tool'
+
 export type Settings = {
   language: 'system' | Language
   theme: 'system' | 'light' | 'dark'
@@ -11,9 +13,14 @@ export type Settings = {
   sidebar: boolean
   /** Whether projects show the list of files, changes and tasks. */
   browse: boolean
+  /** The width of that list in pixels. */
+  browseWidth: number
+  conversationOrder: ConversationOrder
 }
 
 export const FONT_SIZES = [11, 12, 13, 14, 15, 16, 18, 20]
+
+export const BROWSE_WIDTH = { min: 200, normal: 290, max: 900 }
 
 const KEY = 'tandra.settings'
 const DEFAULTS: Settings = {
@@ -23,6 +30,8 @@ const DEFAULTS: Settings = {
   motion: true,
   sidebar: true,
   browse: true,
+  browseWidth: BROWSE_WIDTH.normal,
+  conversationOrder: 'time',
 }
 
 /** Takes over only what is valid, because the file can come from any version. */
@@ -42,6 +51,11 @@ function read(): Settings {
     motion: choose(saved.motion, [true, false], DEFAULTS.motion),
     sidebar: choose(saved.sidebar, [true, false], DEFAULTS.sidebar),
     browse: choose(saved.browse, [true, false], DEFAULTS.browse),
+    browseWidth:
+      typeof saved.browseWidth === 'number' && Number.isFinite(saved.browseWidth)
+        ? Math.max(BROWSE_WIDTH.min, Math.min(saved.browseWidth, BROWSE_WIDTH.max))
+        : DEFAULTS.browseWidth,
+    conversationOrder: choose(saved.conversationOrder, ['time', 'tool'], DEFAULTS.conversationOrder),
   }
 }
 

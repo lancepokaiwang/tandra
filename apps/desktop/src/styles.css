@@ -619,16 +619,24 @@ header h2 {
 }
 .work {
   display: grid;
-  grid-template-columns: 298px minmax(0, 1fr);
+  --shown: min(var(--browse), 60vw);
+  grid-template-columns: var(--shown) 8px minmax(0, 1fr);
   min-height: 0;
   transition: grid-template-columns var(--slow) var(--ease);
 }
 .work.folded {
-  grid-template-columns: 0 minmax(0, 1fr);
+  grid-template-columns: 0 0 minmax(0, 1fr);
+}
+.work.dragged {
+  transition: none;
+  cursor: col-resize;
+}
+.work > .preview {
+  grid-column: 3;
 }
 .browse {
   /* A fixed width, so that the lines do not wrap while the list folds away. */
-  width: 290px;
+  width: var(--shown);
   transition:
     opacity var(--slow),
     translate var(--slow) var(--ease);
@@ -1080,10 +1088,25 @@ header h2 {
     width var(--slow) var(--ease),
     background var(--fast);
 }
+.splitter.upright {
+  cursor: col-resize;
+}
+.splitter.upright::before {
+  width: 3px;
+  height: 40px;
+  transition:
+    height var(--slow) var(--ease),
+    background var(--fast);
+}
 .splitter:hover::before,
 .splitter:active::before {
   width: 90px;
   background: var(--accent);
+}
+.splitter.upright:hover::before,
+.splitter.upright:active::before {
+  width: 3px;
+  height: 90px;
 }
 .terminals {
   display: flex;
@@ -1426,4 +1449,97 @@ header h2 {
     animation: none !important;
     transition: none !important;
   }
+}
+
+.usage {
+  margin-bottom: 26px;
+}
+.subscription {
+  padding: 12px 14px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+}
+.subscription header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+.subscription strong {
+  font-weight: 600;
+}
+.subscription header small {
+  margin-left: auto;
+}
+.subscription li + li {
+  margin-top: 10px;
+}
+.subscription li b {
+  font-weight: 600;
+  color: var(--text);
+}
+.subscription .problem {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.meter {
+  height: 6px;
+  margin: 4px 0 3px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--active);
+}
+.meter span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+  transition: width var(--slow) var(--ease);
+}
+.high .meter span {
+  background: var(--amber);
+}
+.full .meter span {
+  background: var(--red);
+}
+.subscription .high b {
+  color: var(--amber);
+}
+.subscription .full b {
+  color: var(--red);
+}
+
+.conversations small {
+  margin-left: auto;
+}
+.conversations .by {
+  display: inline-flex;
+  flex: none;
+}
+.conversations .claude {
+  color: light-dark(#b4532a, #e59b78);
+}
+.conversations .codex {
+  color: var(--accent);
+}
+.conversations .antigravity {
+  color: var(--blue);
+}
+.order {
+  display: flex;
+  gap: 4px;
+  padding: 2px 2px 6px;
+}
+.order button {
+  padding: 2px 9px;
+  font-size: 12px;
+  color: var(--muted);
+  background: none;
+  border-color: transparent;
+}
+.order button[aria-pressed='true'] {
+  color: var(--text);
+  background: var(--active);
 }

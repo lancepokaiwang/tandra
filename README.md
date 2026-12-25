@@ -137,7 +137,14 @@ cargo install --locked --path crates/tandra-cli
 
 最近的交接與決定也列在這裡。
 
-點進專案可以看檔案、看 git 變更、看任務與交接內容，也可以開 Claude Code、Codex、Antigravity 或一般終端機。切換專案時，其他專案的終端機會繼續跑。檔案只能看，要修改請按「用 VS Code 開啟」。
+專案的「對話」分頁列出你在這個資料夾與 Claude Code、Codex、Antigravity 的對話，並能在終端機接續。Tandra 只讀取這些工具存在本機的紀錄，不會修改或上傳。Claude Code 預設只保留 30 天的對話。
+
+「用量限制」顯示各訂閱用掉多少、何時重設。數字由各家的官方工具提供，Tandra 不讀取登入憑證，也不消耗額度：
+
+- Claude Code 與 Codex：開著總覽時自動查詢，每 10 分鐘更新一次。
+- Antigravity：只在你按更新時查詢，因為官方沒有明確允許其他程式定期呼叫它。
+
+點進專案可以看檔案、看 git 變更、看任務與交接內容、看過去的 AI 對話，也可以開 Claude Code、Codex、Antigravity 或一般終端機。切換專案時，其他專案的終端機會繼續跑。檔案只能看，要修改請按「用 VS Code 開啟」。
 
 專案清單與 `tandra project list` 相同。在專案、檔案、變更、預覽和終端機上按右鍵有更多功能。左下角的「設定」可以改外觀、語言、終端機字級和動畫。
 

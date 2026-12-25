@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react'
-import type { Agent, ChangeKind, Program, Task } from './api'
+import type { Agent, ChangeKind, Conversation, Limit, Program, Task } from './api'
+import type { ConversationOrder } from './settings'
 
 const en = {
   locale: 'en',
@@ -34,6 +35,36 @@ const en = {
     done: 'Finished',
   } satisfies Record<Task['status'], string>,
   decided: 'Decision',
+  conversations: 'Chats',
+  noConversations: 'No conversations in this folder yet.',
+  untitled: 'Untitled',
+  order: 'Order',
+  orders: { time: 'By time', tool: 'By tool' } satisfies Record<ConversationOrder, string>,
+  lastActive: (ago: string) => `Last active ${ago}`,
+  origins: {
+    terminal: 'Terminal',
+    vscode: 'VS Code',
+    desktop: 'Desktop app',
+    app_or_editor: 'Desktop app or editor',
+    unknown: '',
+  } satisfies Record<Conversation['origin'], string>,
+  resume: 'Continue in the terminal',
+  importFirst:
+    'This one was started in the Antigravity app. To continue here, start Antigravity, type /resume and look under "Other".',
+  historyFailed: (name: string, detail: string) =>
+    `The conversations of ${name} could not be read. Its format may have changed. (${detail})`,
+  usage: 'Usage limits',
+  refreshUsage: (name: string) => `Update ${name}`,
+  usageOnRequest: 'Updated only when you ask.',
+  usageLoading: 'Asking…',
+  usageAt: (ago: string) => `Updated ${ago}`,
+  windows: { five_hours: '5 hours', week: 'Week', extra: 'Extra usage', other: 'Other limit' } satisfies Record<
+    Limit['window'],
+    string
+  >,
+  used: (percent: number) => `${percent}% used`,
+  usedUnknown: 'Not available',
+  resets: (at: string) => `Resets ${at}`,
   collapseSidebar: 'Collapse sidebar',
   expandSidebar: 'Expand sidebar',
   collapseBrowse: 'Collapse file list',
@@ -91,6 +122,7 @@ const en = {
   truncated: 'Only the first part is shown. Open the project in VS Code to see everything.',
   terminals: 'Terminals',
   resizeTerminals: 'Height of the terminals',
+  resizeBrowse: 'Width of the file list',
   noTerminals: 'Start a tool here. It runs in the folder of this project.',
   closeTerminal: (name: string) => `Close ${name}`,
   terminalEnded: (code: number | null) =>
@@ -121,6 +153,8 @@ const en = {
     editor: (detail: string) =>
       `VS Code could not be opened. Is it installed, with the "code" command in PATH? (${detail})`,
     file_manager: (detail: string) => `The file manager could not be opened: ${detail}`,
+    not_installed: () => 'Not installed.',
+    usage: (detail: string) => `The usage is not available. Is the tool signed in, and are you online? (${detail})`,
     io: (detail: string) => `The file could not be read: ${detail}`,
   },
   unknownError: (detail: string) => `Something went wrong: ${detail}`,
@@ -151,6 +185,32 @@ const zhTW: Texts = {
   created: '新任務',
   statusChanged: { todo: '回到待辦', in_progress: '開始進行', waiting: '等你處理', done: '完成' },
   decided: '決定',
+  conversations: '對話',
+  noConversations: '這個資料夾還沒有對話。',
+  untitled: '沒有標題',
+  order: '排序',
+  orders: { time: '依時間', tool: '依平台' },
+  lastActive: (ago) => `最後活動 ${ago}`,
+  origins: {
+    terminal: '終端機',
+    vscode: 'VS Code',
+    desktop: '桌面版',
+    app_or_editor: '桌面版或編輯器',
+    unknown: '',
+  },
+  resume: '在終端機接續',
+  importFirst:
+    '這個對話是在 Antigravity 桌面版開始的。要在這裡接續，請啟動 Antigravity，輸入 /resume，再到「Other」分頁選它。',
+  historyFailed: (name, detail) => `無法讀取 ${name} 的對話，可能是紀錄格式改了。（${detail}）`,
+  usage: '用量限制',
+  refreshUsage: (name) => `更新 ${name}`,
+  usageOnRequest: '只在你按更新時查詢。',
+  usageLoading: '查詢中…',
+  usageAt: (ago) => `${ago}更新`,
+  windows: { five_hours: '5 小時', week: '每週', extra: '額外用量', other: '其他限制' },
+  used: (percent) => `已用 ${percent}%`,
+  usedUnknown: '無法取得',
+  resets: (at) => `${at} 重設`,
   collapseSidebar: '收合側欄',
   expandSidebar: '展開側欄',
   collapseBrowse: '收合檔案清單',
@@ -199,6 +259,7 @@ const zhTW: Texts = {
   truncated: '只顯示前面的部分。要看完整內容，請用 VS Code 開啟專案。',
   terminals: '終端機',
   resizeTerminals: '終端機的高度',
+  resizeBrowse: '檔案清單的寬度',
   noTerminals: '從這裡啟動工具，它會在這個專案的資料夾裡執行。',
   closeTerminal: (name) => `關閉 ${name}`,
   terminalEnded: (code) => (code === null ? '程式已結束。' : `程式已結束（代碼 ${code}）。`),
@@ -223,6 +284,8 @@ const zhTW: Texts = {
     editor: (detail) =>
       `無法開啟 VS Code。請確認已經安裝，而且 PATH 裡有 code 指令。（${detail}）`,
     file_manager: (detail) => `無法開啟檔案管理員：${detail}`,
+    not_installed: () => '沒有安裝。',
+    usage: (detail) => `無法取得用量。請確認這個工具已登入，而且網路正常。（${detail}）`,
     io: (detail) => `無法讀取檔案：${detail}`,
   },
   unknownError: (detail) => `發生錯誤：${detail}`,
@@ -239,12 +302,25 @@ export function detectLanguage(languages: readonly string[]): Language {
 }
 
 /** For example "5 minutes ago". */
-export function timeAgo(at: string, t: Texts): string {
-  const minutes = Math.max(0, Math.round((Date.now() - Date.parse(at)) / 60_000))
+export function timeAgo(at: string | number, t: Texts): string {
+  const minutes = Math.max(0, Math.round((Date.now() - new Date(at).getTime()) / 60_000))
   const format = new Intl.RelativeTimeFormat(t.locale, { numeric: 'auto' })
   if (minutes < 60) return format.format(-minutes, 'minute')
   if (minutes < 60 * 24) return format.format(-Math.round(minutes / 60), 'hour')
   return format.format(-Math.round(minutes / 60 / 24), 'day')
+}
+
+/** Seconds since 1970 or an ISO date, for example as "Dec 27, 19:55". */
+export function resetTime(at: number | string, t: Texts): string {
+  const date = new Date(typeof at === 'number' ? at * 1000 : at)
+  if (Number.isNaN(date.getTime())) return String(at)
+  return new Intl.DateTimeFormat(t.locale, {
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(date)
 }
 
 export function describeError(error: unknown, t: Texts): string {

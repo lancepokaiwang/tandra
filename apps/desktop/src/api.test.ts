@@ -9,7 +9,7 @@ test('input that comes before the terminal is ready is sent afterwards, in order
     if (command === 'terminal_open') return new Promise((resolve) => (ready = resolve))
     calls.push([command, args])
   })
-  const terminal = openTerminal(1, 'shell', { cols: 80, rows: 24 }, () => {}, () => {})
+  const terminal = openTerminal(1, 'shell', undefined, { cols: 80, rows: 24 }, () => {}, () => {})
   terminal.write('\x1b[1;1R')
   terminal.write('ls')
   await new Promise((r) => setTimeout(r, 10))

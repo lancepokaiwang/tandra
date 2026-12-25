@@ -3,6 +3,7 @@ import { useLoaded } from '../hooks'
 import { describeError, timeAgo, type Texts, useTexts } from '../i18n'
 import { Avatar, Icon, type IconName } from './Icon'
 import { useMenu, usePathItems } from './Menu'
+import { type Usage, UsagePanel } from './Usage'
 
 export function Overview(props: {
   projects: Project[]
@@ -10,6 +11,7 @@ export function Overview(props: {
   live: Record<number, number>
   refresh: number
   activity: Activity[] | undefined
+  usage: Usage
   onSelect: (id: number) => void
   onTask: (project: number, task: number) => void
 }) {
@@ -54,6 +56,7 @@ export function Overview(props: {
           </section>
         ))}
       </div>
+      <UsagePanel usage={props.usage} />
       <div className="columns">
       <section aria-label={t.projects}>
         <h3>{t.projects}</h3>

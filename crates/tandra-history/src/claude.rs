@@ -1,0 +1,186 @@
+//! Claude Code: one file per conversation, in a folder named after the place
+//! where it was started.
+
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use memchr::memmem;
+use serde_json::Value;
+
+use crate::paths::Project;
+use crate::{Conversation, Origin, Tool, title};
+
+/// Longer folder names are cut here, and end with a hash.
+const NAME_LIMIT: usize = 200;
+
+/// What a file held when it had this time and size. Reading all of them takes
+/// long, and most never change again.
+#[derive(Default)]
+pub struct Cache(Mutex<HashMap<PathBuf, (SystemTime, u64, Session)>>);
+
+#[derive(Debug, Clone, Default)]
+struct Session {
+    /// Every folder it was in, in order.
+    folders: Vec<String>,
+    entrypoint: Option<String>,
+    title: Option<String>,
+    answered: bool,
+}
+
+pub fn list(home: &Path, project: &Project, cache: &Cache) -> Result<Vec<Conversation>, String> {
+    let folders = match fs::read_dir(home.join("projects")) {
+        Ok(folders) => folders,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    // Different paths can get the same name, so this is only a first choice.
+    let names: Vec<_> = project.folders().map(|folder| folder_name(&folder)).collect();
+    let mut found = Vec::new();
+    for folder in folders.flatten() {
+        let stored = folder.file_name().to_string_lossy().to_lowercase();
+        if !names.iter().any(|name| stored.starts_with(name)) {
+            continue;
+        }
+        for file in fs::read_dir(folder.path()).into_iter().flatten().flatten() {
+            // A file may be deleted or locked at any time.
+            let Some((session, conversation)) = conversation(&file.path(), cache) else { continue };
+            // It may have moved here from another folder, and may have been in
+            // others since.
+            let home = session.folders.iter().find(|f| same(&stored, &folder_name(f)));
+            let ours = match home {
+                Some(home) => project.holds(home),
+                None => names.iter().any(|name| same(&stored, name)),
+            };
+            if ours {
+                found.push(conversation);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// How Claude Code names the folder for conversations in `path`.
+fn folder_name(path: &str) -> String {
+    let units = path.trim_end_matches(['/', '\\']).encode_utf16().take(NAME_LIMIT);
+    units
+        .map(|unit| match u8::try_from(unit) {
+            Ok(byte) if byte.is_ascii_alphanumeric() => byte.to_ascii_lowercase() as char,
+            _ => '-',
+        })
+        .collect()
+}
+
+fn same(stored: &str, name: &str) -> bool {
+    if name.len() == NAME_LIMIT { stored.starts_with(name) } else { stored == name }
+}
+
+fn conversation(path: &Path, cache: &Cache) -> Option<(Session, Conversation)> {
+    if path.extension()? != "jsonl" {
+        return None;
+    }
+    let meta = fs::metadata(path).ok()?;
+    let changed = meta.modified().ok()?;
+    let session = remembered(path, changed, meta.len(), cache)?;
+    // Nothing was said in some files.
+    if session.title.is_none() && !session.answered {
+        return None;
+    }
+    let conversation = Conversation {
+        tool: Tool::Claude,
+        id: path.file_stem()?.to_str()?.to_owned(),
+        title: session.title.clone(),
+        at: changed.duration_since(UNIX_EPOCH).ok()?.as_millis().try_into().ok()?,
+        origin: match session.entrypoint.as_deref() {
+            Some("cli") => Origin::Terminal,
+            Some("claude-vscode") => Origin::Vscode,
+            Some("claude-desktop") => Origin::Desktop,
+            _ => Origin::Unknown,
+        },
+        resumable: true,
+    };
+    Some((session, conversation))
+}
+
+fn remembered(path: &Path, changed: SystemTime, size: u64, cache: &Cache) -> Option<Session> {
+    let lock = || cache.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((time, length, session)) = lock().get(path)
+        && (*time, *length) == (changed, size)
+    {
+        return Some(session.clone());
+    }
+    let session = read(path).ok()?;
+    lock().insert(path.to_owned(), (changed, size, session.clone()));
+    Some(session)
+}
+
+fn read(path: &Path) -> std::io::Result<Session> {
+    let mut session = Session::default();
+    let (mut custom, mut ai, mut first) = (None, None, None);
+    let mut lines = BufReader::new(File::open(path)?);
+    let mut line = Vec::new();
+    while {
+        line.clear();
+        lines.read_until(b'\n', &mut line)? > 0
+    } {
+        add_folders(&line, &mut session.folders);
+        session.answered = session.answered || has(&line, br#""role":"assistant""#);
+        // Most lines are long and say nothing else that is needed here.
+        let started = session.entrypoint.is_some() && first.is_some();
+        if started && !has(&line[..line.len().min(2000)], b"-title\"") {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_slice::<Value>(&line) else { continue };
+        let text = |key: &str| entry[key].as_str().map(ToOwned::to_owned);
+        session.entrypoint = session.entrypoint.or_else(|| text("entrypoint"));
+        match entry["type"].as_str() {
+            Some("custom-title") => custom = text("customTitle"),
+            Some("ai-title") => ai = text("aiTitle"),
+            Some("user") if first.is_none() => first = question(&entry),
+            _ => {}
+        }
+    }
+    session.title = [custom, ai, first].into_iter().flatten().find_map(|text| title(&text));
+    Ok(session)
+}
+
+fn has(line: &[u8], part: &[u8]) -> bool {
+    memmem::find(line, part).is_some()
+}
+
+/// Finds `"cwd":"..."` without reading the rest of the line. Quotes inside a
+/// text are escaped, so a text that mentions this does not match.
+fn add_folders(line: &[u8], folders: &mut Vec<String>) {
+    const KEY: &[u8] = br#""cwd":"#;
+    for at in memmem::find_iter(line, KEY) {
+        let value = serde_json::Deserializer::from_slice(&line[at + KEY.len()..]);
+        if let Some(Ok(folder)) = value.into_iter::<String>().next()
+            && !folders.contains(&folder)
+        {
+            folders.push(folder);
+        }
+    }
+}
+
+/// What the user wrote, without what the tool added around it.
+fn question(entry: &Value) -> Option<String> {
+    if entry["isMeta"] == true || entry["isSidechain"] == true {
+        return None;
+    }
+    let content = &entry["message"]["content"];
+    let blocks = content.as_array().into_iter().flatten().filter_map(|b| b["text"].as_str());
+    let mut texts = content.as_str().into_iter().chain(blocks);
+    texts.find(|text| !text.trim().is_empty() && !is_wrapped(text)).map(Into::into)
+}
+
+/// Claude Code's own tags have names like `command-name` or `ide_selection`,
+/// unlike a question that starts with `<div>`.
+fn is_wrapped(text: &str) -> bool {
+    let Some(tag) = text.trim_start().strip_prefix('<') else { return false };
+    let name: String =
+        tag.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect();
+    name.contains(['-', '_'])
+}

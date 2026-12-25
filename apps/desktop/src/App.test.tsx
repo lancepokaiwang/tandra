@@ -23,7 +23,13 @@ beforeEach(() => {
       path === '' ? [entry('src', true), entry(`only-in-${projectId}.md`)] : [entry('src/main.rs')],
     open_tasks: () => [],
     project_tasks: () => [],
+    project_conversations: () => [],
+    terminal_open: () => 1,
+    terminal_resize: () => null,
+    terminal_write: () => null,
+    terminal_close: () => null,
     recent_activity: () => [],
+    subscription_usage: () => [],
     project_changes: () => ({ branch: 'main', changes: [] }),
     project_file: () => ({ kind: 'text', text: 'hello\nworld\n', truncated: false }),
   }
@@ -490,4 +496,173 @@ test('a folder has no entry for VS Code, which would open the whole project', as
   await rightClick(await screen.findByRole('button', { name: 'src' }))
   expect(await screen.findByRole('menuitem', { name: '複製路徑' })).toBeTruthy()
   expect(screen.queryByRole('menuitem', { name: '用 VS Code 開啟' })).toBeNull()
+})
+
+test('the overview shows how much of each subscription is used', async () => {
+  answers.subscription_usage = ({ program }) => {
+    if (program === 'codex') throw { code: 'not_installed', detail: '' }
+    return [
+      { window: 'week', name: null, used: 83.4, resets_at: 1900000000 },
+      { window: 'five_hours', name: 'Big', used: null, resets_at: null },
+    ]
+  }
+  render(<App />)
+  const panel = within(await screen.findByRole('region', { name: '用量限制' }))
+  const claude = within(panel.getByRole('group', { name: 'Claude Code' }))
+  expect(await claude.findByText('已用 83%')).toBeTruthy()
+  expect(claude.getByRole('meter', { name: '每週' }).getAttribute('aria-valuenow')).toBe('83')
+  expect(claude.getByText(/重設$/)).toBeTruthy()
+  // Unknown is not the same as unused.
+  expect(claude.getByText('無法取得')).toBeTruthy()
+  expect(claude.getAllByRole('meter')).toHaveLength(1)
+  expect(within(panel.getByRole('group', { name: 'Codex' })).getByText('沒有安裝。')).toBeTruthy()
+})
+
+test('Antigravity is asked only on request, and the answer stays', async () => {
+  answers.subscription_usage = () => [{ window: 'week', name: null, used: 5, resets_at: null }]
+  render(<App />)
+  const asked = () => calls.filter(([c, a]) => c === 'subscription_usage' && a.program === 'antigravity')
+  const card = async () => within(await screen.findByRole('group', { name: 'Antigravity' }))
+  await (await card()).findByText('只在你按更新時查詢。')
+  expect(asked()).toHaveLength(0)
+  await click('更新 Antigravity')
+  expect(await (await card()).findByText('已用 5%')).toBeTruthy()
+  await openProject('one')
+  await click(/^總覽/)
+  expect((await card()).getByText('已用 5%')).toBeTruthy()
+  expect(asked()).toHaveLength(1)
+})
+
+test('an old answer stays on screen when an update fails', async () => {
+  answers.subscription_usage = () => [{ window: 'week', name: null, used: 5, resets_at: null }]
+  render(<App />)
+  const card = within(await screen.findByRole('group', { name: 'Claude Code' }))
+  await card.findByText('已用 5%')
+  answers.subscription_usage = () => {
+    throw { code: 'usage', detail: 'offline' }
+  }
+  await click('更新 Claude Code')
+  expect(await card.findByText(/^無法取得用量。.*offline/)).toBeTruthy()
+  expect(card.getByText('已用 5%')).toBeTruthy()
+})
+
+const chat = (tool: string, id: string, title: string | null, at: number, more = {}) => ({
+  tool, id, title, at, origin: 'terminal', resumable: true, ...more,
+})
+
+test('a project lists the conversations with all tools, newest first', async () => {
+  answers.project_conversations = () => [
+    { tool: 'claude', conversations: [chat('claude', 'a', 'Older', 1000)], error: null },
+    { tool: 'codex', conversations: [], error: 'no such table' },
+    { tool: 'antigravity', conversations: [chat('antigravity', 'b', null, 2000)], error: null },
+  ]
+  render(<App />)
+  await openProject('one')
+  expect(calls.some(([c]) => c === 'project_conversations')).toBe(false)
+  await click('對話')
+  const list = within(await screen.findByRole('list', { name: '對話' }))
+  const rows = list.getAllByRole('button').map((b) => b.textContent)
+  expect(rows[0]).toContain('沒有標題')
+  expect(rows[1]).toContain('Older')
+  expect(screen.getByRole('alert').textContent).toMatch(/無法讀取 Codex 的對話.*no such table/)
+})
+
+test('a conversation goes on in a terminal, and only once', async () => {
+  answers.project_conversations = () => [
+    { tool: 'codex', conversations: [chat('codex', 'id-1', 'Fix it', 1000)], error: null },
+  ]
+  render(<App />)
+  await openProject('one')
+  await click('對話')
+  await click(/Fix it/)
+  // Only looking at it starts nothing.
+  expect(calls.some(([c]) => c === 'terminal_open')).toBe(false)
+  await click('在終端機接續')
+  const opened = () => calls.filter(([c]) => c === 'terminal_open').map(([, a]) => a)
+  await waitFor(() => expect(opened()).toHaveLength(1))
+  expect(opened()[0]).toMatchObject({ projectId: 1, program: 'codex', resume: 'id-1' })
+  await click('在終端機接續')
+  expect(opened()).toHaveLength(1)
+})
+
+test('a conversation that has to be imported first says how', async () => {
+  answers.project_conversations = () => [
+    {
+      tool: 'antigravity',
+      conversations: [chat('antigravity', 'x', 'App', 1000, { origin: 'desktop', resumable: false })],
+      error: null,
+    },
+  ]
+  render(<App />)
+  await openProject('one')
+  await click('對話')
+  await click(/App/)
+  expect(await screen.findByText(/輸入 \/resume/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '在終端機接續' })).toBeNull()
+})
+
+test('the refresh button reads the conversations again at once', async () => {
+  render(<App />)
+  await openProject('one')
+  await click('對話')
+  const count = () => calls.filter(([c]) => c === 'project_conversations').length
+  await waitFor(() => expect(count()).toBe(1))
+  await click('重新整理')
+  await waitFor(() => expect(count()).toBe(2), { timeout: 500 })
+})
+
+test('the width of the file list can be changed, and stays', async () => {
+  const first = render(<App />)
+  await openProject('one')
+  const edge = () => screen.findByRole('separator', { name: '檔案清單的寬度' })
+  const width = async () => Number((await edge()).getAttribute('aria-valuenow'))
+  const before = await width()
+  ;(await edge()).focus()
+  await userEvent.keyboard('{ArrowRight}{ArrowRight}')
+  const after = await width()
+  expect(after).toBeGreaterThan(before)
+  await userEvent.keyboard('{ArrowLeft>40/}')
+  expect(await width()).toBe(200)
+  await userEvent.keyboard('{ArrowRight}')
+  const last = await width()
+  first.unmount()
+  render(<App />)
+  // The same in every project.
+  await openProject('two')
+  expect(await width()).toBe(last)
+  await userEvent.dblClick(await edge())
+  expect(await width()).toBe(before)
+  await click('收合檔案清單')
+  expect(screen.queryByRole('separator', { name: '檔案清單的寬度' })).toBeNull()
+})
+
+test('conversations can be grouped by tool, and stay that way', async () => {
+  answers.project_conversations = () => [
+    {
+      tool: 'claude',
+      conversations: [chat('claude', 'a', 'C1', 3000), chat('claude', 'b', 'C2', 1000)],
+      error: null,
+    },
+    { tool: 'codex', conversations: [chat('codex', 'c', 'X1', 2000)], error: null },
+    { tool: 'antigravity', conversations: [], error: null },
+  ]
+  const names = () =>
+    screen.getAllByRole('button', { name: /[CX]\d/ }).map((b) => b.textContent!.match(/[CX]\d/)![0])
+  const first = render(<App />)
+  await openProject('one')
+  await click('對話')
+  await screen.findByText('C1')
+  expect(names()).toEqual(['C1', 'X1', 'C2'])
+  await click('依平台')
+  expect(names()).toEqual(['C1', 'C2', 'X1'])
+  const list = (name: string) => screen.queryByRole('list', { name })
+  expect([list('Claude Code'), list('Codex')].every(Boolean)).toBe(true)
+  // No heading for a tool without conversations.
+  expect(list('Antigravity')).toBeNull()
+  first.unmount()
+  render(<App />)
+  await openProject('one')
+  await click('對話')
+  await screen.findByText('C1')
+  expect(names()).toEqual(['C1', 'C2', 'X1'])
 })
