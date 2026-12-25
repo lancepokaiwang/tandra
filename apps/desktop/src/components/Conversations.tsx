@@ -1,9 +1,11 @@
 import { type MouseEvent, useEffect, useRef } from 'react'
+import type { Now } from '../agents'
 import { type Conversation, copyText, listConversations, resumeCommand } from '../api'
 import { useLoaded } from '../hooks'
 import { describeError, timeAgo, useTexts } from '../i18n'
 import { keyOf } from '../panes'
 import { type ConversationOrder, useSettings } from '../settings'
+import { AgentState } from './Agents'
 import { Icon } from './Icon'
 import { useMenu } from './Menu'
 
@@ -18,6 +20,8 @@ export function Conversations(props: {
   refresh: number
   /** Changes when the user asks for a refresh, which happens at once. */
   asked: number
+  /** What the agents do now in this project. */
+  agents: Now[]
   /** The id of the one that is shown. */
   selected: string | undefined
   /** The keys of those that were deleted here. */
@@ -63,6 +67,7 @@ export function Conversations(props: {
     ])
   const row = (c: Conversation) => {
     const current = props.selected === c.id
+    const state = props.agents.find((a) => a.tool === c.tool && a.id === c.id)?.state
     return (
       <li key={`${c.tool} ${c.id}`}>
         <button
@@ -76,7 +81,7 @@ export function Conversations(props: {
             <Icon name={c.tool} size={13} />
           </span>
           <span className="name">{c.title ?? t.untitled}</span>
-          <small>{timeAgo(c.at, t)}</small>
+          {state && state !== 'idle' ? <AgentState state={state} /> : <small>{timeAgo(c.at, t)}</small>}
         </button>
       </li>
     )

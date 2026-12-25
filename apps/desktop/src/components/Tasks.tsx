@@ -1,4 +1,4 @@
-import type { Task } from '../api'
+import type { Subscription, Task } from '../api'
 import { describeError, timeAgo, useTexts } from '../i18n'
 import { Icon } from './Icon'
 
@@ -47,7 +47,10 @@ export function Tasks(props: {
   })
 }
 
-export function TaskView({ task }: { task: Task }) {
+const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
+
+export function TaskView(props: { task: Task; onHandOver: (task: Task, to: Subscription) => void }) {
+  const { task } = props
   const t = useTexts()
   const handoff = task.latest_handoff
   return (
@@ -60,6 +63,17 @@ export function TaskView({ task }: { task: Task }) {
           {t.updated} {timeAgo(task.updated_at, t)}
         </span>
       </p>
+      {task.status !== 'done' && (
+        <div className="hand-over" role="group" aria-label={t.handOverTo} title={t.handOverHint}>
+          <span>{t.handOverTo}</span>
+          {TOOLS.map((tool) => (
+            <button key={tool} onClick={() => props.onHandOver(task, tool)}>
+              <Icon name={tool} size={14} />
+              {t.programs[tool]}
+            </button>
+          ))}
+        </div>
+      )}
       {task.description && <p className="prose">{task.description}</p>}
       {handoff && (
         <section aria-label={t.latestHandoff}>

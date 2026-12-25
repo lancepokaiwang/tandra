@@ -4,6 +4,16 @@ import type { ConversationOrder, Palette } from './settings'
 
 const en = {
   locale: 'en',
+  languageName: 'English',
+  agentsNow: 'Agents',
+  noAgents: 'No agent is working. Those that ended a turn stay here for an hour.',
+  agentStates: { waiting: 'Needs your answer', busy: 'Working', idle: 'Turn ended' },
+  handOverTo: 'Hand over to',
+  handOverHint: 'Starts a new chat that takes over this task with its latest handoff.',
+  passOn: 'Hand over…',
+  passOnHint: 'This agent writes a handoff, and then the next one starts with it.',
+  noHandoff: (from: string, to: string) =>
+    `${from} did not write a handoff, so ${to} was not started. Is Tandra set up for ${from}?`,
   overview: 'Overview',
   waitingForYou: 'Waiting for you',
   inProgress: 'In progress',
@@ -292,6 +302,15 @@ export type Language = 'zh-TW' | 'en'
 
 const zhTW: Texts = {
   locale: 'zh-TW',
+  languageName: 'Traditional Chinese (Taiwan)',
+  agentsNow: 'AI 狀態',
+  noAgents: '目前沒有 AI 在工作。剛停下的會在這裡保留一小時。',
+  agentStates: { waiting: '等你回覆', busy: '執行中', idle: '已停下' },
+  handOverTo: '交接給',
+  handOverHint: '開啟新的聊天，依最新的交接內容接手這個任務。',
+  passOn: '交接…',
+  passOnHint: '由目前的 AI 寫下交接，再自動啟動下一個 AI 接手。',
+  noHandoff: (from, to) => `${from} 沒有寫下交接，所以沒有啟動 ${to}。請確認 ${from} 已經設定 Tandra。`,
   overview: '總覽',
   waitingForYou: '等你處理',
   inProgress: '進行中',

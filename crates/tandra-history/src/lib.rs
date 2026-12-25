@@ -7,12 +7,14 @@ mod antigravity;
 mod claude;
 mod codex;
 mod paths;
+mod sessions;
 mod tokens;
 
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+pub use sessions::{Running, Session, State, Watch};
 pub use tokens::{Ledger, Spent, Tokens};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

@@ -1,6 +1,8 @@
+import type { Now } from '../agents'
 import { type Activity, type Project, readChanges, type Task } from '../api'
 import { useLoaded } from '../hooks'
 import { describeError, timeAgo, type Texts, useTexts } from '../i18n'
+import { AgentsPanel } from './Agents'
 import { Avatar, Icon, type IconName } from './Icon'
 import { useMenu, usePathItems } from './Menu'
 import { type Usage, UsagePanel } from './Usage'
@@ -10,6 +12,8 @@ export function Overview(props: {
   tasks: { value?: Task[]; error?: unknown }
   live: Record<number, number>
   refresh: number
+  agents: Now[]
+  onAgent: (agent: Now) => void
   activity: Activity[] | undefined
   usage: Usage
   onSelect: (id: number) => void
@@ -34,6 +38,12 @@ export function Overview(props: {
           {describeError(props.tasks.error, t)}
         </p>
       )}
+      <AgentsPanel
+        agents={props.agents}
+        projects={props.projects}
+        refresh={props.refresh}
+        onOpen={props.onAgent}
+      />
       <div className="lanes">
         {lanes.map(({ status, title, empty }) => (
           <section key={status} className={`lane ${status}`} aria-label={title}>

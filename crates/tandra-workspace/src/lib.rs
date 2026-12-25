@@ -1,5 +1,6 @@
 //! What the desktop app does inside a project folder, without any UI code.
 
+mod agents;
 mod chat;
 mod conversation;
 mod editor;
@@ -8,6 +9,7 @@ mod git;
 mod terminal;
 mod usage;
 
+pub use agents::{ClaudeSession, claude_sessions};
 pub use chat::{Answer, ChatEvent, Chats};
 pub use conversation::delete_conversation;
 #[cfg(windows)]

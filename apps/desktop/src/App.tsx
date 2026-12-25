@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { addProject, listActivity, listOpenTasks, listProjects, type Project } from './api'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ended, type Local, merge, type Now } from './agents'
+import { addProject, listAgents, listActivity, listOpenTasks, listProjects, type Project } from './api'
 import { MenuProvider } from './components/Menu'
 import { Overview } from './components/Overview'
 import { type Place, ProjectList } from './components/ProjectList'
@@ -13,6 +14,8 @@ import { SettingsContext, useSettingsStore } from './settings'
 
 /** The overview asks git about every project, so it does that less often. */
 const OVERVIEW_MS = 5000
+/** Without the focus three times as long, which is still less than 10 s. */
+const AGENTS_MS = 2500
 
 export function App() {
   const [settings, changeSettings] = useSettingsStore()
@@ -30,8 +33,26 @@ export function App() {
   const tasks = useLoaded('tasks', refresh, listOpenTasks)
   const activity = useLoaded('activity', refresh, listActivity)
   const usage = useUsage(selected === null && !!projects?.length, refresh)
+  const [look] = useRefresh(true, AGENTS_MS)
+  const sessions = useLoaded('agents', look, listAgents)
+  const [local, setLocal] = useState<Record<number, Local[]>>({})
+  const agents = useMemo(() => merge(sessions.value ?? [], local), [sessions.value, local])
+  const before = useRef<Now[]>([])
+  const [news, setNews] = useState<number[]>([])
+  useEffect(() => {
+    const over = ended(before.current, agents).map((agent) => agent.project_id)
+    before.current = agents
+    const unseen = over.filter((id) => id !== selected || !document.hasFocus())
+    if (unseen.length > 0) setNews((ids) => [...new Set([...ids, ...unseen])])
+  }, [agents])
+  useEffect(() => {
+    const seen = () => setNews((ids) => (ids.some((id) => id === selected) ? ids.filter((id) => id !== selected) : ids))
+    seen()
+    window.addEventListener('focus', seen)
+    return () => window.removeEventListener('focus', seen)
+  }, [selected])
   /** The task that was clicked in the overview. A new object for each click. */
-  const [target, setTarget] = useState<{ project: number; task: number }>()
+  const [target, setTarget] = useState<{ project: number; task: number } | { project: number; agent: Now }>()
 
   const language =
     settings.language === 'system' ? detectLanguage(navigator.languages) : settings.language
@@ -49,6 +70,11 @@ export function App() {
   const openTask = (project: number, task: number) => {
     select(project)
     setTarget({ project, task })
+  }
+
+  const openAgent = (agent: Now) => {
+    select(agent.project_id)
+    setTarget({ project: agent.project_id, agent })
   }
 
   useEffect(() => {
@@ -87,6 +113,11 @@ export function App() {
     [],
   )
 
+  const tellLocal = useCallback(
+    (id: number, now: Local[]) => setLocal((all) => ({ ...all, [id]: now })),
+    [],
+  )
+
   return (
     <TextsContext value={t}>
       <SettingsContext value={settings}>
@@ -95,7 +126,12 @@ export function App() {
             <ProjectList
               projects={projects ?? []}
               selected={selected}
-              waiting={tasks.value?.filter((task) => task.status === 'waiting').length ?? 0}
+              waiting={
+                (tasks.value?.filter((task) => task.status === 'waiting').length ?? 0) +
+                agents.filter((agent) => agent.state === 'waiting').length
+              }
+              agents={agents}
+              news={news}
               live={live}
               onSelect={select}
               onAdd={add}
@@ -119,6 +155,8 @@ export function App() {
                   tasks={tasks}
                   live={live}
                   refresh={refresh}
+                  agents={agents}
+                  onAgent={openAgent}
                   activity={activity.value}
                   usage={usage}
                   onSelect={select}
@@ -136,7 +174,9 @@ export function App() {
                     target={target?.project === p.id ? target : undefined}
                     browse={settings.browse}
                     onSettings={changeSettings}
+                    agents={agents}
                     onLive={countLive}
+                    onLocal={tellLocal}
                     onError={setActionError}
                   />
                 ))}

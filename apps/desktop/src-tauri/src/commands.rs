@@ -1,16 +1,20 @@
 //! What the window may ask for. It names projects by id and files by their path
 //! inside the project, never by a full path.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tandra_core::{Activity, Project, Store, TaskWithHandoff, Work};
-use tandra_history::{Conversation, History, Homes, Ledger, Spent, Tool};
+use tandra_history::{
+    Conversation, History, Homes, Ledger, Running, Session, Spent, State as Doing, Tool, Watch,
+};
 use tandra_workspace::{
-    Answer, ChatEvent, Chats, Diff, Entry, GitStatus, Limit, Preview, Program, TerminalEvent,
-    Terminals, delete_conversation as delete_with_tool, git_diff, git_status, list_dir,
-    open_in_vscode, preview, show_in_file_manager, usage,
+    Answer, ChatEvent, Chats, ClaudeSession, Diff, Entry, GitStatus, Limit, Preview, Program,
+    TerminalEvent, Terminals, claude_sessions, delete_conversation as delete_with_tool, git_diff,
+    git_status, list_dir, open_in_vscode, preview, show_in_file_manager, usage,
 };
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
@@ -73,6 +77,46 @@ pub struct App {
     history: History,
     /// Only one at a time can bring it up to date.
     ledger: Mutex<()>,
+    agents: Mutex<Agents>,
+}
+
+/// What was found out about the sessions of all agents.
+#[derive(Default)]
+struct Agents {
+    watch: Watch,
+    claude: Vec<ClaudeSession>,
+    /// When Claude Code gave the last list.
+    answered: Option<Instant>,
+    /// When to ask it again, and what its records looked like the last time.
+    asked: Option<(Instant, HashMap<String, i64>)>,
+}
+
+impl Agents {
+    /// Takes the answer of Claude Code, and says when to ask again even without
+    /// a sign of news. If it fails once, what was known stays for a while.
+    fn hear(&mut self, answer: tandra_workspace::Result<Vec<ClaudeSession>>) -> Duration {
+        /// A program can end without a sign.
+        const AGAIN: Duration = Duration::from_secs(30);
+        const AFTER_FAILURE: Duration = Duration::from_secs(5);
+        const KEEP: Duration = Duration::from_secs(60);
+        match answer {
+            Ok(claude) => {
+                self.claude = claude;
+                self.answered = Some(Instant::now());
+                AGAIN
+            }
+            Err(tandra_workspace::Error::NotInstalled(_)) => {
+                self.claude.clear();
+                AGAIN
+            }
+            Err(_) => {
+                if self.answered.is_none_or(|at| at.elapsed() > KEEP) {
+                    self.claude.clear();
+                }
+                AFTER_FAILURE
+            }
+        }
+    }
 }
 
 impl App {
@@ -83,6 +127,7 @@ impl App {
             chats: Chats::default(),
             history: History::new(Homes::of_user()),
             ledger: Mutex::default(),
+            agents: Mutex::default(),
         }
     }
 
@@ -112,6 +157,36 @@ impl App {
             tasks.extend(store.list_tasks_with_handoff(project.id, false)?);
         }
         Ok(tasks)
+    }
+
+    /// What the agents do now in all projects. A tool that is not there or does
+    /// not answer has no sessions.
+    fn agents(&self) -> Result<Vec<Session>> {
+        let projects = self.store()?.list_projects()?;
+        let projects: Vec<_> = projects.into_iter().map(|p| (p.id, p.path.into())).collect();
+        let homes = self.history.homes();
+        let mut agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
+        let since = Watch::claude_since(homes);
+        let known = |(again, then): &(Instant, _)| Instant::now() < *again && *then == since;
+        if !agents.asked.as_ref().is_some_and(known) {
+            let wait = agents.hear(claude_sessions());
+            agents.asked = Some((Instant::now() + wait, since.clone()));
+        }
+        let claude: Vec<_> = agents
+            .claude
+            .iter()
+            .map(|session| Running {
+                id: session.id.clone(),
+                folder: session.folder.clone(),
+                state: match session {
+                    s if s.is_waiting() => Doing::Waiting,
+                    s if s.is_busy() => Doing::Busy,
+                    _ => Doing::Idle,
+                },
+                since: since.get(&session.id).copied().unwrap_or(session.started_at),
+            })
+            .collect();
+        Ok(agents.watch.sessions(homes, &projects, &claude))
     }
 
     /// What all models took, from the records that the tools keep.
@@ -304,6 +379,11 @@ pub fn work(app: State<App>, now: String) -> Result<Vec<Work>> {
     Ok(app.store()?.work(&now)?)
 }
 
+#[tauri::command]
+pub async fn agents(handle: AppHandle) -> Result<Vec<Session>> {
+    in_background(move || handle.state::<App>().agents()).await
+}
+
 /// The first time can take a while, because there may be many records.
 #[tauri::command]
 pub async fn tokens(handle: AppHandle) -> Result<Bill> {
@@ -424,6 +504,19 @@ mod tests {
 
     fn app(dir: &tempfile::TempDir) -> App {
         App::new(Store::open(&dir.path().join("data")))
+    }
+
+    #[test]
+    fn one_failure_does_not_hide_the_sessions_of_claude() {
+        let one = r#"[{"sessionId": "a", "cwd": "/web", "status": "waiting", "startedAt": 1}]"#;
+        let failure = || Err(tandra_workspace::Error::Usage("too slow".into()));
+        let mut agents = Agents::default();
+        let usual = agents.hear(Ok(serde_json::from_str(one).unwrap()));
+        assert!(agents.hear(failure()) < usual);
+        assert_eq!(agents.claude.len(), 1);
+        agents.answered = Instant::now().checked_sub(Duration::from_secs(61));
+        agents.hear(failure());
+        assert!(agents.claude.is_empty());
     }
 
     #[test]

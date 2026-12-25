@@ -38,6 +38,7 @@ beforeEach(() => {
     terminal_close: () => null,
     recent_activity: () => [],
     work: () => [],
+    agents: () => [],
     tokens: () => ({ spent: [], unread: 0 }),
     subscription_usage: () => [],
     project_changes: () => ({ branch: 'main', changes: [] }),
@@ -1212,4 +1213,142 @@ test('the bill is shared as a picture, without names of projects unless wanted',
   expect(seen).toHaveLength(2)
   expect(seen[1]).toContain('one')
   expect(dialog.queryByText('已儲存圖片。')).toBeNull()
+})
+
+const agent = (more: object) => ({ tool: 'claude', id: 'c1', project_id: 1, state: 'waiting', since: Date.now(), ...more })
+const toDo = (more: object) => ({
+  id: 7, project_id: 1, title: 'Fix it', description: '', status: 'in_progress', assignee: 'codex',
+  updated_at: '2026-12-25T00:00:00Z', latest_handoff: null, ...more,
+})
+
+test('the overview and the sidebar show which agent waits for the user', async () => {
+  answers.agents = () => [agent({}), agent({ tool: 'antigravity', id: 'g', project_id: 2, state: 'busy' })]
+  answers.project_conversations = () => [
+    { tool: 'claude', error: null, conversations: [{ tool: 'claude', id: 'c1', title: 'Login page', at: 1, origin: 'vscode', resumable: true }] },
+  ]
+  render(<App />)
+  const panel = within(await screen.findByRole('region', { name: 'AI 狀態' }))
+  const row = await panel.findByRole('button', { name: /Login page/ })
+  expect(row.textContent).toContain('等你回覆')
+  expect(panel.getByRole('button', { name: /two/ }).textContent).toContain('執行中')
+  const nav = within(screen.getByRole('navigation'))
+  expect(nav.getByRole('button', { name: /^one/ }).textContent).toContain('等你回覆')
+  expect(nav.getByRole('button', { name: /^總覽/ }).textContent).toContain('1')
+  // It leads to the conversations of the project, where the state is seen, too.
+  await userEvent.click(row)
+  const list = await screen.findByRole('list', { name: '對話' })
+  expect(within(list).getByRole('button', { name: /Login page/ }).textContent).toContain('等你回覆')
+})
+
+test('a chat that asks something shows in the sidebar at once', async () => {
+  render(<App />)
+  await newChat()
+  await say(READY)
+  await userEvent.type(await composer(), 'go{Enter}')
+  const place = () => within(screen.getByRole('navigation')).getByRole('button', { name: /^one/ }).textContent
+  await waitFor(() => expect(place()).toContain('執行中'))
+  await say({ type: 'ask', id: 'q', title: 'command', detail: 'rm x', choices: ['allow', 'deny'], always: [], questions: [] })
+  await waitFor(() => expect(place()).toContain('等你回覆'))
+})
+
+test('a task is handed to another agent with one click', async () => {
+  answers.project_tasks = () => [toDo({})]
+  render(<App />)
+  await openProject('one')
+  await click(/^任務/)
+  await click(/Fix it/)
+  await userEvent.click(within(screen.getByRole('group', { name: '交接給' })).getByRole('button', { name: 'Claude Code' }))
+  await waitFor(() => expect(sent('chat_send')).toHaveLength(1))
+  expect(sent('chat_open')[0]).toMatchObject({ projectId: 1, tool: 'claude', resume: null })
+  const text = sent('chat_send')[0]!.text as string
+  expect(text).toContain('#7 "Fix it"')
+  expect(text).toContain('claude-code')
+  expect(screen.getByRole('log', { name: /Claude Code/ })).toBeTruthy()
+})
+
+test('a finished task has nothing to hand over', async () => {
+  answers.project_tasks = () => [toDo({ status: 'done' })]
+  render(<App />)
+  await openProject('one')
+  await click(/^任務/)
+  await click(/Fix it/)
+  expect(screen.queryByRole('group', { name: '交接給' })).toBeNull()
+})
+
+test('a chat writes its handoff, and then the next agent starts', async () => {
+  const old = { id: 3, from: 'codex', to: 'antigravity', done: 'x', next: 'y', at: '2026-12-25T00:00:00Z' }
+  answers.project_tasks = () => [toDo({ latest_handoff: old })]
+  render(<App />)
+  await newChat()
+  await say(READY)
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '交接…' }).disabled).toBe(true)
+  await userEvent.type(await composer(), 'go{Enter}')
+  await say({ type: 'idle', error: null })
+  await click('交接…')
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Antigravity' }))
+  await waitFor(() => expect(sent('chat_send')).toHaveLength(2))
+  expect(sent('chat_send')[1]!.text).toContain('add_handoff')
+  expect(sent('chat_open')).toHaveLength(1)
+  answers.project_tasks = () => [toDo({ latest_handoff: { ...old, id: 4 } })]
+  await say({ type: 'idle', error: null })
+  await waitFor(() => expect(sent('chat_send')).toHaveLength(3))
+  expect(sent('chat_open')[1]).toMatchObject({ tool: 'antigravity' })
+  expect(sent('chat_send')[2]!.text).toContain('#7 "Fix it"')
+})
+
+test('without a handoff no other agent starts', async () => {
+  render(<App />)
+  await newChat()
+  await say(READY)
+  await userEvent.type(await composer(), 'go{Enter}')
+  await say({ type: 'idle', error: null })
+  await click('交接…')
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Claude Code' }))
+  await waitFor(() => expect(sent('chat_send')).toHaveLength(2))
+  await say({ type: 'idle', error: null })
+  expect((await screen.findByRole('alert')).textContent).toContain('沒有寫下交接')
+  expect(sent('chat_open')).toHaveLength(1)
+})
+
+/** A chat with a draft that is being handed to Antigravity. */
+const passingOn = async () => {
+  render(<App />)
+  await newChat()
+  await say(READY)
+  await userEvent.type(await composer(), 'go{Enter}')
+  await say({ type: 'idle', error: null })
+  await userEvent.type(await composer(), 'my draft')
+  await click('交接…')
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Antigravity' }))
+  await waitFor(() => expect(sent('chat_send')).toHaveLength(2))
+}
+const draft = async () => ((await composer()) as HTMLTextAreaElement).value
+
+test('handing a chat over keeps what is written but not sent', async () => {
+  await passingOn()
+  expect(await draft()).toBe('my draft')
+  await say({ type: 'unsent' })
+  expect(await draft()).toBe('my draft')
+})
+
+test('after a stop nobody takes over, and nothing is said about it', async () => {
+  answers.project_tasks = () => [toDo({})]
+  await passingOn()
+  const handoff = { id: 4, from: 'codex', to: 'antigravity', done: 'x', next: 'y', at: '2026-12-25T00:00:00Z' }
+  answers.project_tasks = () => [toDo({ latest_handoff: handoff })]
+  await click('停止')
+  await say({ type: 'idle', error: null })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(sent('chat_open')).toHaveLength(1)
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('a handoff of another agent does not count', async () => {
+  answers.project_tasks = () => [toDo({})]
+  await passingOn()
+  const handoff = { id: 4, from: 'claude-code', to: 'antigravity', done: 'x', next: 'y', at: '2026-12-25T00:00:00Z' }
+  answers.project_tasks = () => [toDo({ latest_handoff: handoff })]
+  await say({ type: 'idle', error: null })
+  expect((await screen.findByRole('alert')).textContent).toContain('沒有寫下交接')
+  expect(sent('chat_open')).toHaveLength(1)
 })

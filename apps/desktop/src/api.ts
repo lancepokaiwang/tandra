@@ -68,6 +68,18 @@ export type Limit = {
   resets_at: number | string | null
 }
 
+/** What an agent does now, wherever it runs. */
+export type Session = {
+  tool: Subscription
+  /** Of the conversation. */
+  id: string
+  project_id: number
+  /** `waiting` means that it needs an answer, `idle` that its turn is over. */
+  state: 'waiting' | 'busy' | 'idle'
+  /** Milliseconds since 1970. */
+  since: number
+}
+
 export type Conversation = {
   tool: Subscription
   id: string
@@ -309,6 +321,8 @@ export type Spent = {
 
 /** `unread` files could not be read, so their tokens are missing. */
 export type Tokens = { spent: Spent[]; unread: number }
+
+export const listAgents = () => invoke<Session[]>('agents')
 
 /** The window of the system asks where. False if the user cancels there. */
 export const savePicture = async (name: string, png: Blob) =>

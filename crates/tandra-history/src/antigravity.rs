@@ -11,10 +11,20 @@ pub const FOLDERS: [&str; 2] = ["antigravity", "antigravity-cli"];
 
 /// The folder of each conversation. Empty if that cannot be read.
 pub fn places(summaries: &Path) -> HashMap<String, String> {
+    folders(summaries, "")
+}
+
+/// The same, without those that another conversation has started.
+pub fn roots(summaries: &Path) -> HashMap<String, String> {
+    folders(summaries, "WHERE nesting_depth = 0")
+}
+
+fn folders(summaries: &Path, which: &str) -> HashMap<String, String> {
     let read = || -> rusqlite::Result<HashMap<_, _>> {
         let db = open_database(summaries)?;
-        let mut query =
-            db.prepare("SELECT conversation_id, workspace_uris FROM conversation_summaries")?;
+        let mut query = db.prepare(&format!(
+            "SELECT conversation_id, workspace_uris FROM conversation_summaries {which}"
+        ))?;
         let rows = query.query_map([], |row| {
             let uris: Option<String> = row.get(1)?;
             let uris: Vec<String> =

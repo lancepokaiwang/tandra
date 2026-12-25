@@ -1,3 +1,4 @@
+import type { Local } from '../agents'
 import { FitAddon } from '@xterm/addon-fit'
 import { type ITheme, Terminal as Xterm } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
@@ -12,7 +13,7 @@ import { useMenu } from './Menu'
 /** They are used in chats, but some things only work in a terminal. */
 const TOOLS: Program[] = ['claude', 'codex', 'antigravity']
 
-type Tab = { key: number; program: Program; resume?: string; ended: boolean }
+type Tab = { key: number; program: Program; resume?: string; ended: boolean; blocked?: boolean }
 
 export function Terminals(props: {
   projectId: number
@@ -23,6 +24,8 @@ export function Terminals(props: {
   onLive: (count: number) => void
   /** Gets the conversations that go on here: the tool and the id. */
   onConversations: (keys: string[]) => void
+  /** Gets the programs that need an answer. */
+  onBlocked: (programs: Local[]) => void
 }) {
   const { projectId, active, onLive } = props
   const t = useTexts()
@@ -70,6 +73,16 @@ export function Terminals(props: {
 
   const running = tabs.filter((tab) => !tab.ended).length
   useEffect(() => onLive(running), [onLive, running])
+  const block = (key: number, blocked: boolean) =>
+    setTabs((all) => all.map((tab) => (tab.key === key ? { ...tab, blocked } : tab)))
+  const { onBlocked } = props
+  useEffect(() => {
+    const blocked = tabs.flatMap(({ program, resume, ended, blocked }): Local[] =>
+      // Only Codex says so, also when it was started by hand in a shell.
+      blocked && !ended ? [{ tool: program === 'shell' ? 'codex' : program, id: resume ?? null, state: 'blocked' }] : [],
+    )
+    onBlocked(blocked)
+  }, [onBlocked, tabs])
   const { onConversations } = props
   useEffect(() => {
     const open = tabs.filter((tab) => tab.resume && !tab.ended)
@@ -153,6 +166,7 @@ export function Terminals(props: {
           resume={tab.resume}
           visible={active && tab.key === current}
           onEnd={() => end(tab.key)}
+          onBlock={(blocked) => block(tab.key, blocked)}
         />
       ))}
     </div>
@@ -165,6 +179,8 @@ function Screen(props: {
   resume: string | undefined
   visible: boolean
   onEnd: () => void
+  /** The program needs an answer, or not any more. */
+  onBlock: (blocked: boolean) => void
 }) {
   const t = useTexts()
   const element = useRef<HTMLDivElement>(null)
@@ -175,8 +191,8 @@ function Screen(props: {
   const openMenu = useMenu()
   const [error, setError] = useState<unknown>()
   // The program outlives many renders, so it reads these when it ends.
-  const latest = useRef({ t, onEnd: props.onEnd })
-  latest.current = { t, onEnd: props.onEnd }
+  const latest = useRef({ t, onEnd: props.onEnd, onBlock: props.onBlock })
+  latest.current = { t, onEnd: props.onEnd, onBlock: props.onBlock }
 
   useEffect(() => {
     const holder = element.current!
@@ -216,6 +232,12 @@ function Screen(props: {
       latest.current.onEnd()
     })
     xterm.onData((data) => terminal.write(data))
+    // Codex says like this what it does: `state=blocked:app=codex:kind=permission`.
+    xterm.parser.registerOscHandler(7501, (data) => {
+      const state = /^state=(\w+)/.exec(data)?.[1]
+      if (state && !closed) latest.current.onBlock(state === 'blocked')
+      return true
+    })
     xterm.onResize(({ cols, rows }) => terminal.resize(cols, rows))
     // With nothing selected, the next Ctrl+C interrupts the program again.
     const deselect = () => setTimeout(() => xterm.clearSelection())

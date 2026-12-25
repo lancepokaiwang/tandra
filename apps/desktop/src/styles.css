@@ -456,6 +456,96 @@ main {
   font-size: 14px;
   font-weight: 600;
 }
+/* What the agents do */
+.agent-state {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.agent-state::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.agent-state.waiting {
+  color: var(--amber);
+  font-weight: 600;
+}
+.agent-state.busy {
+  color: var(--accent);
+}
+.agent-state.busy::before {
+  animation: pulse 2s ease-out infinite;
+}
+.agent-state.idle {
+  color: var(--green);
+}
+.rail .agent-state {
+  position: absolute;
+  top: 1px;
+  right: 2px;
+  gap: 0;
+  font-size: 0;
+}
+.agents-now {
+  margin-bottom: 26px;
+}
+.agents-now ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.agents-now button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 14px;
+  border-radius: 12px;
+  text-align: left;
+}
+.agents-now button.waiting {
+  border-color: var(--amber);
+  background: var(--amber-soft);
+}
+.agents-now .agent-state {
+  min-width: 78px;
+}
+.agents-now strong {
+  overflow: hidden;
+  flex: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agents-now .project,
+.agents-now time {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+.hand-over {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0;
+}
+.hand-over > span {
+  color: var(--muted);
+}
+.hand-over button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .lanes {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));

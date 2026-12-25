@@ -38,6 +38,7 @@ fn main() {
             commands::delete_conversation,
             commands::recent_activity,
             commands::work,
+            commands::agents,
             commands::tokens,
             commands::save_picture,
             commands::subscription_usage,
