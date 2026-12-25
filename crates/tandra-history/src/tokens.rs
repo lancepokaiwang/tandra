@@ -1,8 +1,9 @@
 //! How many tokens each month took. The tools delete old conversations, so the
-//! sums are kept in a file of our own. Only numbers, names of models and
-//! folders go there, nothing that was said.
+//! sums are kept in a file of our own. Numbers, names of models, folders and
+//! paths of the records go there, and a number made from the id of each
+//! request, but nothing that was said.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -11,23 +12,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
 use memchr::memmem;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{Homes, Tool, antigravity, paths};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS files (
-    id INTEGER PRIMARY KEY,
-    tool TEXT NOT NULL,
-    name TEXT NOT NULL,
-    folder TEXT NOT NULL,
+    path TEXT PRIMARY KEY,
     modified INTEGER NOT NULL,
-    size INTEGER NOT NULL,
-    UNIQUE (tool, name)
-);
+    size INTEGER NOT NULL
+) WITHOUT ROWID;
+-- Only ever grows, whatever happens to the files.
 CREATE TABLE IF NOT EXISTS spent (
-    file INTEGER NOT NULL REFERENCES files(id),
+    tool TEXT NOT NULL,
+    folder TEXT NOT NULL,
     month TEXT NOT NULL,
     model TEXT NOT NULL,
     long INTEGER NOT NULL,
@@ -36,15 +35,12 @@ CREATE TABLE IF NOT EXISTS spent (
     cached INTEGER NOT NULL,
     write_short INTEGER NOT NULL,
     write_long INTEGER NOT NULL,
-    output INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS spent_by_file ON spent(file);
--- A conversation that goes on in a new file takes its messages along. They
--- count only for the first file.
-CREATE TABLE IF NOT EXISTS messages (
-    id TEXT PRIMARY KEY,
-    file INTEGER NOT NULL
+    output INTEGER NOT NULL,
+    PRIMARY KEY (tool, folder, month, model, long, fast)
 ) WITHOUT ROWID;
+-- What is in the sums already. The same request can be in several files, for
+-- example if a conversation goes on in a new one.
+CREATE TABLE IF NOT EXISTS requests (id INTEGER PRIMARY KEY);
 ";
 
 /// More would not be faster, and the computer has other things to do.
@@ -100,7 +96,7 @@ pub struct Spent {
 fn long_prompt(model: &str) -> i64 {
     if model.starts_with("claude-haiku-5-5") {
         100_000
-    } else if model.starts_with("gpt-") {
+    } else if model.starts_with("gpt-") && !model.ends_with("-mini") {
         272_000
     } else {
         i64::MAX
@@ -108,8 +104,8 @@ fn long_prompt(model: &str) -> i64 {
 }
 
 struct Request {
-    /// If the same one can be in several files.
-    id: Option<String>,
+    /// The same in every file that has it.
+    id: String,
     at: String,
     model: String,
     fast: bool,
@@ -118,17 +114,12 @@ struct Request {
 
 struct Source {
     tool: Tool,
-    /// Stays the same when the tool moves or packs the file.
-    name: String,
     path: PathBuf,
     /// If it is known before the file is read.
     folder: Option<String>,
     modified: i64,
     size: i64,
 }
-
-/// The time and size of each file when it was read, by tool and name.
-type Known = HashMap<(&'static str, String), (i64, i64)>;
 
 pub struct Ledger(Connection);
 
@@ -140,34 +131,32 @@ impl Ledger {
         Ok(Self(db))
     }
 
-    /// Reads the files that have changed. Those that are gone keep their sums.
-    pub fn update(&mut self, homes: &Homes) -> rusqlite::Result<()> {
+    /// Reads the files that have changed, and returns how many could not be.
+    pub fn update(&mut self, homes: &Homes) -> rusqlite::Result<usize> {
         let mut sources = claude_files(&homes.claude);
         sources.extend(codex_files(&homes.codex));
         sources.extend(antigravity_files(&homes.gemini));
         let known = self.known()?;
-        sources.retain(|s| {
-            known.get(&(name_of(s.tool), s.name.clone())) != Some(&(s.modified, s.size))
-        });
-        // The first file with a message is the one where it was sent.
+        sources.retain(|s| known.get(&*s.path.to_string_lossy()) != Some(&(s.modified, s.size)));
+        // The first file with a request is the one where it was sent.
         sources.sort_by_key(|s| s.modified);
         let read = read_all(&sources);
         let tx = self.0.transaction()?;
+        let mut failed = 0;
         for (source, found) in sources.iter().zip(read) {
-            // It may be locked or half gone. The next time may go better.
-            if let Some((folder, requests)) = found {
-                store(&tx, source, &folder, requests)?;
+            match found {
+                Some((folder, requests)) => store(&tx, source, &folder, requests)?,
+                // The next time may go better. Those that are gone are no loss.
+                None => failed += usize::from(source.path.exists()),
             }
         }
-        tx.commit()
+        tx.commit()?;
+        Ok(failed)
     }
 
-    fn known(&self) -> rusqlite::Result<Known> {
-        let mut query = self.0.prepare("SELECT tool, name, modified, size FROM files")?;
-        let rows = query.query_map([], |row| {
-            let tool = name_of(tool_of(&row.get::<_, String>(0)?));
-            Ok(((tool, row.get(1)?), (row.get(2)?, row.get(3)?)))
-        })?;
+    fn known(&self) -> rusqlite::Result<HashMap<String, (i64, i64)>> {
+        let mut query = self.0.prepare("SELECT path, modified, size FROM files")?;
+        let rows = query.query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?;
         rows.collect()
     }
 
@@ -178,9 +167,9 @@ impl Ledger {
         // Of a project inside another one, the inner one counts.
         projects.sort_by_key(|(.., path)| std::cmp::Reverse(path.as_os_str().len()));
         let mut query = self.0.prepare(
-            "SELECT tool, folder, month, model, long, fast, SUM(input), SUM(cached),
-                    SUM(write_short), SUM(write_long), SUM(output)
-             FROM spent JOIN files ON files.id = spent.file GROUP BY 1, 2, 3, 4, 5, 6",
+            "SELECT tool, folder, month, model, long, fast, input, cached,
+                    write_short, write_long, output
+             FROM spent",
         )?;
         let mut owners: HashMap<String, Option<i64>> = HashMap::new();
         type Key = (String, Option<i64>, String, String, bool, bool);
@@ -262,39 +251,35 @@ fn store(
     folder: &str,
     requests: Vec<Request>,
 ) -> rusqlite::Result<()> {
-    let file: i64 = db.query_row(
-        "INSERT INTO files (tool, name, folder, modified, size) VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT (tool, name) DO UPDATE
-         SET folder = excluded.folder, modified = excluded.modified, size = excluded.size
-         RETURNING id",
-        params![name_of(source.tool), source.name, folder, source.modified, source.size],
-        |row| row.get(0),
+    db.execute(
+        "INSERT OR REPLACE INTO files VALUES (?1, ?2, ?3)",
+        params![source.path.to_string_lossy(), source.modified, source.size],
     )?;
-    db.execute("DELETE FROM spent WHERE file = ?1", [file])?;
-    let mut claim =
-        db.prepare_cached("INSERT OR IGNORE INTO messages (id, file) VALUES (?1, ?2)")?;
-    let mut owner = db.prepare_cached("SELECT file FROM messages WHERE id = ?1")?;
+    let mut claim = db.prepare_cached("INSERT OR IGNORE INTO requests VALUES (?1)")?;
     let mut month = db.prepare_cached("SELECT strftime('%Y-%m', ?1, 'localtime')")?;
     let mut sums: HashMap<_, Tokens> = HashMap::new();
     for request in requests {
-        if let Some(id) = &request.id {
-            claim.execute(params![id, file])?;
-            let owner: Option<i64> = owner.query_row([id], |row| row.get(0)).optional()?;
-            if owner != Some(file) {
-                continue;
-            }
+        let at: Option<String> = month.query_row([&request.at], |row| row.get(0))?;
+        let Some(at) = at else { continue };
+        if claim.execute([number(&request.id)])? == 0 {
+            continue;
         }
-        let month: Option<String> = month.query_row([&request.at], |row| row.get(0))?;
-        let Some(month) = month else { continue };
         let long = request.tokens.prompt() > long_prompt(&request.model);
-        let sum = sums.entry((month, request.model, long, request.fast)).or_default();
-        sum.add(request.tokens);
+        sums.entry((at, request.model, long, request.fast)).or_default().add(request.tokens);
     }
-    let mut insert =
-        db.prepare_cached("INSERT INTO spent VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)")?;
+    let mut add = db.prepare_cached(
+        "INSERT INTO spent VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+         ON CONFLICT DO UPDATE SET
+             input = input + excluded.input,
+             cached = cached + excluded.cached,
+             write_short = write_short + excluded.write_short,
+             write_long = write_long + excluded.write_long,
+             output = output + excluded.output",
+    )?;
     for ((month, model, long, fast), t) in sums {
-        insert.execute(params![
-            file,
+        add.execute(params![
+            name_of(source.tool),
+            folder,
             month,
             model,
             long,
@@ -309,6 +294,16 @@ fn store(
     Ok(())
 }
 
+/// FNV-1a, which gives the same number in every version of Tandra. Among a
+/// million requests, two get the same one once in tens of millions of times.
+fn number(id: &str) -> i64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in id.bytes() {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    hash.cast_signed()
+}
+
 /// Every file below `folder`.
 fn walk(folder: &Path, found: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -321,28 +316,20 @@ fn walk(folder: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-fn source(tool: Tool, name: String, path: PathBuf) -> Option<Source> {
+fn source(tool: Tool, path: PathBuf) -> Option<Source> {
     let about = path.metadata().ok()?;
     let modified = about.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     let modified = i64::try_from(modified.as_millis()).ok()?;
     let size = i64::try_from(about.len()).ok()?;
-    Some(Source { tool, name, path, folder: None, modified, size })
+    Some(Source { tool, path, folder: None, modified, size })
 }
 
 /// `projects/<folder>/<conversation>.jsonl`, and more below for subagents.
 fn claude_files(home: &Path) -> Vec<Source> {
-    let mut sources = Vec::new();
-    for folder in fs::read_dir(home.join("projects")).into_iter().flatten().flatten() {
-        let folder = folder.path();
-        let mut files = Vec::new();
-        walk(&folder, &mut files);
-        files.retain(|file| file.extension().is_some_and(|e| e == "jsonl"));
-        sources.extend(files.into_iter().filter_map(|file| {
-            let name = file.strip_prefix(&folder).ok()?.to_string_lossy().replace('\\', "/");
-            source(Tool::Claude, name, file)
-        }));
-    }
-    sources
+    let mut files = Vec::new();
+    walk(&home.join("projects"), &mut files);
+    files.retain(|file| file.extension().is_some_and(|e| e == "jsonl"));
+    files.into_iter().filter_map(|file| source(Tool::Claude, file)).collect()
 }
 
 /// Old ones are packed, and may be moved to the archive.
@@ -350,46 +337,42 @@ fn codex_files(home: &Path) -> Vec<Source> {
     let mut files = Vec::new();
     walk(&home.join("sessions"), &mut files);
     walk(&home.join("archived_sessions"), &mut files);
-    let mut names = HashSet::new();
-    let found = files.into_iter().filter_map(|file| {
-        let name = file.file_name()?.to_string_lossy().into_owned();
-        let name = name.strip_suffix(".zst").unwrap_or(&name).strip_suffix(".jsonl")?;
-        names.insert(name.to_owned()).then(|| source(Tool::Codex, name.to_owned(), file))?
-    });
-    found.collect()
+    let ours = |file: &PathBuf| {
+        let name = file.to_string_lossy();
+        name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")
+    };
+    files.into_iter().filter(ours).filter_map(|file| source(Tool::Codex, file)).collect()
 }
 
 /// One database for each conversation.
 fn antigravity_files(home: &Path) -> Vec<Source> {
-    let mut sources: HashMap<String, Source> = HashMap::new();
+    let mut sources = Vec::new();
     for folder in antigravity::FOLDERS {
         let folder = home.join(folder);
         let places = antigravity::places(&folder.join("conversation_summaries.db"));
         for file in fs::read_dir(folder.join("conversations")).into_iter().flatten().flatten() {
             let file = file.path();
-            let Some(name) = file.file_stem().map(|name| name.to_string_lossy().into_owned())
-            else {
-                continue;
-            };
             if file.extension().is_none_or(|e| e != "db") {
                 continue;
             }
+            let place = places.get(&name(&file)).cloned();
             // What is new may be in the log beside it.
             let mut log = file.as_os_str().to_owned();
             log.push("-wal");
-            let log = source(Tool::Antigravity, String::new(), log.into());
-            let Some(mut found) = source(Tool::Antigravity, name.clone(), file) else { continue };
-            if let Some(log) = log {
+            let Some(mut found) = source(Tool::Antigravity, file) else { continue };
+            if let Some(log) = source(Tool::Antigravity, log.into()) {
                 found.modified = found.modified.max(log.modified);
                 found.size += log.size;
             }
-            found.folder = places.get(&name).cloned();
-            if sources.get(&name).is_none_or(|other| other.modified < found.modified) {
-                sources.insert(name, found);
-            }
+            found.folder = place;
+            sources.push(found);
         }
     }
-    sources.into_values().collect()
+    sources
+}
+
+fn name(file: &Path) -> String {
+    file.file_stem().unwrap_or_default().to_string_lossy().into_owned()
 }
 
 /// Calls `each` with every line that holds one of the `words`.
@@ -470,7 +453,7 @@ fn read_claude(path: &Path) -> io::Result<(String, Vec<Request>)> {
         let written = usage.cache_creation_input_tokens.unwrap_or(0);
         let hour = usage.cache_creation.and_then(|w| w.ephemeral_1h_input_tokens).unwrap_or(0);
         let request = Request {
-            id: Some(id.clone()),
+            id: format!("claude {id}"),
             at,
             model,
             fast: usage.speed.as_deref() == Some("fast"),
@@ -551,6 +534,8 @@ fn read_codex(path: &Path) -> io::Result<(String, Vec<Request>)> {
                 if total.as_ref() == Some(&info.total_token_usage) {
                     return;
                 }
+                let sum =
+                    info.total_token_usage.input_tokens + info.total_token_usage.output_tokens;
                 total = Some(info.total_token_usage);
                 if line.ordinal.is_some_and(|ordinal| ordinal < start) {
                     return;
@@ -558,7 +543,9 @@ fn read_codex(path: &Path) -> io::Result<(String, Vec<Request>)> {
                 let last = info.last_token_usage;
                 let written = last.cache_write_input_tokens;
                 requests.push(Request {
-                    id: None,
+                    // Copies keep both. The name of the file is no help, because
+                    // they are in another one.
+                    id: format!("codex {at} {sum}"),
                     at,
                     model: model.clone().unwrap_or("unknown".into()),
                     fast: false,
@@ -641,6 +628,9 @@ fn usage(message: &[u8]) -> io::Result<Usage> {
     Ok(usage)
 }
 
+/// The status of a step.
+const DONE: i64 = 3;
+
 fn read_antigravity(source: &Source) -> io::Result<(String, Vec<Request>)> {
     let read = || -> rusqlite::Result<_> {
         let db = crate::open_database(&source.path)?;
@@ -649,7 +639,11 @@ fn read_antigravity(source: &Source) -> io::Result<(String, Vec<Request>)> {
         };
         Ok((
             blobs("SELECT data FROM gen_metadata WHERE data IS NOT NULL ORDER BY idx")?,
-            blobs("SELECT metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx")?,
+            db.prepare(
+                "SELECT idx, status, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<(i64, i64, Vec<u8>)>>>()?,
         ))
     };
     let (answers, steps) = read().map_err(io::Error::other)?;
@@ -665,18 +659,24 @@ fn read_antigravity(source: &Source) -> io::Result<(String, Vec<Request>)> {
         }
     }
     let mut requests = Vec::new();
-    for step in &steps {
+    let name = name(&source.path);
+    for (place, status, step) in &steps {
         let time = field(step, 1).1.first().and_then(|time| field(time, 1).0.first().copied());
         for part in field(step, 9).1 {
             let usage = usage(part)?;
             let Some(time) = time else { return Err(io::Error::other("a step has no time")) };
+            let model = models.get_mut(&usage).and_then(Vec::pop);
+            // Until it is finished, its numbers may still change.
+            if model.is_none() && *status != DONE {
+                continue;
+            }
             let [input, output, cached, ..] = usage;
             requests.push(Request {
-                id: None,
+                id: format!("antigravity {name} {place} {time}"),
                 // The Julian day, which SQLite reads like any other time.
                 #[allow(clippy::cast_precision_loss)]
                 at: (time as f64 / 86400.0 + 2_440_587.5).to_string(),
-                model: models.get_mut(&usage).and_then(Vec::pop).unwrap_or("unknown".into()),
+                model: model.unwrap_or("unknown".into()),
                 fast: false,
                 tokens: Tokens { input, cached, output, ..Tokens::default() },
             });

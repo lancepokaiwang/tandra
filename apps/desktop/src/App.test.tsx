@@ -37,7 +37,7 @@ beforeEach(() => {
     terminal_close: () => null,
     recent_activity: () => [],
     work: () => [],
-    tokens: () => [],
+    tokens: () => ({ spent: [], unread: 0 }),
     subscription_usage: () => [],
     project_changes: () => ({ branch: 'main', changes: [] }),
     project_file: () => ({ kind: 'text', text: 'hello\nworld\n', truncated: false }),
@@ -1088,11 +1088,14 @@ const spent = (more: object) => ({
 })
 
 test('the bill adds up by project, and leaves out what has no price', async () => {
-  answers.tokens = () => [
-    spent({ output: 1_000_000 }),
-    spent({ tool: 'codex', project_id: null, model: 'codex-auto-review', input: 5_000_000 }),
-    spent({ month: '2026-11', input: 1_000_000 }),
-  ]
+  answers.tokens = () => ({
+    unread: 0,
+    spent: [
+      spent({ output: 1_000_000 }),
+      spent({ tool: 'codex', project_id: null, model: 'codex-auto-review', input: 5_000_000 }),
+      spent({ month: '2026-11', input: 1_000_000 }),
+    ],
+  })
   render(<App />)
   await click('統計與帳單')
   const bill = await screen.findByRole('region', { name: 'AI 帳單' })
@@ -1100,12 +1103,16 @@ test('the bill adds up by project, and leaves out what has no price', async () =
   expect(within(bill).getByRole('region', { name: 'one' }).textContent).toMatch(/^one\$20\.00/)
   expect(within(bill).getByRole('region', { name: '其他資料夾' }).textContent).toContain('未定價')
   expect(text()).toContain('合計$20.00')
-  expect(text()).toContain('不含價格不明的模型：codex-auto-review')
+  expect(text()).toContain('不含單價表裡沒有價格的模型：codex-auto-review')
   expect(text()).toContain('Antigravity無資料')
   expect(text()).toContain('僅供娛樂，非真實帳單')
   // A price of one's own.
   await userEvent.click(within(bill).getByText('單價表'))
   await userEvent.type(within(bill).getByLabelText('codex-auto-review 輸入'), '2')
+  // The other prices are not zero, but still not known.
+  expect(text()).toContain('合計$20.00')
+  await userEvent.type(within(bill).getByLabelText('codex-auto-review 快取'), '0')
+  await userEvent.type(within(bill).getByLabelText('codex-auto-review 輸出'), '0')
   expect(text()).toContain('合計$30.00')
   const input = within(bill).getByLabelText('codex-auto-review 輸入')
   await userEvent.clear(input)
@@ -1137,13 +1144,16 @@ test('the statistics add up by project and by agent', async () => {
 })
 
 test('the bill has a sum for each project and each series of models', async () => {
-  answers.tokens = () => [
-    spent({ output: 100_000 }),
-    spent({ project_id: 2, output: 1_000_000 }),
-    spent({ project_id: 2, model: 'claude-opus-5', output: 1_000_000 }),
-    spent({ project_id: 2, model: 'claude-sonnet-5-6', output: 1_000_000 }),
-    spent({ project_id: 2, model: 'claude-odd-1', output: 1_000_000 }),
-  ]
+  answers.tokens = () => ({
+    unread: 0,
+    spent: [
+      spent({ output: 100_000 }),
+      spent({ project_id: 2, output: 1_000_000 }),
+      spent({ project_id: 2, model: 'claude-opus-5', output: 1_000_000 }),
+      spent({ project_id: 2, model: 'claude-sonnet-5-6', output: 1_000_000 }),
+      spent({ project_id: 2, model: 'claude-odd-1', output: 1_000_000 }),
+    ],
+  })
   render(<App />)
   await click('統計與帳單')
   const bill = await screen.findByRole('region', { name: 'AI 帳單' })
@@ -1156,4 +1166,15 @@ test('the bill has a sum for each project and each series of models', async () =
   expect(within(row('Claude Opus')).getByText('claude-opus-5').closest('p')!.textContent).toContain('$25.00')
   expect(row('Claude Sonnet').textContent).toContain('$10.00')
   expect(row('Claude Odd').textContent).toContain('未定價')
+})
+
+test('the statistics do not wait for the tokens, and missing files are told', async () => {
+  let answer: (value: unknown) => void = () => {}
+  answers.tokens = () => new Promise((resolve) => (answer = resolve))
+  render(<App />)
+  await click('統計與帳單')
+  await screen.findByRole('region', { name: '統計' })
+  expect(screen.queryByRole('region', { name: 'AI 帳單' })).toBeNull()
+  answer({ spent: [], unread: 2 })
+  expect((await screen.findByRole('region', { name: 'AI 帳單' })).textContent).toContain('有 2 個紀錄檔讀不到')
 })

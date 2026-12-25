@@ -57,6 +57,13 @@ impl From<Project> for ProjectView {
     }
 }
 
+#[derive(Debug, Serialize)]
+pub struct Bill {
+    spent: Vec<Spent>,
+    /// How many files could not be read, so that their tokens are missing.
+    unread: usize,
+}
+
 pub struct App {
     /// A store that cannot be opened is reported in the window.
     store: Result<Mutex<Store>>,
@@ -107,13 +114,13 @@ impl App {
     }
 
     /// What all models took, from the records that the tools keep.
-    fn tokens(&self, ledger: &Path) -> Result<Vec<Spent>> {
+    fn tokens(&self, ledger: &Path) -> Result<Bill> {
         let projects = self.store()?.list_projects()?;
         let projects: Vec<_> = projects.into_iter().map(|p| (p.id, p.path.into())).collect();
         let _one = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
         let spent = Ledger::open(ledger).and_then(|mut ledger| {
-            ledger.update(self.history.homes())?;
-            ledger.spent(&projects)
+            let unread = ledger.update(self.history.homes())?;
+            Ok(Bill { spent: ledger.spent(&projects)?, unread })
         });
         spent.map_err(|e| CommandError { code: "tokens", detail: e.to_string() })
     }
@@ -298,7 +305,7 @@ pub fn work(app: State<App>, now: String) -> Result<Vec<Work>> {
 
 /// The first time can take a while, because there may be many records.
 #[tauri::command]
-pub async fn tokens(handle: AppHandle) -> Result<Vec<Spent>> {
+pub async fn tokens(handle: AppHandle) -> Result<Bill> {
     let ledger = tandra_core::default_data_dir()?.join("tokens.db");
     in_background(move || handle.state::<App>().tokens(&ledger)).await
 }

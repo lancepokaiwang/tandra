@@ -182,8 +182,10 @@ fn antigravity(setup: &Setup, output: u16) {
     let file = home.join("conversations/a.db");
     let _ = fs::remove_file(&file);
     let db = Connection::open(file).unwrap();
-    db.execute_batch("CREATE TABLE steps (idx, metadata); CREATE TABLE gen_metadata (idx, data)")
-        .unwrap();
+    db.execute_batch(
+        "CREATE TABLE steps (idx, status, metadata); CREATE TABLE gen_metadata (idx, data)",
+    )
+    .unwrap();
     let usage = message(&[], &[(2, 300), (3, output), (5, 9000), (9, 30), (10, 10)]);
     let answer = message(&[(4, &usage), (19, b"gemini-4-neon")], &[]);
     db.execute("INSERT INTO gen_metadata VALUES (0, ?1)", [message(&[(1, &answer)], &[])]).unwrap();
@@ -192,7 +194,7 @@ fn antigravity(setup: &Setup, output: u16) {
     let checkpoint = message(&[], &[(2, 5), (3, 1), (9, 1)]);
     for (i, usage) in [(0, &usage), (1, &checkpoint)] {
         let step = message(&[(1, &time), (9, usage)], &[]);
-        db.execute("INSERT INTO steps VALUES (?1, ?2)", params![i, step]).unwrap();
+        db.execute("INSERT INTO steps VALUES (?1, 3, ?2)", params![i, step]).unwrap();
     }
 }
 
@@ -221,4 +223,40 @@ fn antigravity_numbers_that_do_not_add_up_are_left_out() {
     let mut setup = Setup::new();
     antigravity(&setup, 41);
     assert_eq!(setup.spent(), []);
+}
+
+#[test]
+fn copies_of_a_file_do_not_push_each_other_out() {
+    let mut setup = Setup::new();
+    let a = answer("a", "claude-opus-5-6", [1, 0, 0, 0, 0]);
+    let b = answer("b", "claude-opus-5-6", [2, 0, 0, 0, 0]);
+    let c = answer("c", "claude-opus-5-6", [4, 0, 0, 0, 0]);
+    setup.write("claude/projects/old/one.jsonl", &format!("{a}{b}"));
+    setup.write("claude/projects/new/one.jsonl", &format!("{a}{c}"));
+    for _ in 0..3 {
+        assert_eq!(setup.spent()[0].tokens.input, 7);
+    }
+}
+
+#[test]
+fn a_file_that_shrinks_keeps_its_sums() {
+    let mut setup = Setup::new();
+    let a = answer("a", "claude-opus-5-6", [1, 0, 0, 0, 0]);
+    setup.write("claude/projects/p/one.jsonl", &a);
+    let text = meta("/work/web", 0) + &count(1, [5, 0, 0], 5);
+    setup.write("codex/sessions/rollout-x.jsonl", &text);
+    let before = setup.spent();
+    assert_eq!(before.len(), 2);
+    setup.write("claude/projects/p/one.jsonl", "");
+    setup.write("codex/sessions/rollout-x.jsonl", &meta("/work/web", 0));
+    assert_eq!(setup.spent(), before);
+}
+
+#[test]
+fn files_that_cannot_be_read_are_counted() {
+    let mut setup = Setup::new();
+    antigravity(&setup, 41);
+    assert_eq!(setup.ledger.update(&setup.homes).unwrap(), 1);
+    antigravity(&setup, 40);
+    assert_eq!(setup.ledger.update(&setup.homes).unwrap(), 0);
 }

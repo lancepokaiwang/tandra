@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useState } from 'react'
-import { type Agent, type Project, readTokens, readWork, type Spent, type Subscription, type Work } from '../api'
+import { type Agent, type Project, readTokens, readWork, type Spent, type Subscription, type Tokens, type Work } from '../api'
 import { describeError, type Texts, useTexts } from '../i18n'
 import {
   modelName,
@@ -8,6 +8,7 @@ import {
   type Prices,
   PRICES_AT,
   series,
+  shownPrice,
   sum,
   useOwnPrices,
 } from '../prices'
@@ -20,18 +21,17 @@ const WEEKS = 8
 export function Report({ projects }: { projects: Project[] }) {
   const t = useTexts()
   const [work, setWork] = useState<Work[]>()
-  const [spent, setSpent] = useState<Spent[]>()
+  const [tokens, setTokens] = useState<Tokens>()
   const [errors, setErrors] = useState<{ work?: unknown; spent?: unknown }>({})
   const [loading, setLoading] = useState(false)
   const load = useCallback(async () => {
     setLoading(true)
-    const [work, spent] = await Promise.allSettled([readWork(), readTokens()])
-    if (work.status === 'fulfilled') setWork(work.value)
-    if (spent.status === 'fulfilled') setSpent(spent.value)
-    setErrors({
-      work: work.status === 'rejected' ? work.reason : undefined,
-      spent: spent.status === 'rejected' ? spent.reason : undefined,
-    })
+    setErrors({})
+    // The tokens can take much longer.
+    await Promise.all([
+      readWork().then(setWork, (work) => setErrors((all) => ({ ...all, work }))),
+      readTokens().then(setTokens, (spent) => setErrors((all) => ({ ...all, spent }))),
+    ])
     setLoading(false)
   }, [])
   useEffect(() => {
@@ -58,7 +58,7 @@ export function Report({ projects }: { projects: Project[] }) {
         </div>
         <div>
           {problem(errors.spent)}
-          {spent ? <Bill spent={spent} projects={projects} /> : loading && <p className="hint">{t.countingTokens}</p>}
+          {tokens ? <Bill {...tokens} projects={projects} /> : loading && <p className="hint">{t.countingTokens}</p>}
         </div>
       </div>
     </section>
@@ -163,7 +163,7 @@ function Weeks({ work }: { work: Work[] }) {
 
 const MILK_TEA = 2
 
-function Bill({ spent, projects }: { spent: Spent[]; projects: Project[] }) {
+function Bill({ spent, unread, projects }: Tokens & { projects: Project[] }) {
   const t = useTexts()
   const [own, changePrice] = useOwnPrices()
   const months = [...new Set(spent.map((s) => s.month))].sort().reverse()
@@ -221,6 +221,7 @@ function Bill({ spent, projects }: { spent: Spent[]; projects: Project[] }) {
           <span>{money.format(total)}</span>
         </p>
         {unknown.length > 0 && <p className="fine">{t.withoutPrice(unknown.map((model) => label(model, t)).join(', '))}</p>}
+        {unread > 0 && <p className="fine">{t.unreadFiles(unread)}</p>}
         {total >= MILK_TEA && <p className="joke">{t.milkTea(Math.floor(total / MILK_TEA))}</p>}
         <div className="barcode" aria-hidden="true" />
         <footer>
@@ -313,11 +314,11 @@ function Lines(props: {
 function PriceRow(props: {
   model: string
   own: Prices
-  onChange: (model: string, price: Price | undefined) => void
+  onChange: (model: string, price: Partial<Price> | undefined) => void
 }) {
   const t = useTexts()
   const { model, own } = props
-  const price = priceOf(model, own)
+  const price = shownPrice(model, own)
   const fields = [
     ['input', t.priceInput],
     ['cached', t.priceCached],
@@ -330,10 +331,8 @@ function PriceRow(props: {
         <td key={field}>
           <PriceInput
             label={`${model} ${name}`}
-            value={price?.[field]}
-            onChange={(value) =>
-              props.onChange(model, { ...(price ?? { input: 0, cached: 0, output: 0 }), [field]: value })
-            }
+            value={price[field]}
+            onChange={(value) => props.onChange(model, { ...own[model], [field]: value })}
           />
         </td>
       ))}

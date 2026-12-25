@@ -307,4 +307,7 @@ export type Spent = {
   output: number
 }
 
-export const readTokens = () => invoke<Spent[]>('tokens')
+/** `unread` files could not be read, so their tokens are missing. */
+export type Tokens = { spent: Spent[]; unread: number }
+
+export const readTokens = () => invoke<Tokens>('tokens')
