@@ -72,12 +72,12 @@ export function ProjectView(props: {
   /** The agent of a chat writes down where it is, and then the next one starts. */
   const passOn = async (key: string, from: Subscription, to: Subscription) => {
     const handoffs = async () =>
-      (await listTasks(project.id)).filter((task) => task.latest_handoff?.to === AGENTS[to])
+      (await listTasks(project.id)).filter(({ latest_handoff: last }) => last?.from === AGENTS[from] && last.to === AGENTS[to])
     try {
       const known = (await handoffs()).map((task) => task.latest_handoff!.id)
-      chats.send(key, writeHandoff(from, to, t.languageName))
+      chats.send(key, writeHandoff(from, to, t.languageName), true)
       const state = await chats.rest(key)
-      if (!state || state.closed || state.error !== undefined) return
+      if (!state || state.closed || state.stopped || state.error !== undefined) return
       const task = (await handoffs()).find((task) => !known.includes(task.latest_handoff!.id))
       if (task) handOver(task, to)
       else chats.report(key, t.noHandoff(t.programs[from], t.programs[to]))

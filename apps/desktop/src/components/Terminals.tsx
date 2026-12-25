@@ -78,7 +78,8 @@ export function Terminals(props: {
   const { onBlocked } = props
   useEffect(() => {
     const blocked = tabs.flatMap(({ program, resume, ended, blocked }): Local[] =>
-      program !== 'shell' && blocked && !ended ? [{ tool: program, id: resume ?? null, state: 'blocked' }] : [],
+      // Only Codex says so, also when it was started by hand in a shell.
+      blocked && !ended ? [{ tool: program === 'shell' ? 'codex' : program, id: resume ?? null, state: 'blocked' }] : [],
     )
     onBlocked(blocked)
   }, [onBlocked, tabs])

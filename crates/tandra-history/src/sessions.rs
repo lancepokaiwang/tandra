@@ -194,11 +194,8 @@ fn antigravity(home: &Path) -> Vec<Running> {
         let files = fs::read_dir(folder.join("conversations")).into_iter().flatten().flatten();
         let mut files: Vec<_> = files.map(|file| file.path()).collect();
         files.retain(|file| {
-            let mut log = file.as_os_str().to_owned();
-            log.push("-wal");
-            // What is new may be in the log beside it.
             file.extension().is_some_and(|e| e == "db")
-                && (is_recent(file) || is_recent(Path::new(&log)))
+                && (is_recent(file) || is_recent(&log_of(file)))
         });
         if files.is_empty() {
             continue;
@@ -209,12 +206,21 @@ fn antigravity(home: &Path) -> Vec<Running> {
             let Some(folder) = places.remove(&id) else { continue };
             let Ok(Some(state)) = last_steps(&file) else { continue };
             if seen.insert(id.clone()) {
-                let since = file.metadata().and_then(|about| about.modified()).map_or(0, millis);
+                let changed = |file: &Path| file.metadata().and_then(|about| about.modified());
+                let since = changed(&file).map_or(0, millis);
+                let since = since.max(changed(&log_of(&file)).map_or(0, millis));
                 found.push(Running { id, folder, state, since });
             }
         }
     }
     found
+}
+
+/// What is new may be in this log beside a database.
+fn log_of(file: &Path) -> PathBuf {
+    let mut log = file.as_os_str().to_owned();
+    log.push("-wal");
+    log.into()
 }
 
 /// The numbers are from the definition of `CortexStepStatus` in Antigravity.

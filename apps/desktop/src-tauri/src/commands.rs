@@ -85,8 +85,38 @@ pub struct App {
 struct Agents {
     watch: Watch,
     claude: Vec<ClaudeSession>,
-    /// When Claude Code was asked, and what its records looked like then.
+    /// When Claude Code gave the last list.
+    answered: Option<Instant>,
+    /// When to ask it again, and what its records looked like the last time.
     asked: Option<(Instant, HashMap<String, i64>)>,
+}
+
+impl Agents {
+    /// Takes the answer of Claude Code, and says when to ask again even without
+    /// a sign of news. If it fails once, what was known stays for a while.
+    fn hear(&mut self, answer: tandra_workspace::Result<Vec<ClaudeSession>>) -> Duration {
+        /// A program can end without a sign.
+        const AGAIN: Duration = Duration::from_secs(30);
+        const AFTER_FAILURE: Duration = Duration::from_secs(5);
+        const KEEP: Duration = Duration::from_secs(60);
+        match answer {
+            Ok(claude) => {
+                self.claude = claude;
+                self.answered = Some(Instant::now());
+                AGAIN
+            }
+            Err(tandra_workspace::Error::NotInstalled(_)) => {
+                self.claude.clear();
+                AGAIN
+            }
+            Err(_) => {
+                if self.answered.is_none_or(|at| at.elapsed() > KEEP) {
+                    self.claude.clear();
+                }
+                AFTER_FAILURE
+            }
+        }
+    }
 }
 
 impl App {
@@ -132,20 +162,18 @@ impl App {
     /// What the agents do now in all projects. A tool that is not there or does
     /// not answer has no sessions.
     fn agents(&self) -> Result<Vec<Session>> {
-        /// Also without a sign of news, because a program can end without one.
-        const ASK_AGAIN: Duration = Duration::from_secs(30);
         let projects = self.store()?.list_projects()?;
         let projects: Vec<_> = projects.into_iter().map(|p| (p.id, p.path.into())).collect();
         let homes = self.history.homes();
         let mut agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
-        let Agents { watch, claude, asked } = &mut *agents;
         let since = Watch::claude_since(homes);
-        let known = |(at, then): &(Instant, _)| at.elapsed() < ASK_AGAIN && *then == since;
-        if !asked.as_ref().is_some_and(known) {
-            *claude = claude_sessions().unwrap_or_default();
-            *asked = Some((Instant::now(), since.clone()));
+        let known = |(again, then): &(Instant, _)| Instant::now() < *again && *then == since;
+        if !agents.asked.as_ref().is_some_and(known) {
+            let wait = agents.hear(claude_sessions());
+            agents.asked = Some((Instant::now() + wait, since.clone()));
         }
-        let claude: Vec<_> = claude
+        let claude: Vec<_> = agents
+            .claude
             .iter()
             .map(|session| Running {
                 id: session.id.clone(),
@@ -158,7 +186,7 @@ impl App {
                 since: since.get(&session.id).copied().unwrap_or(session.started_at),
             })
             .collect();
-        Ok(watch.sessions(homes, &projects, &claude))
+        Ok(agents.watch.sessions(homes, &projects, &claude))
     }
 
     /// What all models took, from the records that the tools keep.
@@ -476,6 +504,19 @@ mod tests {
 
     fn app(dir: &tempfile::TempDir) -> App {
         App::new(Store::open(&dir.path().join("data")))
+    }
+
+    #[test]
+    fn one_failure_does_not_hide_the_sessions_of_claude() {
+        let one = r#"[{"sessionId": "a", "cwd": "/web", "status": "waiting", "startedAt": 1}]"#;
+        let failure = || Err(tandra_workspace::Error::Usage("too slow".into()));
+        let mut agents = Agents::default();
+        let usual = agents.hear(Ok(serde_json::from_str(one).unwrap()));
+        assert!(agents.hear(failure()) < usual);
+        assert_eq!(agents.claude.len(), 1);
+        agents.answered = Instant::now().checked_sub(Duration::from_secs(61));
+        agents.hear(failure());
+        assert!(agents.claude.is_empty());
     }
 
     #[test]

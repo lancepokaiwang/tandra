@@ -20,6 +20,14 @@ export function AgentsPanel(props: {
   onOpen: (agent: Now) => void
 }) {
   const t = useTexts()
+  const ids = [...new Set(props.agents.filter((a) => a.id).map((a) => a.project_id))]
+    .filter((id) => props.projects.some((p) => p.id === id && p.exists))
+    .sort((a, b) => a - b)
+  const { value } = useLoaded(ids.join(), Math.floor(props.refresh / TITLES_EVERY), async () => {
+    // One folder that cannot be read does not hide the titles of the others.
+    const lists = await Promise.all(ids.map((id) => listConversations(id).catch(() => [])))
+    return lists.flat().flatMap((tool) => tool.conversations)
+  })
   return (
     <section className="agents-now" aria-label={t.agentsNow}>
       <h3>{t.agentsNow}</h3>
@@ -30,7 +38,7 @@ export function AgentsPanel(props: {
             <Row
               agent={agent}
               project={props.projects.find((p) => p.id === agent.project_id)}
-              refresh={props.refresh}
+              title={value?.find((c) => c.tool === agent.tool && c.id === agent.id)?.title}
               onOpen={props.onOpen}
             />
           </li>
@@ -43,26 +51,18 @@ export function AgentsPanel(props: {
 function Row(props: {
   agent: Now
   project: Project | undefined
-  refresh: number
+  title: string | null | undefined
   onOpen: (agent: Now) => void
 }) {
   const t = useTexts()
   const { agent, project } = props
-  const { value } = useLoaded(
-    `${agent.project_id} ${agent.tool} ${agent.id}`,
-    Math.floor(props.refresh / TITLES_EVERY),
-    async () => (agent.id && project?.exists ? listConversations(agent.project_id) : []),
-  )
-  const title = value
-    ?.flatMap((tool) => tool.conversations)
-    .find((c) => c.tool === agent.tool && c.id === agent.id)?.title
   return (
     <button className={agent.state} disabled={!project?.exists} onClick={() => props.onOpen(agent)}>
       <AgentState state={agent.state} />
       <span className={`by ${agent.tool}`} role="img" aria-label={t.programs[agent.tool]}>
         <Icon name={agent.tool} size={13} />
       </span>
-      <strong>{title ?? t.programs[agent.tool]}</strong>
+      <strong>{props.title ?? t.programs[agent.tool]}</strong>
       <span className="project">{project?.name}</span>
       {agent.since !== null && <time>{timeAgo(agent.since, t)}</time>}
     </button>

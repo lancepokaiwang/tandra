@@ -156,6 +156,8 @@ cargo install --locked --path crates/tandra-cli
 - **執行中**，以及**已停下**：這一輪已經做完，保留一小時。
 - Claude Code 的狀態來自官方指令 `claude agents --json`，Codex 與 Antigravity 的狀態來自它們在本機的紀錄。Tandra 只讀取，不會更改設定。
 - 在 Codex 的桌面 app 或 VS Code 擴充裡等你核准時，紀錄看不出來，會顯示「執行中」。在 Tandra 裡的聊天和終端機則會顯示「等你回覆」。
+- 做到一半就被強制關掉的 Antigravity，最多會顯示「執行中」一小時。macOS 和 Linux 上的 Codex 也一樣。
+- Antigravity 等你回覆超過一小時，就不再列出。
 
 **交接**有兩種方式，都會開啟新的聊天，自動讓下一個 AI 接手：
 

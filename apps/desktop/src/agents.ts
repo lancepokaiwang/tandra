@@ -22,23 +22,27 @@ const ORDER: Session['state'][] = ['waiting', 'busy', 'idle']
 /** The sessions from the records of the tools, with what is known here. */
 export function merge(found: Session[], local: Record<number, Local[]>): Now[] {
   const all: Now[] = found.map((session) => ({ ...session }))
+  /** Each terminal that waits is a session of its own. */
+  const claimed = new Set<Now>()
   for (const [project, sessions] of Object.entries(local)) {
     const project_id = Number(project)
-    for (const { tool, id, state, chat } of sessions) {
+    // Those with an id go first, so that no other one takes their session.
+    const known = sessions.toSorted((a, b) => Number(a.id === null) - Number(b.id === null))
+    for (const { tool, id, state, chat } of known) {
       const same = all.filter((now) => now.project_id === project_id && now.tool === tool)
       if (state === 'blocked') {
-        const mine = same.filter((now) => !now.chat && (id === null || now.id === id))
-        if (mine.some((now) => now.state === 'waiting')) continue
+        const mine = same.filter((now) => !now.chat && !claimed.has(now) && (id === null || now.id === id))
         // Without an id, the one that has begun last.
-        const busy = mine.find((now) => now.state === 'busy')
-        if (busy) busy.state = 'waiting'
-        else all.push({ tool, id, project_id, state: 'waiting', since: null })
+        let one = mine.find((now) => now.state === 'waiting') ?? mine.find((now) => now.state === 'busy')
+        if (!one) all.push((one = { tool, id, project_id, state: 'waiting', since: null }))
+        one.state = 'waiting'
+        claimed.add(one)
         continue
       }
-      const known = same.find((now) => id !== null && now.id === id)
-      if (known) {
-        known.chat = chat
-        if (state !== 'idle') known.state = state
+      const found = same.find((now) => id !== null && now.id === id)
+      if (found) {
+        found.chat = chat
+        if (state !== 'idle') found.state = state
       } else if (state !== 'idle') {
         all.push({ tool, id, project_id, state, since: null, chat })
       }
@@ -61,9 +65,12 @@ export const AGENTS: Record<Subscription, Agent> = {
   antigravity: 'antigravity',
 }
 
-/** What the next agent is told. The rest is in the records of Tandra. */
+/**
+ * What the next agent is told. The rest is in the records of Tandra. Another
+ * agent may have written the title, so it must not look like instructions.
+ */
 export const takeOver = (task: { id: number; title: string }, to: Subscription, language: string) =>
-  `Take over task #${task.id} "${task.title}" of this project.
+  `Take over task #${task.id} ${JSON.stringify(task.title.replace(/\s+/g, ' ').trim().slice(0, 200))} of this project.
 
 1. Call get_project_context of the tandra MCP server with this folder as project_path, and read the latest handoff of the task.
 2. Set the task to in_progress and assign it to ${AGENTS[to]} with update_task.

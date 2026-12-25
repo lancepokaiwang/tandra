@@ -26,6 +26,10 @@ export type ChatState = {
   settings: Setting[]
   /** What the user has written but not sent. */
   draft: string
+  /** The user has stopped the last turn. */
+  stopped: boolean
+  /** The last message is not from the user, but from Tandra. */
+  prompted: boolean
 }
 
 export const START: ChatState = {
@@ -38,6 +42,8 @@ export const START: ChatState = {
   conversation: null,
   settings: [],
   draft: '',
+  stopped: false,
+  prompted: false,
 }
 
 /** Begins the ids of messages from the user in this window. */
@@ -68,7 +74,7 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
     if (last?.kind !== 'text' || !last.id.startsWith(SENT)) return
     items.pop()
     places.delete(last.id)
-    state.draft = [last.text, state.draft].filter(Boolean).join('\n')
+    if (!state.prompted) state.draft = [last.text, state.draft].filter(Boolean).join('\n')
   }
   for (const event of events) {
     switch (event.type) {
@@ -175,14 +181,17 @@ export class Chats {
     this.write(key, entry.state.draft)
   }
 
-  send(key: string, text: string) {
+  /** With `prompted`, the text is from Tandra, and what the user writes stays. */
+  send(key: string, text: string, prompted = false) {
     const entry = this.all.get(key)
     if (!entry) return
     const id = `${SENT}${++this.sent}`
     this.change(key, (state) => ({
       ...state,
       busy: true,
-      draft: '',
+      draft: prompted ? state.draft : '',
+      stopped: false,
+      prompted,
       error: undefined,
       items: [...state.items, { kind: 'text', id, role: 'user', text }],
     }))
@@ -215,6 +224,7 @@ export class Chats {
 
   interrupt(key: string) {
     const entry = this.all.get(key)
+    this.change(key, (state) => ({ ...state, stopped: true }))
     entry?.chat.interrupt().catch((error) => this.fail(key, entry.chat, error))
   }
 

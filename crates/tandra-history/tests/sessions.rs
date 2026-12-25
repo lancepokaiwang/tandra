@@ -182,3 +182,25 @@ fn codex_is_not_busy_once_its_program_is_gone() {
     drop(held);
     assert_eq!(setup.sessions(&[])[0].3, State::Idle);
 }
+
+#[test]
+fn antigravity_is_as_new_as_the_log_beside_its_record() {
+    let mut setup = Setup::new();
+    let home = setup.dir.path().join("gemini/antigravity");
+    fs::create_dir_all(home.join("conversations")).unwrap();
+    let db = Connection::open(home.join("conversation_summaries.db")).unwrap();
+    db.execute_batch(
+        r#"CREATE TABLE conversation_summaries (conversation_id, workspace_uris, nesting_depth);
+           INSERT INTO conversation_summaries VALUES ('a', '["file:///work/web"]', 0)"#,
+    )
+    .unwrap();
+    let file = home.join("conversations/a.db");
+    let db = Connection::open(&file).unwrap();
+    db.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE steps (idx, step_type, status)")
+        .unwrap();
+    db.execute("INSERT INTO steps VALUES (0, 15, 3)", ()).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+    File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+    let found = setup.sessions(&[]);
+    assert_eq!(found.first().map(|(.., state)| *state), Some(State::Idle));
+}
