@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { App } from './App'
+import { picture } from './picture'
 
 type Args = Record<string, unknown>
 let calls: [string, Args][]
@@ -1177,4 +1178,38 @@ test('the statistics do not wait for the tokens, and missing files are told', as
   expect(screen.queryByRole('region', { name: 'AI 帳單' })).toBeNull()
   answer({ spent: [], unread: 2 })
   expect((await screen.findByRole('region', { name: 'AI 帳單' })).textContent).toContain('有 2 個紀錄檔讀不到')
+})
+
+vi.mock('./picture', () => ({ picture: vi.fn() }))
+
+test('the bill is shared as a picture, without names of projects unless wanted', async () => {
+  answers.tokens = () => ({ unread: 0, spent: [spent({ output: 1_000_000 })] })
+  answers.save_picture = () => true
+  const seen: string[] = []
+  vi.mocked(picture).mockImplementation(async (paper) => {
+    seen.push(paper.textContent!)
+    return new Blob(['png'], { type: 'image/png' })
+  })
+  render(<App />)
+  await click('統計與帳單')
+  await click('分享')
+  const dialog = within(await screen.findByRole('dialog', { name: '分享帳單' }))
+  await dialog.findByRole('img', { name: 'AI 帳單' })
+  await userEvent.click(dialog.getByRole('button', { name: '另存圖片' }))
+  await dialog.findByText('已儲存圖片。')
+  expect(seen[0]).toContain('專案 1')
+  expect(seen[0]).toContain('$20.00')
+  expect(seen[0]).not.toContain('one')
+  expect(calls.filter(([command]) => command === 'save_picture')).toHaveLength(1)
+
+  await userEvent.click(dialog.getByRole('checkbox', { name: '顯示專案名稱' }))
+  expect(dialog.queryByText('已儲存圖片。')).toBeNull()
+  await dialog.findByRole('img', { name: 'AI 帳單' })
+  // The user can also change their mind in the window of the system.
+  answers.save_picture = () => false
+  await userEvent.click(dialog.getByRole('button', { name: '另存圖片' }))
+  await waitFor(() => expect(calls.filter(([command]) => command === 'save_picture')).toHaveLength(2))
+  expect(seen).toHaveLength(2)
+  expect(seen[1]).toContain('one')
+  expect(dialog.queryByText('已儲存圖片。')).toBeNull()
 })

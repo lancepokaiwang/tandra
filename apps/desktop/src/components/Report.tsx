@@ -13,6 +13,7 @@ import {
   useOwnPrices,
 } from '../prices'
 import { Icon } from './Icon'
+import { ShareDialog } from './ShareDialog'
 
 const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
 const WEEKS = 8
@@ -171,15 +172,10 @@ function Bill({ spent, unread, projects }: Tokens & { projects: Project[] }) {
   const month = chosen && months.includes(chosen) ? chosen : months[0]
   const rows = spent.filter((s) => s.month === month)
   const models = [...new Set(rows.map((s) => modelName(s.model)))].sort()
-  const unknown = models.filter((model) => !priceOf(model, own))
-  const total = sum(rows, own) ?? 0
-  const money = new Intl.NumberFormat(t.locale, {
-    style: 'currency',
-    currency: 'USD',
-    currencyDisplay: 'narrowSymbol',
-  })
-  const count = new Intl.NumberFormat(t.locale, { notation: 'compact', maximumFractionDigits: 1 })
-  const owners = groups(rows, (s) => ownerOf(s, projects), own)
+  const [sharing, setSharing] = useState(false)
+  const receipt = (names: boolean) => (
+    <Receipt month={month} rows={rows} unread={unread} own={own} projects={projects} names={names} />
+  )
   return (
     <section aria-label={t.bill}>
       <h3>
@@ -191,44 +187,14 @@ function Bill({ spent, unread, projects }: Tokens & { projects: Project[] }) {
             ))}
           </select>
         )}
+        {rows.length > 0 && (
+          <button className="share-button" onClick={() => setSharing(true)}>
+            <Icon name="external" size={14} />
+            {t.share}
+          </button>
+        )}
       </h3>
-      <article className="receipt">
-        <header>
-          <strong>{t.shop}</strong>
-          <span>{t.slogan}</span>
-          <span>{month ?? '—'}</span>
-        </header>
-        {owners.map(([owner, rows]) => {
-          const name = projects.find((p) => p.id === owner)?.name ?? t.otherFolders
-          return (
-            <section key={owner} aria-label={name}>
-              <h4 className="line">
-                <span>{name}</span>
-                <span>{amount(sum(rows, own), money, t)}</span>
-              </h4>
-              <Lines rows={rows} own={own} money={money} count={count} />
-            </section>
-          )
-        })}
-        {TOOLS.filter((tool) => !rows.some((s) => s.tool === tool)).map((tool) => (
-          <p className="line" key={tool}>
-            <span>{t.programs[tool]}</span>
-            <span>{t.noData}</span>
-          </p>
-        ))}
-        <p className="line total">
-          <span>{t.billTotal}</span>
-          <span>{money.format(total)}</span>
-        </p>
-        {unknown.length > 0 && <p className="fine">{t.withoutPrice(unknown.map((model) => label(model, t)).join(', '))}</p>}
-        {unread > 0 && <p className="fine">{t.unreadFiles(unread)}</p>}
-        {total >= MILK_TEA && <p className="joke">{t.milkTea(Math.floor(total / MILK_TEA))}</p>}
-        <div className="barcode" aria-hidden="true" />
-        <footer>
-          <strong>{t.notABill}</strong>
-          <span>{t.billNote}</span>
-        </footer>
-      </article>
+      {receipt(true)}
       {models.length > 0 && (
         <details className="prices">
           <summary>{t.prices}</summary>
@@ -251,7 +217,75 @@ function Bill({ spent, unread, projects }: Tokens & { projects: Project[] }) {
           </table>
         </details>
       )}
+      {sharing && (
+        <ShareDialog name={`tandra-${month}`} onClose={() => setSharing(false)}>
+          {receipt}
+        </ShareDialog>
+      )}
     </section>
+  )
+}
+
+function Receipt(props: {
+  month: string | undefined
+  rows: Spent[]
+  unread: number
+  own: Prices
+  projects: Project[]
+  /** Whether to tell what the projects are called. */
+  names: boolean
+}) {
+  const t = useTexts()
+  const { month, rows, unread, own, projects } = props
+  const models = [...new Set(rows.map((s) => modelName(s.model)))].sort()
+  const unknown = models.filter((model) => !priceOf(model, own))
+  const total = sum(rows, own) ?? 0
+  const money = new Intl.NumberFormat(t.locale, {
+    style: 'currency',
+    currency: 'USD',
+    currencyDisplay: 'narrowSymbol',
+  })
+  const count = new Intl.NumberFormat(t.locale, { notation: 'compact', maximumFractionDigits: 1 })
+  const owners = groups(rows, (s) => ownerOf(s, projects), own)
+  return (
+    <article className="receipt">
+      <header>
+        <strong>{t.shop}</strong>
+        <span>{t.slogan}</span>
+        <span>{month ?? '—'}</span>
+      </header>
+      {owners.map(([owner, rows], i) => {
+        const project = projects.find((p) => p.id === owner)
+          const name = !project ? t.otherFolders : props.names ? project.name : t.someProject(i + 1)
+        return (
+          <section key={owner} aria-label={name}>
+            <h4 className="line">
+              <span>{name}</span>
+              <span>{amount(sum(rows, own), money, t)}</span>
+            </h4>
+            <Lines rows={rows} own={own} money={money} count={count} />
+          </section>
+        )
+      })}
+      {TOOLS.filter((tool) => !rows.some((s) => s.tool === tool)).map((tool) => (
+        <p className="line" key={tool}>
+          <span>{t.programs[tool]}</span>
+          <span>{t.noData}</span>
+        </p>
+      ))}
+      <p className="line total">
+        <span>{t.billTotal}</span>
+        <span>{money.format(total)}</span>
+      </p>
+      {unknown.length > 0 && <p className="fine">{t.withoutPrice(unknown.map((model) => label(model, t)).join(', '))}</p>}
+      {unread > 0 && <p className="fine">{t.unreadFiles(unread)}</p>}
+      {total >= MILK_TEA && <p className="joke">{t.milkTea(Math.floor(total / MILK_TEA))}</p>}
+      <div className="barcode" aria-hidden="true" />
+      <footer>
+        <strong>{t.notABill}</strong>
+        <span>{t.billNote}</span>
+      </footer>
+    </article>
   )
 }
 

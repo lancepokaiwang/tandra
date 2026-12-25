@@ -12,8 +12,9 @@ use tandra_workspace::{
     Terminals, delete_conversation as delete_with_tool, git_diff, git_status, list_dir,
     open_in_vscode, preview, show_in_file_manager, usage,
 };
-use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, Manager, State};
+use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
 
 /// The UI translates `code`; `detail` is the original message.
 #[derive(Debug, Clone, Serialize)]
@@ -310,6 +311,32 @@ pub async fn tokens(handle: AppHandle) -> Result<Bill> {
     in_background(move || handle.state::<App>().tokens(&ledger)).await
 }
 
+/// The user chooses the place, so the window cannot write where it wants. False
+/// if they cancel.
+#[tauri::command]
+pub async fn save_picture(window: WebviewWindow, request: Request<'_>) -> Result<bool> {
+    let picture = png(request.body())?.to_vec();
+    let name = request.headers().get("name").and_then(|name| name.to_str().ok());
+    let name = format!("{}.png", name.unwrap_or("tandra"));
+    in_background(move || {
+        let ask = window.dialog().file().set_parent(&window);
+        let place = ask.set_file_name(name).add_filter("PNG", &["png"]).blocking_save_file();
+        let Some(place) = place else { return Ok(false) };
+        let failed = |e: String| CommandError { code: "picture", detail: e };
+        let place = place.into_path().map_err(|e| failed(e.to_string()))?;
+        std::fs::write(place, picture).map_err(|e| failed(e.to_string()))?;
+        Ok(true)
+    })
+    .await
+}
+
+fn png(body: &InvokeBody) -> Result<&[u8]> {
+    match body {
+        InvokeBody::Raw(bytes) if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Ok(bytes),
+        _ => Err(CommandError { code: "picture", detail: "not a PNG".into() }),
+    }
+}
+
 #[tauri::command(async)]
 pub fn add_project(app: State<App>, path: String) -> Result<ProjectView> {
     app.add_project(&path)
@@ -459,5 +486,12 @@ mod tests {
         let error = CommandError::from(tandra_workspace::Error::Git("bad".into()));
         let json = serde_json::to_value(error).unwrap();
         assert_eq!(json, serde_json::json!({ "code": "git", "detail": "git: bad" }));
+    }
+
+    #[test]
+    fn only_a_png_is_saved_as_a_picture() {
+        assert!(png(&InvokeBody::Raw(b"\x89PNG\r\n\x1a\nrest".to_vec())).is_ok());
+        assert_eq!(png(&InvokeBody::Raw(b"MZ".to_vec())).unwrap_err().code, "picture");
+        assert_eq!(png(&InvokeBody::default()).unwrap_err().code, "picture");
     }
 }

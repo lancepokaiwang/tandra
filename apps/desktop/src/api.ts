@@ -310,4 +310,11 @@ export type Spent = {
 /** `unread` files could not be read, so their tokens are missing. */
 export type Tokens = { spent: Spent[]; unread: number }
 
+/** The window of the system asks where. False if the user cancels there. */
+export const savePicture = async (name: string, png: Blob) =>
+  invoke<boolean>('save_picture', new Uint8Array(await png.arrayBuffer()), { headers: { name } })
+
+export const copyPicture = (png: Blob) =>
+  navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+
 export const readTokens = () => invoke<Tokens>('tokens')

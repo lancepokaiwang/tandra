@@ -39,6 +39,7 @@ fn main() {
             commands::recent_activity,
             commands::work,
             commands::tokens,
+            commands::save_picture,
             commands::subscription_usage,
             commands::add_project,
             commands::project_dir,
