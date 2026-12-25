@@ -63,8 +63,8 @@ cargo --version
 ```sh
 git clone https://github.com/lancepokaiwang/tandra.git
 cd tandra
-cargo install --locked --path crates/tandra-cli
 cargo install --locked --path crates/tandra-mcp
+cargo install --locked --path crates/tandra-cli
 ```
 
 兩個都要裝：`tandra` 是你用的指令，`tandra-mcp` 由 agent 啟動。它們會裝在同一個資料夾（預設是 `~/.cargo/bin`），`tandra setup` 靠這點找到 `tandra-mcp`。
@@ -76,6 +76,8 @@ tandra --version
 ```
 
 ### 3. 連接你的專案與 agent
+
+如果有裝 Claude 桌面 app，請先完全關閉它，避免它覆寫設定檔。
 
 ```sh
 cd 你的專案
@@ -98,7 +100,7 @@ tandra setup           # 設定三個 agent
 
 ### 4. 重新啟動 agent
 
-完全關閉再開啟每個 agent，它們才會載入新設定。Claude 桌面 app 建議在執行 `tandra setup` 之前就先關閉，避免它覆寫設定檔。接著請 agent「用 tandra 列出這個專案的任務」，有回應就代表連上了。
+完全關閉再開啟每個 agent，它們才會載入新設定。接著請 agent「用 tandra 列出這個專案的任務」，有回應就代表連上了。
 
 之後 agent 開工時會讀取紀錄，停下前會寫交接。換另一個 agent 時，說「接手目前的工作」就好。
 
@@ -111,12 +113,12 @@ tandra setup           # 設定三個 agent
 
 ### 更新
 
-先關閉所有 agent（Windows 無法覆寫執行中的 `tandra-mcp`），再到 `tandra` 資料夾執行：
+先完全關閉所有 agent。還在執行的 agent 用的是舊版，Windows 也無法覆寫執行中的 `tandra-mcp`。再到 `tandra` 資料夾執行：
 
 ```sh
 git pull
-cargo install --locked --path crates/tandra-cli
 cargo install --locked --path crates/tandra-mcp
+cargo install --locked --path crates/tandra-cli
 ```
 
 ### 常見問題
@@ -151,7 +153,7 @@ tandra task update 1 --status waiting   # todo、in_progress、waiting、done
 | macOS | `~/Library/Application Support/tandra` |
 | Linux | `~/.local/share/tandra` |
 
-Windows 版不放在 AppData，因為 Windows 會替 Claude 桌面 app 這類封裝程式另存一份私有檔案，紀錄就無法共用。舊版放在 `%APPDATA%\tandra\data` 的紀錄，會在第一次執行新版時自動複製過來；舊檔會保留，但不再更新。
+Windows 版不放在 AppData，因為 Windows 會替 Claude 桌面 app 這類封裝程式另存一份私有檔案，紀錄就無法共用。舊版放在 `%APPDATA%\tandra\data` 的紀錄，會在第一次執行新版時自動複製過來，舊檔會保留。更新時若有 agent 沒關，它之後的紀錄會寫進舊檔，新版看不到。
 
 設定 `TANDRA_DATA_DIR` 可以改用其他資料夾。指令列與 agent 啟動的 MCP server 必須看到相同的值。
 

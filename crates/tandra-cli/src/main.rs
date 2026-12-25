@@ -134,13 +134,21 @@ fn main() -> ExitCode {
     }
 }
 
+fn open_store(lang: Lang) -> Result<Store, Error> {
+    let (store, copied) = Store::open_default()?;
+    if let Some(old) = copied {
+        eprintln!("{}", t(lang, Msg::RecordsCopied(&old)));
+    }
+    Ok(store)
+}
+
 /// Errors come back already translated.
 fn run(command: Command, lang: Lang) -> Result<(), String> {
     let failed = |e: Error| t(lang, Msg::Failed(&e));
     if let Command::Setup { project } = &command {
         return setup(project.as_deref().unwrap_or(Path::new(".")), lang);
     }
-    let store = Store::open_default().map_err(failed)?;
+    let store = open_store(lang).map_err(failed)?;
     let resolve = |path: &Path| -> Result<Project, Error> {
         store.resolve_project(&absolute(path)?.to_string_lossy())
     };
@@ -215,7 +223,7 @@ fn setup(project: &Path, lang: Lang) -> Result<(), String> {
         }
     }
     let registered =
-        Store::open_default().and_then(|store| store.resolve_project(&project.to_string_lossy()));
+        open_store(lang).and_then(|store| store.resolve_project(&project.to_string_lossy()));
     match registered {
         Ok(_) => {}
         Err(Error::UnknownProject(_)) => {

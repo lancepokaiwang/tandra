@@ -354,3 +354,19 @@ fn desktop_app_is_set_up_when_installed() {
         assert!(e.plan().is_empty());
     }
 }
+
+/// A folder that already holds the user's servers wins over an empty one.
+#[cfg(windows)]
+#[test]
+fn desktop_folder_with_a_config_is_preferred() {
+    let e = Env::new();
+    for folder in DESKTOP {
+        fs::create_dir_all(e.home.path().join(folder)).unwrap();
+    }
+    let file = e.home.path().join(DESKTOP[1]).join("claude_desktop_config.json");
+    fs::write(&file, r#"{"mcpServers":{"other":{"command":"o"}}}"#).unwrap();
+    let desktop: Vec<_> =
+        e.plan().into_iter().filter(|c| c.path.ends_with("claude_desktop_config.json")).collect();
+    assert_eq!(desktop.len(), 1);
+    assert_eq!(fs::canonicalize(&desktop[0].path).unwrap(), fs::canonicalize(&file).unwrap());
+}

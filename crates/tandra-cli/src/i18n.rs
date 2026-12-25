@@ -64,6 +64,7 @@ pub enum Msg<'a> {
     HandoffNext(&'a str),
     DecisionReason(&'a str),
     Failed(&'a Error),
+    RecordsCopied(&'a Path),
     HelpSetup,
     HelpSetupProject,
     SetupChange { path: &'a Path, is_new: bool },
@@ -127,6 +128,10 @@ fn en(msg: Msg) -> String {
         Msg::HandoffNext(text) => format!("Next: {text}"),
         Msg::DecisionReason(text) => format!("Reason: {text}"),
         Msg::Failed(e) => format!("Error: {e}"),
+        Msg::RecordsCopied(old) => format!(
+            "Copied your records from {} to the new location. Restart every agent now: one that is still running keeps writing to the old file.",
+            old.display()
+        ),
         Msg::HelpSetup => "Connect Claude Code, Codex and Antigravity to Tandra".into(),
         Msg::HelpSetupProject => "Project folder (default: current folder)".into(),
         Msg::SetupChange { path, is_new: true } => format!("New file: {}", path.display()),
@@ -208,9 +213,17 @@ fn zh_tw(msg: Msg) -> String {
             Error::DuplicateProject(path) => format!("錯誤：`{path}` 已經註冊過"),
             Error::NotFound(id) => format!("錯誤：這個專案沒有任務 #{id}"),
             Error::Invalid(detail) => format!("錯誤：輸入無效（{detail}）"),
+            Error::OldRecords { path, detail } => format!(
+                "錯誤：無法從 {} 複製舊紀錄（{detail}）。請修復或移走該檔案後再試一次",
+                path.display()
+            ),
             Error::Db(e) => format!("錯誤：資料庫錯誤（{e}）"),
             Error::Io(e) => format!("錯誤：檔案錯誤（{e}）"),
         },
+        Msg::RecordsCopied(old) => format!(
+            "已把紀錄從 {} 複製到新位置。請立刻重新啟動所有 agent：還在執行的 agent 會繼續寫入舊檔。",
+            old.display()
+        ),
         Msg::HelpSetup => "讓 Claude Code、Codex、Antigravity 連上 Tandra".into(),
         Msg::HelpSetupProject => "專案資料夾（預設為目前資料夾）".into(),
         Msg::SetupChange { path, is_new: true } => format!("新檔案：{}", path.display()),

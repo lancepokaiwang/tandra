@@ -61,6 +61,11 @@ pub enum Error {
     NotFound(i64),
     #[error("invalid input: {0}")]
     Invalid(String),
+    #[error(
+        "cannot copy the old records from {}: {detail}; fix or move that file, then try again",
+        path.display()
+    )]
+    OldRecords { path: PathBuf, detail: String },
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
     #[error("file error: {0}")]
@@ -94,28 +99,34 @@ fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
-/// Copies the records of a version that kept them in AppData, unless `dir`
-/// already has some. The old file stays as it is.
-fn copy_old_records(dir: &Path) -> Result<()> {
-    let new = dir.join(FILE_NAME);
-    let Some(appdata) = env_path("APPDATA").filter(|_| cfg!(windows)) else { return Ok(()) };
-    let old = appdata.join("tandra").join("data").join(FILE_NAME);
-    if new.exists() || !old.is_file() {
-        return Ok(());
+/// The database of a version that kept it in AppData, if there is one.
+fn old_database() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
     }
+    // Some agents start servers without APPDATA. Missing the old records then
+    // would be permanent, because an empty new database would be created.
+    let appdata = env_path("APPDATA")
+        .or_else(|| std::env::home_dir().map(|home| home.join("AppData").join("Roaming")))?;
+    Some(appdata.join("tandra").join("data").join(FILE_NAME)).filter(|old| old.is_file())
+}
+
+/// Copies `old` into `dir`. Returns whether this call made the copy.
+fn copy_records(old: &Path, dir: &Path) -> Result<bool> {
     std::fs::create_dir_all(dir)?;
     // Build the copy aside, so that nobody can open a half-finished one.
     let temp = tempfile::tempdir_in(dir)?;
     let copy = temp.path().join(FILE_NAME);
-    let conn = Connection::open_with_flags(&old, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let conn = Connection::open_with_flags(old, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
     // Unlike a file copy, this includes records that are only in the WAL file.
     conn.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
     // A hard link never replaces an existing file: another process that got
     // here first may already have added records.
-    match std::fs::hard_link(&copy, &new) {
-        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e.into()),
-        _ => Ok(()),
+    match std::fs::hard_link(&copy, dir.join(FILE_NAME)) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -125,13 +136,22 @@ pub struct Store {
 }
 
 impl Store {
-    /// Opens the database that all agents and the command line share.
-    pub fn open_default() -> Result<Store> {
+    /// Opens the database that all agents and the command line share. Also
+    /// returns the old database if its records were copied just now.
+    pub fn open_default() -> Result<(Store, Option<PathBuf>)> {
         let dir = default_data_dir()?;
-        if env_path("TANDRA_DATA_DIR").is_none() {
-            copy_old_records(&dir)?;
+        let mut copied = None;
+        if env_path("TANDRA_DATA_DIR").is_none()
+            && !dir.join(FILE_NAME).exists()
+            && let Some(old) = old_database()
+        {
+            match copy_records(&old, &dir) {
+                Ok(true) => copied = Some(old),
+                Ok(false) => {}
+                Err(e) => return Err(Error::OldRecords { path: old, detail: e.to_string() }),
+            }
         }
-        Store::open(&dir)
+        Ok((Store::open(&dir)?, copied))
     }
 
     pub fn open(data_dir: &Path) -> Result<Store> {

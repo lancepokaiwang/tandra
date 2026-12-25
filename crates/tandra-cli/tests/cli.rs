@@ -114,37 +114,91 @@ fn output_and_help_follow_the_language() {
 /// Windows keeps a private copy of new AppData files for packaged apps, so the
 /// default folder is elsewhere and older records are copied over once.
 #[cfg(windows)]
-#[test]
-fn records_move_out_of_appdata() {
-    let home = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir().unwrap();
-    let appdata = home.path().join("AppData").join("Roaming");
-    let old = tandra_core::Store::open(&appdata.join("tandra").join("data")).unwrap();
-    let project = old.add_project("demo", work.path().to_str().unwrap()).unwrap().id;
-    old.create_task(project, "from before", "", None).unwrap();
-    let run = |args: &[&str]| {
-        let o = Command::new(env!("CARGO_BIN_EXE_tandra"))
-            .args(args)
-            .current_dir(work.path())
-            .env_remove("TANDRA_DATA_DIR")
-            .env("USERPROFILE", home.path())
-            .env("APPDATA", &appdata)
-            .env("TANDRA_LANG", "en")
-            .output()
+mod old_records {
+    use super::*;
+    use std::path::PathBuf;
+    use tandra_core::Store;
+
+    struct Profile {
+        home: TempDir,
+        work: TempDir,
+    }
+
+    impl Profile {
+        fn new() -> Profile {
+            Profile { home: tempfile::tempdir().unwrap(), work: tempfile::tempdir().unwrap() }
+        }
+
+        fn appdata(&self) -> PathBuf {
+            self.home.path().join("AppData").join("Roaming")
+        }
+
+        fn old_dir(&self) -> PathBuf {
+            self.appdata().join("tandra").join("data")
+        }
+
+        fn old_store(&self) -> (Store, i64) {
+            let old = Store::open(&self.old_dir()).unwrap();
+            let id = old.add_project("demo", self.work.path().to_str().unwrap()).unwrap().id;
+            old.create_task(id, "from before", "", None).unwrap();
+            (old, id)
+        }
+
+        fn command(&self, args: &[&str]) -> Command {
+            let mut c = Command::new(env!("CARGO_BIN_EXE_tandra"));
+            c.args(args)
+                .current_dir(self.work.path())
+                .env_remove("TANDRA_DATA_DIR")
+                .env("USERPROFILE", self.home.path())
+                .env("APPDATA", self.appdata())
+                .env("TANDRA_LANG", "en");
+            c
+        }
+    }
+
+    #[test]
+    fn are_copied_once_with_a_notice() {
+        let p = Profile::new();
+        let (old, project) = p.old_store();
+        let list = || p.command(&["task", "list"]).output().unwrap();
+        // `old` is still open, so its newest records are only in the WAL file.
+        let first = list();
+        assert!(stdout(&first).contains("#1 [to do] from before"), "{}", stderr(&first));
+        assert!(stderr(&first).contains(p.old_dir().to_str().unwrap()));
+        assert!(stderr(&first).contains("Restart"));
+        assert!(p.home.path().join(".tandra").join("tandra.db").is_file());
+        // Later changes to the old file must not replace the new records.
+        old.create_task(project, "too late", "", None).unwrap();
+        assert!(p.command(&["task", "add", "new"]).status().unwrap().success());
+        let second = list();
+        let text = stdout(&second);
+        assert!(text.contains("#2 [to do] new") && !text.contains("too late"), "{text}");
+        assert_eq!(stderr(&second), "");
+        assert_eq!(old.list_tasks(project, true).unwrap().len(), 2);
+        let files = std::fs::read_dir(p.home.path().join(".tandra")).unwrap();
+        let names: Vec<_> = files.map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        assert!(names.iter().all(|n| n.starts_with("tandra.db")), "{names:?}");
+    }
+
+    /// Some agents start servers with only a few environment variables.
+    #[test]
+    fn are_found_without_the_appdata_variable() {
+        let p = Profile::new();
+        p.old_store();
+        let o = p.command(&["task", "list"]).env_remove("APPDATA").output().unwrap();
+        assert!(stdout(&o).contains("from before"), "{}", stderr(&o));
+    }
+
+    /// Starting empty would hide the problem, so the command stops instead.
+    #[test]
+    fn that_cannot_be_read_are_named_in_the_error() {
+        let p = Profile::new();
+        std::fs::create_dir_all(p.old_dir()).unwrap();
+        std::fs::write(p.old_dir().join("tandra.db"), "this is not a database ".repeat(50))
             .unwrap();
-        assert!(o.status.success(), "{}", stderr(&o));
-        stdout(&o)
-    };
-    // `old` is still open, so its newest records are only in the WAL file.
-    assert!(run(&["task", "list"]).contains("#1 [to do] from before"));
-    assert!(home.path().join(".tandra").join("tandra.db").is_file());
-    // Later changes to the old file must not replace the new records.
-    old.create_task(project, "too late", "", None).unwrap();
-    run(&["task", "add", "new"]);
-    let list = run(&["task", "list"]);
-    assert!(list.contains("#2 [to do] new") && !list.contains("too late"), "{list}");
-    assert_eq!(old.list_tasks(project, true).unwrap().len(), 2);
-    let files = std::fs::read_dir(home.path().join(".tandra")).unwrap();
-    let names: Vec<_> = files.map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
-    assert!(names.iter().all(|n| n.starts_with("tandra.db") && !n.contains("copy")), "{names:?}");
+        let o = p.command(&["project", "list"]).output().unwrap();
+        assert!(!o.status.success());
+        assert!(stderr(&o).contains(p.old_dir().to_str().unwrap()), "{}", stderr(&o));
+        assert!(!p.home.path().join(".tandra").join("tandra.db").exists());
+    }
 }

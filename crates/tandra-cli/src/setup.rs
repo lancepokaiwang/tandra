@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use similar::{ChangeTag, TextDiff};
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 
+const DESKTOP_CONFIG: &str = "claude_desktop_config.json";
 const BLOCK_START: &str = "<!-- tandra:start -->";
 const BLOCK_END: &str = "<!-- tandra:end -->";
 const BLOCK: &str = "<!-- tandra:start -->
@@ -59,7 +60,7 @@ pub fn plan_setup(home: &Path, project: &Path, mcp_bin: &Path) -> Result<Vec<Cha
         (project.join("AGENTS.md"), &edit_instructions),
     ];
     if let Some(folder) = desktop_app_folder(home) {
-        files.push((folder.join("claude_desktop_config.json"), &json_edit));
+        files.push((folder.join(DESKTOP_CONFIG), &json_edit));
     }
     let claude_md = project.join("CLAUDE.md");
     if claude_md.exists() {
@@ -91,10 +92,14 @@ fn desktop_app_folder(home: &Path) -> Option<PathBuf> {
     let local = home.join("AppData").join("Local");
     let packaged = local.join("Packages");
     let inside_package = |p: PathBuf| p.join("LocalCache").join("Roaming").join("Claude");
-    claude_folders(&local.join("Claude-Data"))
+    let folders: Vec<PathBuf> = claude_folders(&local.join("Claude-Data"))
         .chain(claude_folders(&packaged).map(inside_package))
         .chain([home.join("AppData").join("Roaming").join("Claude")])
-        .find(|f| f.is_dir())
+        .filter(|f| f.is_dir())
+        .collect();
+    // Prefer the folder in use: an empty one may be a leftover.
+    let in_use = folders.iter().find(|f| f.join(DESKTOP_CONFIG).is_file());
+    in_use.or(folders.first()).cloned()
 }
 
 /// Folders named after the app's package, such as `Claude_pzs8sxrjxfjjc`.

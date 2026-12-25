@@ -8,7 +8,7 @@ use tandra_core::Store;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let store = Store::open_default()?;
+    let (store, _) = Store::open_default()?;
     tools::Tandra::new(store).serve(stdio()).await?.waiting().await?;
     Ok(())
 }
