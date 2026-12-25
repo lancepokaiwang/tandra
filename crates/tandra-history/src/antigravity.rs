@@ -7,9 +7,28 @@ use std::path::Path;
 use crate::paths::{self, Project};
 use crate::{Conversation, Origin, Tool, open_database, title};
 
+pub const FOLDERS: [&str; 2] = ["antigravity", "antigravity-cli"];
+
+/// The folder of each conversation. Empty if that cannot be read.
+pub fn places(summaries: &Path) -> HashMap<String, String> {
+    let read = || -> rusqlite::Result<HashMap<_, _>> {
+        let db = open_database(summaries)?;
+        let mut query =
+            db.prepare("SELECT conversation_id, workspace_uris FROM conversation_summaries")?;
+        let rows = query.query_map([], |row| {
+            let uris: Option<String> = row.get(1)?;
+            let uris: Vec<String> =
+                serde_json::from_str(&uris.unwrap_or_default()).unwrap_or_default();
+            Ok((row.get(0)?, uris.iter().find_map(|uri| paths::from_uri(uri)).unwrap_or_default()))
+        })?;
+        rows.collect()
+    };
+    if summaries.is_file() { read().unwrap_or_default() } else { HashMap::new() }
+}
+
 pub fn list(home: &Path, project: &Project) -> Result<Vec<Conversation>, String> {
     let mut found = HashMap::new();
-    for folder in ["antigravity", "antigravity-cli"] {
+    for folder in FOLDERS {
         let path = home.join(folder).join("conversation_summaries.db");
         if !path.is_file() {
             continue;

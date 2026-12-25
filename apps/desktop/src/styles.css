@@ -2077,3 +2077,279 @@ button.primary {
 .ask fieldset small {
   color: var(--muted);
 }
+
+.report > header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.report {
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+}
+.report-parts {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 28px;
+}
+/* Side by side, each part scrolls on its own. */
+@container (min-width: 748px) {
+  .report-parts {
+    flex: 1 1 0;
+    grid-template: minmax(0, 1fr) / repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    min-height: 0;
+  }
+  .report-parts > div {
+    overflow-y: auto;
+    padding: 0 10px 12px 0;
+  }
+}
+.report .note {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.report h3 select {
+  margin-left: auto;
+}
+.tiles {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin: 0;
+}
+.tiles div,
+.weeks {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+}
+.tiles dt,
+.weeks figcaption {
+  color: var(--muted);
+  font-size: 12px;
+}
+.tiles dd {
+  margin: 2px 0 0;
+  font-size: 22px;
+  font-weight: 650;
+}
+.weeks {
+  margin: 12px 0;
+}
+.weeks ol {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  align-items: end;
+  height: 122px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.weeks li {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  height: 100%;
+}
+.weeks b {
+  font-size: 12px;
+  font-weight: 600;
+}
+.weeks .bar {
+  width: 20px;
+  border-radius: 4px 4px 0 0;
+  background: var(--accent);
+}
+.weeks small {
+  align-self: stretch;
+  padding-top: 4px;
+  border-top: 1px solid var(--line-strong);
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
+.sums,
+.prices table {
+  width: 100%;
+  margin-top: 12px;
+  border-collapse: collapse;
+}
+.sums th,
+.sums td,
+.prices th,
+.prices td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  font-weight: 400;
+  text-align: right;
+}
+.sums th:first-child,
+.prices th:first-child {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.sums thead th,
+.prices thead th {
+  color: var(--muted);
+  font-size: 12px;
+}
+.sums td {
+  font-variant-numeric: tabular-nums;
+}
+.receipt {
+  --paper: light-dark(#fffdf6, #24221d);
+  max-width: 440px;
+  margin: 0 auto;
+  padding: 26px 22px 30px;
+  background: var(--paper);
+  color: var(--text);
+  font: 12.5px/1.6 var(--mono);
+  filter: drop-shadow(0 2px 8px light-dark(#181c2424, #0006));
+  /* Torn off at both ends. */
+  mask:
+    conic-gradient(from 135deg at top, #0000, #000 1deg 89deg, #0000 90deg) top / 12px 7px repeat-x,
+    conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) bottom / 12px 7px
+      repeat-x,
+    linear-gradient(#000 0 0) center / 100% calc(100% - 13px) no-repeat;
+}
+.receipt > header,
+.receipt > footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  text-align: center;
+}
+.receipt > header {
+  padding-bottom: 12px;
+}
+.receipt > header strong {
+  font-size: 16px;
+  letter-spacing: 1px;
+}
+.receipt section,
+.receipt .total {
+  padding: 8px 0;
+  border-top: 1px dashed var(--line-strong);
+}
+.receipt h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+.receipt .line {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+}
+.receipt .line > span:first-child {
+  overflow-wrap: anywhere;
+}
+.receipt .line > span:last-child {
+  flex: none;
+}
+.receipt .model,
+.receipt .fine,
+.receipt .maker,
+.receipt footer span {
+  color: var(--muted);
+}
+.receipt ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.receipt li {
+  animation: none;
+}
+.receipt .maker {
+  padding-top: 4px;
+}
+.receipt .model {
+  padding-left: 14px;
+  font-size: 11px;
+}
+.receipt section + .line:not(.total) {
+  padding-top: 8px;
+  border-top: 1px dashed var(--line-strong);
+}
+.receipt .total {
+  margin-top: 8px;
+  border-top: 3px double var(--line-strong);
+  font-size: 17px;
+  font-weight: 700;
+}
+.receipt .joke {
+  margin: 6px 0;
+  text-align: center;
+}
+.barcode {
+  height: 38px;
+  margin: 14px 24px 12px;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--text) 0 2px,
+    #0000 2px 5px,
+    var(--text) 5px 6px,
+    #0000 6px 8px,
+    var(--text) 8px 11px,
+    #0000 11px 13px
+  );
+}
+.share-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.share {
+  width: min(540px, calc(100vw - 32px));
+}
+.share-paper {
+  overflow-y: auto;
+  max-height: calc(100vh - 330px);
+  min-height: 120px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.share-paper img {
+  display: block;
+  width: 100%;
+}
+.share-source {
+  position: fixed;
+  left: -9999px;
+  width: 440px;
+}
+.share label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.share footer button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.prices {
+  max-width: 560px;
+  margin: 16px auto 0;
+}
+.prices summary {
+  cursor: pointer;
+}
+.prices input {
+  width: 74px;
+  padding: 3px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  text-align: right;
+}

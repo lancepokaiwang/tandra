@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { App } from './App'
+import { picture } from './picture'
 
 type Args = Record<string, unknown>
 let calls: [string, Args][]
@@ -36,6 +37,8 @@ beforeEach(() => {
     terminal_write: () => null,
     terminal_close: () => null,
     recent_activity: () => [],
+    work: () => [],
+    tokens: () => ({ spent: [], unread: 0 }),
     subscription_usage: () => [],
     project_changes: () => ({ branch: 'main', changes: [] }),
     project_file: () => ({ kind: 'text', text: 'hello\nworld\n', truncated: false }),
@@ -1078,4 +1081,135 @@ test('a conversation runs in a terminal or in a chat, not in both', async () => 
   await userEvent.click(row)
   expect(screen.queryByRole('log')).toBeNull()
   expect(sent('chat_open')).toHaveLength(1)
+})
+
+const spent = (more: object) => ({
+  tool: 'claude', project_id: 1, month: '2026-12', model: 'claude-opus-5-6', long: false, fast: false,
+  input: 0, cached: 0, write_short: 0, write_long: 0, output: 0, ...more,
+})
+
+test('the bill adds up by project, and leaves out what has no price', async () => {
+  answers.tokens = () => ({
+    unread: 0,
+    spent: [
+      spent({ output: 1_000_000 }),
+      spent({ tool: 'codex', project_id: null, model: 'codex-auto-review', input: 5_000_000 }),
+      spent({ month: '2026-11', input: 1_000_000 }),
+    ],
+  })
+  render(<App />)
+  await click('統計與帳單')
+  const bill = await screen.findByRole('region', { name: 'AI 帳單' })
+  const text = () => bill.querySelector('.receipt')!.textContent
+  expect(within(bill).getByRole('region', { name: 'one' }).textContent).toMatch(/^one\$20\.00/)
+  expect(within(bill).getByRole('region', { name: '其他資料夾' }).textContent).toContain('未定價')
+  expect(text()).toContain('合計$20.00')
+  expect(text()).toContain('不含單價表裡沒有價格的模型：codex-auto-review')
+  expect(text()).toContain('Antigravity無資料')
+  expect(text()).toContain('僅供娛樂，非真實帳單')
+  // A price of one's own.
+  await userEvent.click(within(bill).getByText('單價表'))
+  await userEvent.type(within(bill).getByLabelText('codex-auto-review 輸入'), '2')
+  // The other prices are not zero, but still not known.
+  expect(text()).toContain('合計$20.00')
+  await userEvent.type(within(bill).getByLabelText('codex-auto-review 快取'), '0')
+  await userEvent.type(within(bill).getByLabelText('codex-auto-review 輸出'), '0')
+  expect(text()).toContain('合計$30.00')
+  const input = within(bill).getByLabelText('codex-auto-review 輸入')
+  await userEvent.clear(input)
+  await userEvent.type(input, '4')
+  expect(text()).toContain('合計$40.00')
+  await userEvent.click(within(bill).getByRole('button', { name: '還原' }))
+  expect(text()).toContain('合計$20.00')
+  await userEvent.selectOptions(within(bill).getByLabelText('月份'), '2026-11')
+  expect(text()).toContain('合計$4.00')
+})
+
+test('the statistics add up by project and by agent', async () => {
+  const task = (id: number, more: object) => ({
+    task_id: id, project_id: 1, status: 'todo', assignee: null, seconds: 0, done_at: null, ...more,
+  })
+  answers.work = () => [
+    task(1, { status: 'done', assignee: 'codex', seconds: 5400, done_at: new Date().toISOString() }),
+    task(2, { status: 'in_progress', assignee: 'codex', seconds: 1800 }),
+    task(3, { project_id: 2 }),
+  ]
+  render(<App />)
+  await click('統計與帳單')
+  const part = await screen.findByRole('region', { name: '統計' })
+  const row = (name: string) => within(part).getByRole('row', { name: new RegExp(`^${name}`) }).textContent
+  expect(row('one')).toBe('one1 / 22 小時 0 分')
+  expect(row('two')).toBe('two0 / 10 分')
+  expect(row('Codex')).toBe('Codex1 / 22 小時 0 分')
+  expect(part.querySelector('.weeks li:last-child b')!.textContent).toBe('1')
+})
+
+test('the bill has a sum for each project and each series of models', async () => {
+  answers.tokens = () => ({
+    unread: 0,
+    spent: [
+      spent({ output: 100_000 }),
+      spent({ project_id: 2, output: 1_000_000 }),
+      spent({ project_id: 2, model: 'claude-opus-5', output: 1_000_000 }),
+      spent({ project_id: 2, model: 'claude-sonnet-5-6', output: 1_000_000 }),
+      spent({ project_id: 2, model: 'claude-odd-1', output: 1_000_000 }),
+    ],
+  })
+  render(<App />)
+  await click('統計與帳單')
+  const bill = await screen.findByRole('region', { name: 'AI 帳單' })
+  // What costs most comes first.
+  const names = [...bill.querySelectorAll('.receipt h4')].map((h) => h.textContent)
+  expect(names).toEqual(['two$55.00', 'one$2.00'])
+  const two = within(within(bill).getByRole('region', { name: 'two' }))
+  const row = (name: string) => two.getByRole('listitem', { name })
+  expect(row('Claude Opus').textContent).toContain('$45.00')
+  expect(within(row('Claude Opus')).getByText('claude-opus-5').closest('p')!.textContent).toContain('$25.00')
+  expect(row('Claude Sonnet').textContent).toContain('$10.00')
+  expect(row('Claude Odd').textContent).toContain('未定價')
+})
+
+test('the statistics do not wait for the tokens, and missing files are told', async () => {
+  let answer: (value: unknown) => void = () => {}
+  answers.tokens = () => new Promise((resolve) => (answer = resolve))
+  render(<App />)
+  await click('統計與帳單')
+  await screen.findByRole('region', { name: '統計' })
+  expect(screen.queryByRole('region', { name: 'AI 帳單' })).toBeNull()
+  answer({ spent: [], unread: 2 })
+  expect((await screen.findByRole('region', { name: 'AI 帳單' })).textContent).toContain('有 2 個紀錄檔讀不到')
+})
+
+vi.mock('./picture', () => ({ picture: vi.fn() }))
+
+test('the bill is shared as a picture, without names of projects unless wanted', async () => {
+  answers.tokens = () => ({ unread: 0, spent: [spent({ output: 1_000_000 })] })
+  answers.save_picture = () => true
+  const seen: string[] = []
+  vi.mocked(picture).mockImplementation(async (paper) => {
+    seen.push(paper.textContent!)
+    return new Blob(['png'], { type: 'image/png' })
+  })
+  render(<App />)
+  await click('統計與帳單')
+  await click('分享')
+  const dialog = within(await screen.findByRole('dialog', { name: '分享帳單' }))
+  await dialog.findByRole('img', { name: 'AI 帳單' })
+  await userEvent.click(dialog.getByRole('button', { name: '另存圖片' }))
+  await dialog.findByText('已儲存圖片。')
+  expect(seen[0]).toContain('專案 1')
+  expect(seen[0]).toContain('$20.00')
+  expect(seen[0]).not.toContain('one')
+  expect(calls.filter(([command]) => command === 'save_picture')).toHaveLength(1)
+
+  await userEvent.click(dialog.getByRole('checkbox', { name: '顯示專案名稱' }))
+  expect(dialog.queryByText('已儲存圖片。')).toBeNull()
+  await dialog.findByRole('img', { name: 'AI 帳單' })
+  // The user can also change their mind in the window of the system.
+  answers.save_picture = () => false
+  await userEvent.click(dialog.getByRole('button', { name: '另存圖片' }))
+  await waitFor(() => expect(calls.filter(([command]) => command === 'save_picture')).toHaveLength(2))
+  expect(seen).toHaveLength(2)
+  expect(seen[1]).toContain('one')
+  expect(dialog.queryByText('已儲存圖片。')).toBeNull()
 })

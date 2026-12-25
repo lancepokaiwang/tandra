@@ -5,15 +5,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
-use tandra_core::{Activity, Project, Store, TaskWithHandoff};
-use tandra_history::{Conversation, History, Homes, Tool};
+use tandra_core::{Activity, Project, Store, TaskWithHandoff, Work};
+use tandra_history::{Conversation, History, Homes, Ledger, Spent, Tool};
 use tandra_workspace::{
     Answer, ChatEvent, Chats, Diff, Entry, GitStatus, Limit, Preview, Program, TerminalEvent,
     Terminals, delete_conversation as delete_with_tool, git_diff, git_status, list_dir,
     open_in_vscode, preview, show_in_file_manager, usage,
 };
-use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, Manager, State};
+use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
 
 /// The UI translates `code`; `detail` is the original message.
 #[derive(Debug, Clone, Serialize)]
@@ -57,12 +58,21 @@ impl From<Project> for ProjectView {
     }
 }
 
+#[derive(Debug, Serialize)]
+pub struct Bill {
+    spent: Vec<Spent>,
+    /// How many files could not be read, so that their tokens are missing.
+    unread: usize,
+}
+
 pub struct App {
     /// A store that cannot be opened is reported in the window.
     store: Result<Mutex<Store>>,
     pub terminals: Terminals,
     pub chats: Chats,
     history: History,
+    /// Only one at a time can bring it up to date.
+    ledger: Mutex<()>,
 }
 
 impl App {
@@ -72,6 +82,7 @@ impl App {
             terminals: Terminals::default(),
             chats: Chats::default(),
             history: History::new(Homes::of_user()),
+            ledger: Mutex::default(),
         }
     }
 
@@ -101,6 +112,18 @@ impl App {
             tasks.extend(store.list_tasks_with_handoff(project.id, false)?);
         }
         Ok(tasks)
+    }
+
+    /// What all models took, from the records that the tools keep.
+    fn tokens(&self, ledger: &Path) -> Result<Bill> {
+        let projects = self.store()?.list_projects()?;
+        let projects: Vec<_> = projects.into_iter().map(|p| (p.id, p.path.into())).collect();
+        let _one = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
+        let spent = Ledger::open(ledger).and_then(|mut ledger| {
+            let unread = ledger.update(self.history.homes())?;
+            Ok(Bill { spent: ledger.spent(&projects)?, unread })
+        });
+        spent.map_err(|e| CommandError { code: "tokens", detail: e.to_string() })
     }
 
     fn add_project(&self, path: &str) -> Result<ProjectView> {
@@ -275,6 +298,45 @@ pub async fn subscription_usage(handle: AppHandle, program: Program) -> Result<V
     in_background(move || Ok(usage(program, &folder)?)).await
 }
 
+/// How long tasks were in progress. `now` is the time of the window.
+#[tauri::command(async)]
+pub fn work(app: State<App>, now: String) -> Result<Vec<Work>> {
+    Ok(app.store()?.work(&now)?)
+}
+
+/// The first time can take a while, because there may be many records.
+#[tauri::command]
+pub async fn tokens(handle: AppHandle) -> Result<Bill> {
+    let ledger = tandra_core::default_data_dir()?.join("tokens.db");
+    in_background(move || handle.state::<App>().tokens(&ledger)).await
+}
+
+/// The user chooses the place, so the window cannot write where it wants. False
+/// if they cancel.
+#[tauri::command]
+pub async fn save_picture(window: WebviewWindow, request: Request<'_>) -> Result<bool> {
+    let picture = png(request.body())?.to_vec();
+    let name = request.headers().get("name").and_then(|name| name.to_str().ok());
+    let name = format!("{}.png", name.unwrap_or("tandra"));
+    in_background(move || {
+        let ask = window.dialog().file().set_parent(&window);
+        let place = ask.set_file_name(name).add_filter("PNG", &["png"]).blocking_save_file();
+        let Some(place) = place else { return Ok(false) };
+        let failed = |e: String| CommandError { code: "picture", detail: e };
+        let place = place.into_path().map_err(|e| failed(e.to_string()))?;
+        std::fs::write(place, picture).map_err(|e| failed(e.to_string()))?;
+        Ok(true)
+    })
+    .await
+}
+
+fn png(body: &InvokeBody) -> Result<&[u8]> {
+    match body {
+        InvokeBody::Raw(bytes) if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Ok(bytes),
+        _ => Err(CommandError { code: "picture", detail: "not a PNG".into() }),
+    }
+}
+
 #[tauri::command(async)]
 pub fn add_project(app: State<App>, path: String) -> Result<ProjectView> {
     app.add_project(&path)
@@ -424,5 +486,12 @@ mod tests {
         let error = CommandError::from(tandra_workspace::Error::Git("bad".into()));
         let json = serde_json::to_value(error).unwrap();
         assert_eq!(json, serde_json::json!({ "code": "git", "detail": "git: bad" }));
+    }
+
+    #[test]
+    fn only_a_png_is_saved_as_a_picture() {
+        assert!(png(&InvokeBody::Raw(b"\x89PNG\r\n\x1a\nrest".to_vec())).is_ok());
+        assert_eq!(png(&InvokeBody::Raw(b"MZ".to_vec())).unwrap_err().code, "picture");
+        assert_eq!(png(&InvokeBody::default()).unwrap_err().code, "picture");
     }
 }

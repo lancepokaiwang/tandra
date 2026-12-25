@@ -275,3 +275,46 @@ export function openTerminal(
     close: () => send('terminal_close', {}),
   }
 }
+
+/** What the events of one task add up to. */
+export type Work = {
+  task_id: number
+  project_id: number
+  status: Task['status']
+  assignee: Agent | null
+  /** How long it was in progress. */
+  seconds: number
+  done_at: string | null
+}
+
+export const readWork = () => invoke<Work[]>('work', { now: new Date().toISOString() })
+
+/** The tokens that one model took in one month. */
+export type Spent = {
+  tool: Subscription
+  /** `null` for folders that belong to no project. */
+  project_id: number | null
+  /** Like `2026-12`. */
+  month: string
+  model: string
+  long: boolean
+  fast: boolean
+  /** Without those of the cache. */
+  input: number
+  cached: number
+  write_short: number
+  write_long: number
+  output: number
+}
+
+/** `unread` files could not be read, so their tokens are missing. */
+export type Tokens = { spent: Spent[]; unread: number }
+
+/** The window of the system asks where. False if the user cancels there. */
+export const savePicture = async (name: string, png: Blob) =>
+  invoke<boolean>('save_picture', new Uint8Array(await png.arrayBuffer()), { headers: { name } })
+
+export const copyPicture = (png: Blob) =>
+  navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+
+export const readTokens = () => invoke<Tokens>('tokens')
