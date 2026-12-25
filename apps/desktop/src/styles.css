@@ -2230,17 +2230,32 @@ button.primary {
   justify-content: space-between;
   gap: 14px;
 }
-.receipt .line span:first-child {
+.receipt .line > span:first-child {
   overflow-wrap: anywhere;
 }
-.receipt .line span:last-child {
+.receipt .line > span:last-child {
   flex: none;
 }
-.receipt small,
+.receipt .model,
 .receipt .fine,
 .receipt .maker,
 .receipt footer span {
   color: var(--muted);
+}
+.receipt ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.receipt li {
+  animation: none;
+}
+.receipt .maker {
+  padding-top: 4px;
+}
+.receipt .model {
+  padding-left: 14px;
+  font-size: 11px;
 }
 .receipt section + .line:not(.total) {
   padding-top: 8px;

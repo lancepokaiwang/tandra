@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { Spent } from './api'
-import { cost } from './prices'
+import { cost, series } from './prices'
 
 const M = 1_000_000
 const spent = (model: string, more: Partial<Spent>): Spent => ({
@@ -37,4 +37,16 @@ test('an unknown model has no price until the user gives one', () => {
   const some = spent('codex-auto-review', { input: M })
   expect(cost(some, {})).toBeUndefined()
   expect(cost(some, { 'codex-auto-review': { input: 3, cached: 0, output: 0 } })).toBeCloseTo(3)
+})
+
+test('models of all versions belong to one series', () => {
+  expect(['claude-opus-5-6', 'claude-opus-5', 'claude-3-opus-20240229'].map(series)).toEqual(
+    Array(3).fill('Claude Opus'),
+  )
+  expect(['gpt-6.3-astra', 'gemini-4-neon', 'gemini-helium', 'gpt-7'].map(series)).toEqual([
+    'GPT Astra',
+    'Gemini Neon',
+    'Gemini Helium',
+    'GPT',
+  ])
 })

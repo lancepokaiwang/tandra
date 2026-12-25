@@ -1097,7 +1097,7 @@ test('the bill adds up by project, and leaves out what has no price', async () =
   await click('統計與帳單')
   const bill = await screen.findByRole('region', { name: 'AI 帳單' })
   const text = () => bill.querySelector('.receipt')!.textContent
-  expect(within(within(bill).getByRole('region', { name: 'one' })).getByText('$20.00')).toBeTruthy()
+  expect(within(bill).getByRole('region', { name: 'one' }).textContent).toMatch(/^one\$20\.00/)
   expect(within(bill).getByRole('region', { name: '其他資料夾' }).textContent).toContain('未定價')
   expect(text()).toContain('合計$20.00')
   expect(text()).toContain('不含價格不明的模型：codex-auto-review')
@@ -1134,4 +1134,26 @@ test('the statistics add up by project and by agent', async () => {
   expect(row('two')).toBe('two0 / 10 分')
   expect(row('Codex')).toBe('Codex1 / 22 小時 0 分')
   expect(part.querySelector('.weeks li:last-child b')!.textContent).toBe('1')
+})
+
+test('the bill has a sum for each project and each series of models', async () => {
+  answers.tokens = () => [
+    spent({ output: 100_000 }),
+    spent({ project_id: 2, output: 1_000_000 }),
+    spent({ project_id: 2, model: 'claude-opus-5', output: 1_000_000 }),
+    spent({ project_id: 2, model: 'claude-sonnet-5-6', output: 1_000_000 }),
+    spent({ project_id: 2, model: 'claude-odd-1', output: 1_000_000 }),
+  ]
+  render(<App />)
+  await click('統計與帳單')
+  const bill = await screen.findByRole('region', { name: 'AI 帳單' })
+  // What costs most comes first.
+  const names = [...bill.querySelectorAll('.receipt h4')].map((h) => h.textContent)
+  expect(names).toEqual(['two$55.00', 'one$2.00'])
+  const two = within(within(bill).getByRole('region', { name: 'two' }))
+  const row = (name: string) => two.getByRole('listitem', { name })
+  expect(row('Claude Opus').textContent).toContain('$45.00')
+  expect(within(row('Claude Opus')).getByText('claude-opus-5').closest('p')!.textContent).toContain('$25.00')
+  expect(row('Claude Sonnet').textContent).toContain('$10.00')
+  expect(row('Claude Odd').textContent).toContain('未定價')
 })

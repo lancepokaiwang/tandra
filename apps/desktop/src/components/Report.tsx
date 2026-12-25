@@ -1,7 +1,16 @@
 import { Fragment, useCallback, useEffect, useState } from 'react'
 import { type Agent, type Project, readTokens, readWork, type Spent, type Subscription, type Work } from '../api'
 import { describeError, type Texts, useTexts } from '../i18n'
-import { cost, modelName, type Price, priceOf, type Prices, PRICES_AT, useOwnPrices } from '../prices'
+import {
+  modelName,
+  type Price,
+  priceOf,
+  type Prices,
+  PRICES_AT,
+  series,
+  sum,
+  useOwnPrices,
+} from '../prices'
 import { Icon } from './Icon'
 
 const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
@@ -163,16 +172,14 @@ function Bill({ spent, projects }: { spent: Spent[]; projects: Project[] }) {
   const rows = spent.filter((s) => s.month === month)
   const models = [...new Set(rows.map((s) => modelName(s.model)))].sort()
   const unknown = models.filter((model) => !priceOf(model, own))
-  const total = rows.reduce((sum, s) => sum + (cost(s, own) ?? 0), 0)
+  const total = sum(rows, own) ?? 0
   const money = new Intl.NumberFormat(t.locale, {
     style: 'currency',
     currency: 'USD',
     currencyDisplay: 'narrowSymbol',
   })
   const count = new Intl.NumberFormat(t.locale, { notation: 'compact', maximumFractionDigits: 1 })
-  const owners = [...projects.map((p) => p.id), null].filter((id) =>
-    rows.some((s) => ownerOf(s, projects) === id),
-  )
+  const owners = groups(rows, (s) => ownerOf(s, projects), own)
   return (
     <section aria-label={t.bill}>
       <h3>
@@ -191,17 +198,18 @@ function Bill({ spent, projects }: { spent: Spent[]; projects: Project[] }) {
           <span>{t.slogan}</span>
           <span>{month ?? '—'}</span>
         </header>
-        {owners.map((owner) => (
-          <section key={owner} aria-label={projects.find((p) => p.id === owner)?.name ?? t.otherFolders}>
-            <h4>{projects.find((p) => p.id === owner)?.name ?? t.otherFolders}</h4>
-            <Lines
-              rows={rows.filter((s) => ownerOf(s, projects) === owner)}
-              own={own}
-              money={money}
-              count={count}
-            />
-          </section>
-        ))}
+        {owners.map(([owner, rows]) => {
+          const name = projects.find((p) => p.id === owner)?.name ?? t.otherFolders
+          return (
+            <section key={owner} aria-label={name}>
+              <h4 className="line">
+                <span>{name}</span>
+                <span>{amount(sum(rows, own), money, t)}</span>
+              </h4>
+              <Lines rows={rows} own={own} money={money} count={count} />
+            </section>
+          )
+        })}
         {TOOLS.filter((tool) => !rows.some((s) => s.tool === tool)).map((tool) => (
           <p className="line" key={tool}>
             <span>{t.programs[tool]}</span>
@@ -253,6 +261,16 @@ const label = (model: string, t: Texts) => (model === 'unknown' ? t.unknownModel
 const ownerOf = (s: Spent, projects: Project[]) =>
   projects.some((p) => p.id === s.project_id) ? s.project_id : null
 
+/** The rows with the same key, and what costs most first. */
+function groups<K>(rows: Spent[], key: (row: Spent) => K, own: Prices): [K, Spent[]][] {
+  const all = new Map<K, Spent[]>()
+  for (const row of rows) all.set(key(row), [...(all.get(key(row)) ?? []), row])
+  return [...all].sort(([, a], [, b]) => (sum(b, own) ?? -1) - (sum(a, own) ?? -1))
+}
+
+const amount = (dollars: number | undefined, money: Intl.NumberFormat, t: Texts) =>
+  dollars === undefined ? t.noPrice : money.format(dollars)
+
 function Lines(props: {
   rows: Spent[]
   own: Prices
@@ -260,32 +278,36 @@ function Lines(props: {
   count: Intl.NumberFormat
 }) {
   const t = useTexts()
-  return TOOLS.map((tool) => {
-    const rows = props.rows.filter((s) => s.tool === tool)
-    const models = [...new Set(rows.map((s) => modelName(s.model)))].sort()
-    if (rows.length === 0) return null
-    return (
-      <Fragment key={tool}>
-        <p className="line maker">{t.programs[tool]}</p>
-        {models.map((model) => {
-          const same = rows.filter((s) => modelName(s.model) === model)
-          const tokens = same.reduce(
-            (sum, s) => sum + s.input + s.cached + s.write_short + s.write_long + s.output,
-            0,
-          )
-          const dollars = same.reduce((sum, s) => sum + (cost(s, props.own) ?? 0), 0)
-          return (
-            <p className="line" key={model}>
-              <span>
-                {label(model, t)} <small>{t.tokenCount(props.count.format(tokens))}</small>
-              </span>
-              <span>{priceOf(model, props.own) ? props.money.format(dollars) : t.noPrice}</span>
-            </p>
-          )
-        })}
-      </Fragment>
-    )
-  })
+  const { own, money } = props
+  const tokens = (rows: Spent[]) =>
+    rows.reduce((all, s) => all + s.input + s.cached + s.write_short + s.write_long + s.output, 0)
+  return groups(props.rows, (s) => s.tool, own).map(([tool, rows]) => (
+    <Fragment key={tool}>
+      <p className="line maker">{t.programs[tool]}</p>
+      <ul>
+        {groups(rows, (s) => (s.model === 'unknown' ? t.unknownModel : series(s.model)), own).map(
+          ([name, rows]) => (
+            <li key={name} aria-label={name}>
+              <p className="line">
+                <span>{name}</span>
+                <span>{amount(sum(rows, own), money, t)}</span>
+              </p>
+              {groups(rows, (s) => modelName(s.model), own).map(([model, rows], _, all) => (
+                <p className="line model" key={model}>
+                  <span>
+                    {model !== 'unknown' && <span>{model}</span>}{' '}
+                    {t.tokenCount(props.count.format(tokens(rows)))}
+                  </span>
+                  {/* Of a single one, it is the sum above. */}
+                  {all.length > 1 && <span>{amount(sum(rows, own), money, t)}</span>}
+                </p>
+              ))}
+            </li>
+          ),
+        )}
+      </ul>
+    </Fragment>
+  ))
 }
 
 function PriceRow(props: {

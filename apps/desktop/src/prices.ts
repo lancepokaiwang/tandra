@@ -48,6 +48,20 @@ export type Prices = Record<string, Price>
 /** Some records name the day when the model came out. */
 export const modelName = (model: string) => model.replace(/-20\d{6}$/, '')
 
+/** The name without the version: "Claude Opus" for all of its versions. */
+export const series = (model: string) =>
+  modelName(model)
+    .split('-')
+    .filter((word) => !/^\d/.test(word))
+    .map((word) => (word === 'gpt' ? 'GPT' : word.charAt(0).toUpperCase() + word.slice(1)))
+    .join(' ')
+
+/** `undefined` if there is no price for any of them. */
+export function sum(all: Spent[], own: Prices): number | undefined {
+  const costs = all.map((spent) => cost(spent, own)).filter((dollars) => dollars !== undefined)
+  return costs.length > 0 ? costs.reduce((a, b) => a + b, 0) : undefined
+}
+
 export function priceOf(model: string, own: Prices): Price | undefined {
   const name = modelName(model)
   if (own[name]) return own[name]
