@@ -179,6 +179,8 @@ export type Grant = { what: string; place: string }
 export type Choice = 'allow' | 'allow_always' | 'deny'
 export type Ask = {
   id: string
+  /** Who asks, if it is not the agent itself. */
+  helper: string | null
   title: 'command' | 'change' | 'permissions' | 'tool' | 'question'
   detail: string
   choices: Choice[]

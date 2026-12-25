@@ -186,6 +186,19 @@ fn codex_is_not_busy_once_its_program_is_gone() {
 }
 
 #[test]
+fn a_codex_that_knows_no_locks_is_busy_as_long_as_it_writes() {
+    let mut setup = Setup::new();
+    let text = meta("a", "/work/web", "\"cli\"") + &event("task_started");
+    let file = setup.write("codex/sessions/rollout-a.jsonl", &text);
+    // Another version has made this folder.
+    setup.write("codex/thread-writer-locks/b.lock", "");
+    assert_eq!(setup.sessions(&[])[0].3, State::Busy);
+    let before = SystemTime::now() - Duration::from_secs(11 * 60);
+    File::options().write(true).open(file).unwrap().set_modified(before).unwrap();
+    assert_eq!(setup.sessions(&[])[0].3, State::Idle);
+}
+
+#[test]
 fn antigravity_is_as_new_as_the_log_beside_its_record() {
     let mut setup = Setup::new();
     let home = setup.dir.path().join("gemini/antigravity");
@@ -231,5 +244,7 @@ fn codex_waits_only_if_the_user_decides() {
     assert_eq!(state("user", &[script]), State::Waiting);
     assert_eq!(state("user", &[said]), State::Busy);
     assert_eq!(state("user", &[call, result]), State::Busy);
+    let talks = result.replace("ok", "see require_escalated");
+    assert_eq!(state("user", &[call, &talks]), State::Busy);
     assert_eq!(state("auto_review", &[call]), State::Busy);
 }

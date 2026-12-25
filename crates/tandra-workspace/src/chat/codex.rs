@@ -181,7 +181,7 @@ impl Codex {
         let named = |name: &str, value: &Value| {
             string(value).map(|value| format!("{name}: {value}")).unwrap_or_default()
         };
-        let event = match method {
+        let mut event = match method {
             "item/commandExecution/requestApproval" => {
                 let kind = Some(&params["kind"]).filter(|kind| **kind != "command");
                 let detail = [
@@ -225,6 +225,7 @@ impl Codex {
                     choices: once,
                     always: Vec::new(),
                     questions: questions.collect(),
+                    helper: None,
                 }
             }
             "mcpServer/elicitation/request" => {
@@ -244,6 +245,9 @@ impl Codex {
                 return;
             }
         };
+        if let ChatEvent::Ask { helper, .. } = &mut event {
+            *helper = string(&params["threadId"]).filter(|id| self.thread.as_ref() != Some(id));
+        }
         self.asked.insert(id, message.clone());
         out.events.push(event);
     }
@@ -337,7 +341,8 @@ impl Codex {
                 out.events.push(news(id, HelperKind::Task, state, None));
             }
             "turn/completed" => {
-                if params["turn"]["status"] == "interrupted" {
+                // Codex may never say how these have ended.
+                if matches!(params["turn"]["status"].as_str(), Some("interrupted" | "failed")) {
                     self.commands.retain(|id, _| self.behind.contains(id));
                 }
                 for (id, (command, printed)) in &self.commands {
@@ -420,6 +425,11 @@ impl Translator for Codex {
                 if let Some(id) = id.as_u64() {
                     self.response(id, message, out);
                 } else if let Some(helper) = id.as_str().and_then(|id| id.strip_prefix(LOOK)) {
+                    if let Some(error) = string(&message["error"]["message"]) {
+                        self.unread.insert(helper.into());
+                        out.events.push(ChatEvent::Problem { error });
+                        return;
+                    }
                     let turns = message["result"]["thread"]["turns"].as_array();
                     let items = turns.into_iter().flatten().filter_map(|t| t["items"].as_array());
                     let events = items.flatten().filter_map(|item| event(item, true)).collect();

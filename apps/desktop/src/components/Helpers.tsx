@@ -84,19 +84,21 @@ export function Activity(props: {
 }
 
 /** Names the helper that is shown instead of the conversation. */
-export function HelperBar(props: { chats: Chats; id: string; helper: Helper; onBack: () => void }) {
-  const { chats, id, helper } = props
+export function HelperBar(props: { chats: Chats; id: string; helper: Helper; visible: boolean; onBack: () => void }) {
+  const { chats, id, helper, visible } = props
   const t = useTexts()
   const live = helper.kind === 'task' && helper.state === 'running'
   useEffect(() => {
+    if (!visible) return
     chats.look(id, helper.id)
     if (!live) return
     const timer = setInterval(() => chats.look(id, helper.id), LOOK_EVERY)
     return () => clearInterval(timer)
-  }, [chats, id, helper.id, live])
+  }, [chats, id, helper.id, live, visible])
   return (
     <div className="helper-bar">
-      <button onClick={props.onBack}>
+      {/* The button that was pressed is gone. */}
+      <button autoFocus onClick={props.onBack}>
         <Icon name="back" size={13} />
         {t.backToChat}
       </button>

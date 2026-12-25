@@ -9,7 +9,7 @@ import {
   useSyncExternalStore,
 } from 'react'
 import type { Answer, Ask, Project, Subscription } from '../api'
-import { type Chats, type Item, isWorking, START } from '../chats'
+import { type Chats, type Helper, type Item, isWorking, START } from '../chats'
 import { describeError, useTexts } from '../i18n'
 import { Activity, HelperBar } from './Helpers'
 import { Icon } from './Icon'
@@ -85,7 +85,16 @@ export function ChatView(props: {
   const name = t.programs[tool]
   return (
     <div className={`chat ${tool} ${isWorking(chat) ? 'at-work' : ''}`}>
-      {helper && <HelperBar chats={chats} id={id} helper={helper} onBack={() => show(null)} />}
+      {helper && <HelperBar
+          chats={chats}
+          id={id}
+          helper={helper}
+          visible={props.visible}
+          onBack={() => {
+            show(null)
+            list.current?.focus()
+          }}
+        />}
       <div
         className="messages"
         ref={list}
@@ -125,7 +134,12 @@ export function ChatView(props: {
             />
           ))}
           {chat.asks.map((ask) => (
-            <Question key={ask.id} ask={ask} onAnswer={(answer) => chats.answer(id, ask.id, answer)} />
+            <Question
+              key={ask.id}
+              ask={ask}
+              helper={chat.helpers.find((one) => one.id === ask.helper)}
+              onAnswer={(answer) => chats.answer(id, ask.id, answer)}
+            />
           ))}
           {chat.error !== undefined && (
             <p role="alert" className="error">
@@ -270,8 +284,8 @@ const Changes = ({ text }: { text: string }) => (
   </pre>
 )
 
-function Question(props: { ask: Ask; onAnswer: (answer: Answer) => void }) {
-  const { ask, onAnswer } = props
+function Question(props: { ask: Ask; helper?: Helper; onAnswer: (answer: Answer) => void }) {
+  const { ask, helper, onAnswer } = props
   const t = useTexts()
   const [chosen, setChosen] = useState<Record<string, string[]>>({})
   const [own, setOwn] = useState<Record<string, string>>({})
@@ -296,6 +310,11 @@ function Question(props: { ask: Ask; onAnswer: (answer: Answer) => void }) {
   return (
     <div className="ask" role="group" aria-label={t.askTitles[ask.title]}>
       <h4>{t.askTitles[ask.title]}</h4>
+      {ask.helper && (
+        <small>
+          {t.helperKinds[helper?.kind ?? 'agent']} · {helper?.title ?? ask.helper}
+        </small>
+      )}
       {ask.detail && <Changes text={ask.detail} />}
       {ask.questions.map(({ id, text, options, several, secret }) => (
         <fieldset key={id}>

@@ -33,13 +33,17 @@ pub struct Claude {
     mode: Option<String>,
     /// What runs beside the conversation, as it was announced.
     tasks: HashMap<String, Value>,
+    /// Those that Claude Code has listed as going on in the background.
+    listed: HashSet<String>,
     /// Those of them that the window knows and that still run.
     live: HashSet<String>,
     /// What each step does, by its id.
     titles: HashMap<String, String>,
     /// Where the output of a command in the background goes.
     outputs: HashMap<String, PathBuf>,
-    /// Transcripts of helpers from before.
+    /// What of it the window has.
+    seen: HashMap<String, String>,
+    /// Transcripts of helpers from before that the window does not have yet.
     past: HashMap<String, PathBuf>,
 }
 
@@ -56,7 +60,7 @@ impl Claude {
 
     fn show(&mut self, id: &str, out: &mut Out) {
         let Some(task) = self.tasks.get(id) else { return };
-        if !self.live.insert(id.into()) {
+        if task["ambient"] == true || !self.live.insert(id.into()) {
             return;
         }
         let kind = kind_of(task);
@@ -83,14 +87,43 @@ impl Claude {
         if self.live.remove(id) || note.is_some() {
             out.events.push(news(id, kind_of(task), state, note));
         }
+        // Those that it has waited for cannot go on without it.
+        let child = |other: &&String| {
+            let task = &self.tasks[*other];
+            task["parent_task_id"] == id && task["is_backgrounded"] != true
+        };
+        for child in self.live.iter().filter(child).cloned().collect::<Vec<_>>() {
+            self.end(&child, state, None, out);
+        }
+    }
+
+    /// Whether it ends with the turn, because the agent waits for it.
+    fn is_awaited(&self, id: &str) -> bool {
+        let mut above = HashSet::new();
+        let mut next = Some(id);
+        while let Some(id) = next.filter(|id| above.insert(*id)) {
+            let Some(task) = self.tasks.get(id) else { break };
+            if task["is_backgrounded"] == true {
+                return false;
+            }
+            next = task["parent_task_id"].as_str();
+        }
+        true
     }
 
     /// <https://code.claude.com/docs/en/agent-sdk/typescript#sdktaskstartedmessage>
     fn task(&mut self, message: &Value, out: &mut Out) {
         if message["subtype"] == "background_tasks_changed" {
             let listed = message["tasks"].as_array().into_iter().flatten();
-            let listed: HashSet<_> = listed.filter_map(|task| task["task_id"].as_str()).collect();
-            let gone = self.live.iter().filter(|id| !listed.contains(id.as_str()));
+            self.listed = listed.filter_map(|task| string(&task["task_id"])).collect();
+            // Not every kind of task says so by itself.
+            for id in self.listed.clone() {
+                if let Some(task) = self.tasks.get_mut(&id) {
+                    task["is_backgrounded"] = true.into();
+                    self.show(&id, out);
+                }
+            }
+            let gone = self.live.iter().filter(|id| !self.listed.contains(*id));
             // Helpers that the agent waits for are not in the list.
             let gone = gone.filter(|id| self.tasks[*id]["is_backgrounded"] == true);
             for id in gone.cloned().collect::<Vec<_>>() {
@@ -106,10 +139,15 @@ impl Claude {
             _ => None,
         };
         match message["subtype"].as_str() {
-            Some("task_started") if message["ambient"] != true => {
-                self.tasks.insert(id.clone(), message.clone());
+            Some("task_started") => {
+                let mut task = message.clone();
+                if self.listed.contains(&id) {
+                    task["is_backgrounded"] = true.into();
+                }
                 // Every command is a task, but most of them are awaited.
-                if kind_of(message) == HelperKind::Agent || message["is_backgrounded"] == true {
+                let shown = kind_of(&task) == HelperKind::Agent || task["is_backgrounded"] == true;
+                self.tasks.insert(id.clone(), task);
+                if shown {
                     self.show(&id, out);
                 }
             }
@@ -127,7 +165,8 @@ impl Claude {
             }
             Some("task_notification") => {
                 let shown = self.tasks.get(&id).is_some_and(|task| {
-                    kind_of(task) == HelperKind::Agent || task["is_backgrounded"] == true
+                    task["ambient"] != true
+                        && (kind_of(task) == HelperKind::Agent || task["is_backgrounded"] == true)
                 });
                 if let (true, Some(state)) = (shown, state(&message["status"])) {
                     self.end(&id, state, string(&message["summary"]), out);
@@ -165,6 +204,15 @@ impl Claude {
         };
         let Some(id) = string(&message["agent_id"]).or_else(by_step) else { return };
         if message["type"] != "user" && message["type"] != "assistant" {
+            return;
+        }
+        // Some are not announced, and then their end is not either.
+        if !self.tasks.contains_key(&id) {
+            let task = json!({"task_type": "local_agent", "tool_use_id": starter});
+            self.tasks.insert(id.clone(), task);
+            self.show(&id, out);
+        }
+        if self.tasks[&id]["ambient"] == true {
             return;
         }
         let events = events(message);
@@ -266,7 +314,7 @@ impl Claude {
         let name = string(&request["tool_name"]).unwrap_or_default();
         let questions = if name == "AskUserQuestion" { questions(request) } else { Vec::new() };
         let choices = vec![Choice::Allow, Choice::AllowAlways, Choice::Deny];
-        out.events.push(if questions.is_empty() {
+        let mut event = if questions.is_empty() {
             let detail = whole(&name, &request["input"]);
             ask(id.clone(), "tool", detail, choices, grants(request))
         } else {
@@ -277,8 +325,13 @@ impl Claude {
                 choices: vec![Choice::Allow, Choice::Deny],
                 always: Vec::new(),
                 questions,
+                helper: None,
             }
-        });
+        };
+        if let ChatEvent::Ask { helper, .. } = &mut event {
+            *helper = string(&request["agent_id"]);
+        }
+        out.events.push(event);
         self.asked.insert(id, request.clone());
     }
 }
@@ -350,7 +403,7 @@ impl Translator for Claude {
                 out.events.push(ChatEvent::Idle { error });
                 // Those that the agent was waiting for have ended with it.
                 let state = if stopped { ToolState::Stopped } else { ToolState::Done };
-                let awaited = |id: &&String| self.tasks[*id]["is_backgrounded"] != true;
+                let awaited = |id: &&String| self.is_awaited(id);
                 for id in self.live.iter().filter(awaited).cloned().collect::<Vec<_>>() {
                     self.end(&id, state, None, out);
                 }
@@ -399,11 +452,19 @@ impl Translator for Claude {
 
     fn look(&mut self, helper: &str, out: &mut Out) {
         if let Some(file) = self.past.get(helper) {
-            let events = fs::read(file).map(|bytes| said(&lines(&bytes))).unwrap_or_default();
-            out.events.push(ChatEvent::Inside { id: helper.into(), events });
+            match fs::read(file) {
+                Ok(bytes) => {
+                    let events = said(&lines(&bytes));
+                    out.events.push(ChatEvent::Inside { id: helper.into(), events });
+                    self.past.remove(helper);
+                }
+                Err(e) => out.events.push(ChatEvent::Problem { error: e.to_string() }),
+            }
         } else if let Some(file) = self.outputs.get(helper)
             && let Ok(text) = end_of(file)
+            && self.seen.get(helper) != Some(&text)
         {
+            self.seen.insert(helper.into(), text.clone());
             out.events.push(output(helper, None, Some(text), None));
         }
     }

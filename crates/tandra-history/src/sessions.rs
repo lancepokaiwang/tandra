@@ -67,6 +67,8 @@ struct Rollout {
     asks_user: bool,
     /// Commands that need a yes and have no result yet, and since when.
     asked: HashMap<String, i64>,
+    /// Its version of Codex uses locks, because there was one.
+    locks: bool,
 }
 
 impl Watch {
@@ -133,7 +135,15 @@ impl Watch {
                 (state, since) = (State::Waiting, asked);
             }
             let lock = home.join(LOCKS).join(format!("{}.lock", rollout.id));
-            if state != State::Idle && home.join(LOCKS).is_dir() && is_free(&lock) {
+            rollout.locks |= lock.exists();
+            let gone = if lock.exists() {
+                is_free(&lock)
+            } else {
+                // Codex removes old ones when it starts. But one that is too
+                // old for locks can run beside one that has made the folder.
+                home.join(LOCKS).is_dir() && (rollout.locks || !is_newer(&file, QUIET))
+            };
+            if state != State::Idle && gone {
                 // The program was closed or has crashed in the middle of a turn.
                 (state, since) = (State::Idle, rollout.since);
             }
@@ -222,12 +232,12 @@ impl Rollout {
                     self.asks_user = about["approval_policy"] != "never"
                         && matches!(about["approvals_reviewer"].as_str(), None | Some("user"));
                 }
-            } else if has("require_escalated") {
-                let line: Value = serde_json::from_slice(line).unwrap_or_default();
-                self.call(&line["payload"], now);
             } else if !self.asked.is_empty() && has("_call_output\"") {
                 let line: Value = serde_json::from_slice(line).unwrap_or_default();
                 self.asked.remove(line["payload"]["call_id"].as_str().unwrap_or_default());
+            } else if has("require_escalated") {
+                let line: Value = serde_json::from_slice(line).unwrap_or_default();
+                self.call(&line["payload"], now);
             }
             return;
         };
@@ -306,21 +316,24 @@ fn last_steps(file: &Path) -> rusqlite::Result<Option<State>> {
 /// have no such folder.
 const LOCKS: &str = "thread-writer-locks";
 
-/// Whether nobody holds the lock any more. Codex removes old ones when it
-/// starts. This only looks, so that it is never in the way of the program, and
-/// for a lock that is there, only Windows can do that.
+/// A turn that has written nothing for so long and has no lock is over.
+const QUIET: Duration = Duration::from_secs(10 * 60);
+
+/// Whether nobody holds the lock any more. This only looks, so that it is never
+/// in the way of the program, and only on Windows can that tell.
 fn is_free(lock: &Path) -> bool {
     use std::io::Read;
-    if !lock.exists() {
-        return true;
-    }
     cfg!(windows) && File::open(lock).is_ok_and(|mut lock| lock.read(&mut [0]).is_ok())
 }
 
 fn is_recent(file: &Path) -> bool {
+    is_newer(file, RECENT)
+}
+
+fn is_newer(file: &Path, than: Duration) -> bool {
     let modified = file.metadata().and_then(|about| about.modified());
     // A time in the future is recent, too.
-    modified.is_ok_and(|at| at.elapsed().map_or(true, |age| age < RECENT))
+    modified.is_ok_and(|at| at.elapsed().map_or(true, |age| age < than))
 }
 
 fn millis(at: SystemTime) -> i64 {

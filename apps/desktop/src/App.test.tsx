@@ -941,6 +941,19 @@ test('Enter in an input method does not send', async () => {
   expect(sent('chat_send')).toEqual([])
 })
 
+test('a question names the helper that asks, also after the answer of the agent', async () => {
+  render(<App />)
+  await openProject('one')
+  await click('與 Claude Code 的新對話')
+  await say(
+    READY,
+    { type: 'helper', id: 'h', parent: null, kind: 'agent', title: 'Look around', tool: null, state: 'running', note: null, can_stop: true },
+    { type: 'ask', id: 'q', helper: 'h', title: 'tool', detail: 'rm x', choices: ['allow', 'deny'], always: [], questions: [] },
+    { type: 'idle', error: null },
+  )
+  expect(screen.getByRole('group', { name: '要允許這個動作嗎？' }).textContent).toContain('子代理 · Look around')
+})
+
 test('the agent acts only after a yes', async () => {
   render(<App />)
   await newChat()
@@ -949,7 +962,7 @@ test('the agent acts only after a yes', async () => {
     { what: 'Bash(rm:*)', place: 'localSettings' },
     { what: 'addDirectories: C:\\x', place: 'session' },
   ]
-  await say(READY, { type: 'ask', id: 'q', title: 'command', detail: 'rm x', choices, always, questions: [] })
+  await say(READY, { type: 'ask', id: 'q', helper: null, title: 'command', detail: 'rm x', choices, always, questions: [] })
   const ask = within(await screen.findByRole('group', { name: '要執行這個指令嗎？' }))
   expect(ask.getByText('rm x')).toBeTruthy()
   // It says how far the second button goes.
@@ -965,7 +978,7 @@ test('a question of the agent can be answered', async () => {
   render(<App />)
   await newChat()
   const questions = [{ id: 'q1', text: 'Which?', options: [{ label: 'A', description: null }, { label: 'B', description: null }], several: false, secret: false }]
-  await say(READY, { type: 'ask', id: 'q', title: 'question', detail: '', choices: ['allow', 'deny'], always: [], questions })
+  await say(READY, { type: 'ask', id: 'q', helper: null, title: 'question', detail: '', choices: ['allow', 'deny'], always: [], questions })
   expect((await screen.findByRole<HTMLButtonElement>('button', { name: '回答' })).disabled).toBe(true)
   await click('A')
   await click('B')
@@ -1249,7 +1262,7 @@ test('a chat that asks something shows in the sidebar at once', async () => {
   await userEvent.type(await composer(), 'go{Enter}')
   const place = () => within(screen.getByRole('navigation')).getByRole('button', { name: /^one/ }).textContent
   await waitFor(() => expect(place()).toContain('執行中'))
-  await say({ type: 'ask', id: 'q', title: 'command', detail: 'rm x', choices: ['allow', 'deny'], always: [], questions: [] })
+  await say({ type: 'ask', id: 'q', helper: null, title: 'command', detail: 'rm x', choices: ['allow', 'deny'], always: [], questions: [] })
   await waitFor(() => expect(place()).toContain('等你回覆'))
 })
 

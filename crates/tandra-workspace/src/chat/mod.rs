@@ -50,6 +50,8 @@ pub enum ChatEvent {
         choices: Vec<Choice>,
         always: Vec<Grant>,
         questions: Vec<Question>,
+        /// Who asks, if it is not the agent itself.
+        helper: Option<String>,
     },
     /// Nobody needs to answer this any more.
     Answered { id: String },
@@ -240,7 +242,15 @@ fn ask(
     if always.is_empty() {
         choices.retain(|choice| *choice != Choice::AllowAlways);
     }
-    ChatEvent::Ask { id, title: title.into(), detail, choices, always, questions: Vec::new() }
+    ChatEvent::Ask {
+        id,
+        title: title.into(),
+        detail,
+        choices,
+        always,
+        questions: Vec::new(),
+        helper: None,
+    }
 }
 
 /// Every field, so that nothing of what is allowed stays hidden.

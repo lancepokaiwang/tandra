@@ -71,7 +71,8 @@ const UNKNOWN: Helper = {
   kind: 'agent',
   title: null,
   tool: null,
-  state: 'running',
+  // Only what is said to run does.
+  state: 'done',
   note: null,
   canStop: false,
   inside: START,
@@ -95,11 +96,11 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
     items[at] = item
   }
   const get = (id: string) => items[places.get(id) ?? -1]
-  /** Nothing runs and nothing is asked any more. */
+  /** The agent itself does nothing and asks nothing any more. */
   const rest = () => {
     state.busy = false
     state.since = null
-    state.asks = []
+    state.asks = state.asks.filter((ask) => ask.helper !== null)
     items.forEach((item, i) => {
       if (item.kind === 'tool' && item.state === 'running') items[i] = { ...item, state: 'done' }
     })
@@ -154,6 +155,9 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
         break
       }
       case 'helper':
+        if (event.state && event.state !== 'running') {
+          state.asks = state.asks.filter((ask) => ask.helper !== event.id)
+        }
         helper(event.id, (old) => {
           const now = event.state ?? old.state
           // The output of a task is one step, which ended as the task did.
@@ -200,9 +204,12 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
       case 'closed':
         if (state.busy) takeBack()
         rest()
+        state.asks = []
         // They have ended with the tool.
         state.helpers = state.helpers.map((old) =>
-          old.state === 'running' ? { ...old, state: 'done', canStop: false } : old,
+          old.state === 'running'
+            ? { ...old, state: 'done', canStop: false, inside: reduce(old.inside, [{ type: 'idle', error: null }]) }
+            : old,
         )
         state.closed = true
         state.error = event.error ?? undefined
@@ -363,7 +370,7 @@ export class Chats {
 
   private fail(key: string, chat: Chat, error: unknown, closed = false) {
     if (this.all.get(key)?.chat !== chat) return
-    this.change(key, (state) => ({ ...state, busy: false, closed: state.closed || closed, error }))
+    this.change(key, (state) => ({ ...state, busy: false, since: null, closed: state.closed || closed, error }))
   }
 
   private change(key: string, next: (state: ChatState) => ChatState) {

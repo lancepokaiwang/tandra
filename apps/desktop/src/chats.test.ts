@@ -24,7 +24,7 @@ test('the result of a tool keeps its title', () => {
 test('at the end nothing runs and nothing is asked', () => {
   const state = after(
     { type: 'tool', id: 'a', title: 'ls', detail: null, output: null, state: 'running' },
-    { type: 'ask', id: 'q', title: 'tool', detail: '', choices: ['allow'], always: [], questions: [] },
+    { type: 'ask', id: 'q', title: 'tool', detail: '', choices: ['allow'], always: [], questions: [], helper: null },
     { type: 'closed', error: 'gone' },
   )
   expect(state).toMatchObject({ asks: [], busy: false, closed: true, error: 'gone' })
@@ -79,4 +79,28 @@ test('the output of a stopped task says so, even when its end was heard first', 
   const going = after({ ...news, state: 'running' }, { type: 'inside', id: 'h', events: [step] })
   const over = reduce(going, [{ ...news, state: 'done' }, { ...news, state: 'stopped' }])
   expect(over.helpers[0]!.inside.items).toMatchObject([{ id: 'h', state: 'stopped' }])
+})
+
+test('the question of a helper stays until it is answered or the helper ends', () => {
+  const ask = { type: 'ask', title: 'tool', detail: 'x', choices: ['allow'], always: [], questions: [] } as const
+  const idle: ChatEvent = { type: 'idle', error: null }
+  const both: ChatEvent[] = [
+    { type: 'working' },
+    { ...news, state: 'running' },
+    { ...ask, choices: ['allow'], always: [], questions: [], id: 'mine', helper: null },
+    { ...ask, choices: ['allow'], always: [], questions: [], id: 'its', helper: 'h' },
+    idle,
+  ]
+  const state = after(...both)
+  expect(state.asks.map(({ id }) => id)).toEqual(['its'])
+  expect(reduce(state, [{ type: 'answered', id: 'its' }]).asks).toEqual([])
+  expect(reduce(state, [{ ...news, state: 'done' }]).asks).toEqual([])
+  expect(reduce(state, [{ type: 'closed', error: null }]).asks).toEqual([])
+})
+
+test('a helper that nobody has announced does not run, and its steps end with the tool', () => {
+  const step: ChatEvent = { type: 'tool', id: 's', title: 'x', detail: null, output: null, state: 'running' }
+  expect(isWorking(after({ type: 'inside', id: 'h', events: [step] }))).toBe(false)
+  const closed = after({ ...news, state: 'running' }, { type: 'inside', id: 'h', events: [step] }, { type: 'closed', error: null })
+  expect(closed.helpers[0]!.inside.items).toMatchObject([{ state: 'done' }])
 })

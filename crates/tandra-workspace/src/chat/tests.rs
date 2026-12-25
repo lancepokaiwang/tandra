@@ -663,6 +663,7 @@ fn claude_shows_commands_in_the_background_with_their_output() {
     assert!(
         matches!(inside(&out)[0].1, [ChatEvent::Tool { output: Some(t), .. }] if t == "line 1\n")
     );
+    assert_eq!(after(|out| claude.look("b", out)).events, []);
     // It goes on after the turn.
     let idle = r#"{"type":"result","subtype":"success"}"#;
     assert_eq!(hear(&mut claude, idle).events, [ChatEvent::Idle { error: None }]);
@@ -736,4 +737,122 @@ fn a_helper_of_an_earlier_conversation_with_codex_is_asked_for_once() {
     let answer = r#"{"id":"look:h","result":{"thread":{"turns":[{"items":[{"type":"agentMessage","id":"a","text":"yes"}]}]}}}"#;
     let out = hear(&mut codex, answer);
     assert_eq!(inside(&out), [("h", &[text("a", Role::Agent, "yes", false)][..])]);
+}
+
+fn who_asks(out: &Out) -> Option<&str> {
+    match out.events.last() {
+        Some(ChatEvent::Ask { helper, .. }) => helper.as_deref(),
+        event => panic!("{event:?}"),
+    }
+}
+
+#[test]
+fn a_question_says_which_helper_asks() {
+    let ask = |agent: &str| {
+        format!(
+            r#"{{"type":"control_request","request_id":"q","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"x"}}{agent}}}}}"#
+        )
+    };
+    let mut claude = claude::Claude::default();
+    assert_eq!(who_asks(&hear(&mut claude, &ask(""))), None);
+    assert_eq!(who_asks(&hear(&mut claude, &ask(r#","agent_id":"s""#))), Some("s"));
+
+    let mut codex = codex(None);
+    hear(&mut codex, THREAD);
+    let ask = |thread: &str| {
+        format!(
+            r#"{{"id":9,"method":"item/commandExecution/requestApproval","params":{{"threadId":"{thread}","itemId":"i","command":"x"}}}}"#
+        )
+    };
+    assert_eq!(who_asks(&hear(&mut codex, &ask("t"))), None);
+    assert_eq!(who_asks(&hear(&mut codex, &ask("h"))), Some("h"));
+}
+
+const RESULT: &str = r#"{"type":"result","subtype":"success"}"#;
+
+#[test]
+fn a_helper_that_was_not_announced_ends_with_the_turn() {
+    let says = |id: &str| {
+        format!(
+            r#"{{"type":"assistant","uuid":"1","message":{{"id":"m","content":[{{"type":"text","text":"hi"}}]}},"parent_tool_use_id":"t{id}","agent_id":"{id}"}}"#
+        )
+    };
+    let mut claude = claude::Claude::default();
+    let out = hear(&mut claude, &says("s"));
+    assert_eq!((helpers(&out).len(), inside(&out).len()), (1, 1));
+    assert_eq!(helpers(&hear(&mut claude, RESULT)), [("s", HelperKind::Agent, None, DONE)]);
+    // What the tool does for itself is nothing to show.
+    let ambient = r#"{"type":"system","subtype":"task_started","task_id":"a","ambient":true,"task_type":"local_agent"}"#;
+    let end = r#"{"type":"system","subtype":"task_notification","task_id":"a","status":"completed","summary":"ok"}"#;
+    let listed = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a","ambient":true}]}"#;
+    let all = [ambient, listed, &says("a"), end].join("\n");
+    assert_eq!(hear(&mut claude, &all).events, []);
+}
+
+#[test]
+fn a_helper_of_a_helper_in_the_background_outlives_the_turn() {
+    let mut claude = claude::Claude::default();
+    let tasks = r#"{"type":"system","subtype":"task_started","task_id":"p","description":"Parent","is_backgrounded":true,"task_type":"local_agent"}
+{"type":"system","subtype":"task_started","task_id":"c","parent_task_id":"p","description":"Child","is_backgrounded":false,"task_type":"local_agent"}"#;
+    assert_eq!(helpers(&hear(&mut claude, tasks)).len(), 2);
+    assert_eq!(helpers(&hear(&mut claude, RESULT)), []);
+    assert_eq!(after(|out| claude.stop("c", out)).write.len(), 1);
+    // But not the one that waits for it.
+    let end =
+        r#"{"type":"system","subtype":"task_updated","task_id":"p","patch":{"status":"killed"}}"#;
+    let ended = hear(&mut claude, end);
+    let stopped = Some(ToolState::Stopped);
+    let agent = HelperKind::Agent;
+    assert_eq!(helpers(&ended), [("p", agent, None, stopped), ("c", agent, None, stopped)]);
+}
+
+#[test]
+fn all_that_is_listed_goes_on_in_the_background() {
+    let started = r#"{"type":"system","subtype":"task_started","task_id":"w","description":"Long call","task_type":"mcp_task"}"#;
+    let listed = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"w","task_type":"mcp_task","description":"Long call"}]}"#;
+    let gone = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#;
+    for lines in [[started, listed], [listed, started]] {
+        let mut claude = claude::Claude::default();
+        let out = hear(&mut claude, &lines.join("\n"));
+        assert_eq!(helpers(&out), [("w", HelperKind::Task, Some("Long call"), RUNS)]);
+        assert_eq!(helpers(&hear(&mut claude, RESULT)), []);
+        assert_eq!(helpers(&hear(&mut claude, gone)), [("w", HelperKind::Task, None, DONE)]);
+    }
+}
+
+#[test]
+fn commands_of_a_turn_that_failed_do_not_go_on() {
+    let mut codex = codex(None);
+    hear(&mut codex, THREAD);
+    let out = hear(
+        &mut codex,
+        r#"{"method":"item/started","params":{"threadId":"t","item":{"type":"commandExecution","id":"c","command":"serve","status":"inProgress"}}}
+{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"failed","error":{"message":"offline"}}}}"#,
+    );
+    assert_eq!(helpers(&out), []);
+}
+
+#[test]
+fn a_helper_that_could_not_be_read_can_be_asked_for_again() {
+    let mut codex = codex(Some("t"));
+    hear(
+        &mut codex,
+        r#"{"id":2,"result":{"thread":{"id":"t","turns":[{"items":[{"type":"collabAgentToolCall","id":"c","tool":"spawnAgent","status":"completed","receiverThreadIds":["h"],"prompt":"Look"}]}]}}}"#,
+    );
+    after(|out| codex.look("h", out));
+    let out = hear(&mut codex, r#"{"id":"look:h","error":{"code":1,"message":"gone"}}"#);
+    assert_eq!(out.events, [ChatEvent::Problem { error: "gone".into() }]);
+    assert_eq!(after(|out| codex.look("h", out)).write.len(), 1);
+}
+
+#[test]
+fn what_did_not_change_is_not_sent_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("agent-s.jsonl");
+    std::fs::write(&file, r#"{"type":"assistant","uuid":"1","message":{"id":"m","content":[]}}"#)
+        .unwrap();
+    let helper = PastHelper { id: "s".into(), title: None, tool: None, file };
+    let mut claude = claude::Claude::new(vec![helper]);
+    assert_eq!(after(|out| claude.look("s", out)).events.len(), 1);
+    assert_eq!(after(|out| claude.look("s", out)).events, []);
 }
