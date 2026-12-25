@@ -11,6 +11,7 @@ use crate::{Error, Result, Store};
 macro_rules! text_enum {
     ($name:ident, $what:literal, { $($variant:ident = $text:literal),+ $(,)? }) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+        #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
         pub enum $name {
             $(#[serde(rename = $text)] $variant),+
         }

@@ -1,0 +1,162 @@
+//! The six tools. Everything here is read by agents, so it is in English.
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::{ServerHandler, schemars, tool, tool_handler, tool_router};
+use serde::{Deserialize, Serialize};
+use tandra_core::{Agent, NewHandoff, Project, Status, Store, TaskPatch};
+
+pub struct Tandra {
+    store: Mutex<Store>,
+}
+
+/// JSON text, or an error message that rmcp reports with `isError: true`.
+type ToolResult = Result<String, String>;
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct ProjectParams {
+    /// Absolute path of the folder you are working in.
+    project_path: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct ListTasksParams {
+    /// Absolute path of the folder you are working in.
+    project_path: String,
+    /// Also return finished tasks. Defaults to false.
+    include_done: Option<bool>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct CreateTaskParams {
+    /// Absolute path of the folder you are working in.
+    project_path: String,
+    title: String,
+    description: Option<String>,
+    /// Agent responsible for the task.
+    assignee: Option<Agent>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct UpdateTaskParams {
+    /// Absolute path of the folder you are working in.
+    project_path: String,
+    task_id: i64,
+    title: Option<String>,
+    description: Option<String>,
+    /// Use `waiting` when you need an answer from the user.
+    status: Option<Status>,
+    /// Agent responsible for the task.
+    assignee: Option<Agent>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct AddHandoffParams {
+    /// Absolute path of the folder you are working in.
+    project_path: String,
+    task_id: i64,
+    /// The agent you are.
+    from: Agent,
+    /// The agent that should continue. The task is assigned to it and set to
+    /// `todo`. Leave out to keep the task as it is.
+    to: Option<Agent>,
+    /// What is finished.
+    done: String,
+    /// What comes next, with enough detail to continue without asking.
+    next: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct AddDecisionParams {
+    /// Absolute path of the folder you are working in.
+    project_path: String,
+    /// What was decided.
+    content: String,
+    /// Why it was decided.
+    reason: String,
+}
+
+#[tool_router]
+impl Tandra {
+    pub fn new(store: Store) -> Self {
+        Tandra { store: Mutex::new(store) }
+    }
+
+    #[tool(
+        description = "Read the project's unfinished tasks, latest handoffs and latest decisions. Call this before you start working."
+    )]
+    fn get_project_context(&self, Parameters(p): Parameters<ProjectParams>) -> ToolResult {
+        self.run(&p.project_path, |store, project| store.context(project.id))
+    }
+
+    #[tool(description = "List the project's tasks, newest first.")]
+    fn list_tasks(&self, Parameters(p): Parameters<ListTasksParams>) -> ToolResult {
+        self.run(&p.project_path, |store, project| {
+            store.list_tasks(project.id, p.include_done.unwrap_or(false))
+        })
+    }
+
+    #[tool(description = "Create a task with status todo.")]
+    fn create_task(&self, Parameters(p): Parameters<CreateTaskParams>) -> ToolResult {
+        self.run(&p.project_path, |store, project| {
+            let description = p.description.as_deref().unwrap_or_default();
+            store.create_task(project.id, &p.title, description, p.assignee)
+        })
+    }
+
+    #[tool(
+        description = "Change a task's title, description, status or assignee. Fields you leave out stay unchanged."
+    )]
+    fn update_task(&self, Parameters(p): Parameters<UpdateTaskParams>) -> ToolResult {
+        let patch = TaskPatch {
+            title: p.title,
+            description: p.description,
+            status: p.status,
+            assignee: p.assignee,
+        };
+        self.run(&p.project_path, |store, project| store.update_task(project.id, p.task_id, patch))
+    }
+
+    #[tool(
+        description = "Record what is done and what comes next on a task, so another agent can continue. Call this before you stop."
+    )]
+    fn add_handoff(&self, Parameters(p): Parameters<AddHandoffParams>) -> ToolResult {
+        let handoff =
+            NewHandoff { task_id: p.task_id, from: p.from, to: p.to, done: p.done, next: p.next };
+        self.run(&p.project_path, |store, project| store.add_handoff(project.id, handoff))
+    }
+
+    #[tool(description = "Record a project decision and the reason for it.")]
+    fn add_decision(&self, Parameters(p): Parameters<AddDecisionParams>) -> ToolResult {
+        self.run(&p.project_path, |store, project| {
+            store.add_decision(project.id, &p.content, &p.reason)
+        })
+    }
+
+    /// Finds the project, runs `action` and returns its result as JSON text.
+    fn run<T: Serialize>(
+        &self,
+        project_path: &str,
+        action: impl FnOnce(&Store, &Project) -> tandra_core::Result<T>,
+    ) -> ToolResult {
+        // SQLite rolls back an unfinished transaction, so a poisoned lock is safe.
+        let store: MutexGuard<Store> = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let value = store
+            .resolve_project(project_path)
+            .and_then(|project| action(&store, &project))
+            .map_err(|e| e.to_string())?;
+        serde_json::to_string(&value).map_err(|e| e.to_string())
+    }
+}
+
+// Codex may only read the first 512 characters, so the text stays short.
+#[tool_handler(
+    name = "tandra",
+    instructions = "Tandra shares tasks and handoffs between Claude Code, Codex and Antigravity. \
+Pass your working folder as project_path in every call. \
+Before you start, call get_project_context. \
+When you start a task, set it to in_progress with update_task; set it to done when finished. \
+Before you stop or finish, call add_handoff with what is done and what comes next."
+)]
+impl ServerHandler for Tandra {}

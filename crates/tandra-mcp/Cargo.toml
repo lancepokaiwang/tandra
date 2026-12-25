@@ -1,0 +1,17 @@
+[package]
+name = "tandra-mcp"
+description = "MCP server that shares Tandra's task records with coding agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rmcp = { version = "3.17.0", default-features = false, features = ["server", "macros", "transport-io"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tandra-core = { version = "0.1.0", path = "../tandra-core", features = ["schemars"] }
+tokio = { version = "1.55.0", features = ["rt", "macros"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
