@@ -1,0 +1,88 @@
+import type { Conversation, FileChange } from './api'
+
+export type Shown =
+  | { type: 'file'; path: string }
+  | { type: 'change'; change: FileChange }
+  | { type: 'task'; id: number }
+  | { type: 'conversation'; conversation: Conversation }
+
+/** A tab that is not kept gives way to the next one, like in VS Code. */
+export type Tab = { key: string; item: Shown; kept: boolean }
+export type Group = { tabs: Tab[]; current: string }
+/** One or two groups side by side. `focus` is where new tabs open. */
+export type Panes = { groups: Group[]; focus: number }
+
+export const EMPTY: Panes = { groups: [], focus: 0 }
+
+export function keyOf(item: Shown): string {
+  switch (item.type) {
+    case 'file':
+      return `file ${item.path}`
+    case 'change':
+      return `change ${item.change.path}`
+    case 'task':
+      return `task ${item.id}`
+    case 'conversation':
+      return `conversation ${item.conversation.tool} ${item.conversation.id}`
+  }
+}
+
+const change = (panes: Panes, at: number, next: (group: Group) => Group): Panes => ({
+  ...panes,
+  groups: panes.groups.map((group, i) => (i === at ? next(group) : group)),
+})
+
+export function open(panes: Panes, item: Shown, kept = false): Panes {
+  const tab: Tab = { key: keyOf(item), item, kept }
+  if (panes.groups.length === 0) return { groups: [{ tabs: [tab], current: tab.key }], focus: 0 }
+  return change(panes, panes.focus, ({ tabs }) => {
+    const same = tabs.findIndex((other) => other.key === tab.key)
+    const at = same >= 0 ? same : tabs.findIndex((other) => !other.kept)
+    if (same >= 0) tab.kept ||= tabs[same]!.kept
+    return { tabs: at < 0 ? [...tabs, tab] : tabs.with(at, tab), current: tab.key }
+  })
+}
+
+export const keep = (panes: Panes, at: number, key: string) =>
+  change(panes, at, (group) => ({
+    ...group,
+    tabs: group.tabs.map((tab) => (tab.key === key ? { ...tab, kept: true } : tab)),
+  }))
+
+export const show = (panes: Panes, at: number, key: string) =>
+  focus(change(panes, at, (group) => ({ ...group, current: key })), at)
+
+export const focus = (panes: Panes, at: number): Panes =>
+  panes.focus === at ? panes : { ...panes, focus: at }
+
+export function close(panes: Panes, at: number, key: string): Panes {
+  const next = change(panes, at, ({ tabs, current }) => {
+    const index = tabs.findIndex((tab) => tab.key === key)
+    const rest = tabs.filter((tab) => tab.key !== key)
+    const neighbor = (rest[index] ?? rest.at(-1))?.key ?? ''
+    return { tabs: rest, current: current === key ? neighbor : current }
+  })
+  const groups = next.groups.filter((group) => group.tabs.length > 0)
+  return { groups, focus: groups.length === next.groups.length ? next.focus : 0 }
+}
+
+export const closeOthers = (panes: Panes, at: number, key: string) =>
+  change(panes, at, ({ tabs }) => ({ tabs: tabs.filter((tab) => tab.key === key), current: key }))
+
+/** Opens a tab on the other side too. */
+export function split(panes: Panes, at: number, key: string): Panes {
+  const tab = panes.groups[at]?.tabs.find((tab) => tab.key === key)
+  if (!tab) return panes
+  const other = at === 0 ? 1 : 0
+  const groups = panes.groups[other] ? panes.groups : [...panes.groups, { tabs: [], current: '' }]
+  return open({ groups, focus: other }, tab.item, true)
+}
+
+/** Closes what no longer exists. */
+export function forget(panes: Panes, item: Shown): Panes {
+  const key = keyOf(item)
+  return panes.groups.reduceRight(
+    (all, group, i) => (group.tabs.some((tab) => tab.key === key) ? close(all, i, key) : all),
+    panes,
+  )
+}

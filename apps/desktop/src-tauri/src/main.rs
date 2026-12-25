@@ -12,6 +12,10 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(
+            // The window decides itself what to do with a link.
+            tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build(),
+        )
         .manage(App::new(Store::open_default().map(|(store, _)| store)))
         // A reloaded page has lost its terminals, so nobody could close them.
         .on_page_load(|webview, page| {

@@ -139,10 +139,12 @@ cargo install --locked --path crates/tandra-cli
 
 專案的「對話」分頁列出你在這個資料夾與 Claude Code、Codex、Antigravity 的對話，並能在終端機接續。Tandra 平常只讀取這些工具存在本機的紀錄，不會上傳。在對話上按右鍵可以刪除：Claude Code 的檔案會移到資源回收筒，Codex 與 Antigravity 由它們自己的指令永久刪除。Claude Code 預設只保留 30 天的對話。
 
+檔案會開在分頁裡：單擊是暫時分頁，會被下一個檔案取代；雙擊則固定下來。分頁右上角的按鈕能在另一側並排開啟。Markdown 與 SVG 檔案可以切換「預覽」，預覽不會載入網路上的圖片，也不會執行檔案裡的 HTML。
+
 「用量限制」顯示各訂閱用掉多少、何時重設。數字由各家的官方工具提供，Tandra 不讀取登入憑證，也不消耗額度：
 
-- Claude Code 與 Codex：開著總覽時自動查詢，每 10 分鐘更新一次。
-- Antigravity：只在你按更新時查詢，因為官方沒有明確允許其他程式定期呼叫它。
+- 開著總覽時自動查詢，每 10 分鐘更新一次，也可以隨時按更新。
+- Antigravity 的官方沒有明確允許其他程式定期呼叫它的指令。介意的話，請不要在 PATH 裡安裝 `agy`。
 
 點進專案可以看檔案、看 git 變更、看任務與交接內容、看過去的 AI 對話，也可以開 Claude Code、Codex、Antigravity 或一般終端機。切換專案時，其他專案的終端機會繼續跑。檔案只能看，要修改請按「用 VS Code 開啟」。
 

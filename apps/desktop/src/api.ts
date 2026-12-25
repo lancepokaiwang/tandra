@@ -3,6 +3,7 @@ import { Channel, invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { open } from '@tauri-apps/plugin-dialog'
+import { openUrl } from '@tauri-apps/plugin-opener'
 
 export type Project = { id: number; name: string; path: string; exists: boolean }
 export type Entry = { name: string; path: string; is_dir: boolean }
@@ -141,6 +142,9 @@ export const openInVscode = (projectId: number, path = '') =>
 
 export const showInFileManager = (projectId: number, path = '') =>
   invoke<void>('project_reveal', { projectId, path })
+
+/** Opens a web page in the browser of the user. */
+export const openLink = (url: string) => openUrl(url)
 
 export const copyText = (text: string) => writeText(text)
 export const pasteText = () => readText()

@@ -518,19 +518,18 @@ test('the overview shows how much of each subscription is used', async () => {
   expect(within(panel.getByRole('group', { name: 'Codex' })).getByText('沒有安裝。')).toBeTruthy()
 })
 
-test('Antigravity is asked only on request, and the answer stays', async () => {
+test('every tool is asked by itself, and the answer stays', async () => {
   answers.subscription_usage = () => [{ window: 'week', name: null, used: 5, resets_at: null }]
   render(<App />)
   const asked = () => calls.filter(([c, a]) => c === 'subscription_usage' && a.program === 'antigravity')
   const card = async () => within(await screen.findByRole('group', { name: 'Antigravity' }))
-  await (await card()).findByText('只在你按更新時查詢。')
-  expect(asked()).toHaveLength(0)
-  await click('更新 Antigravity')
   expect(await (await card()).findByText('已用 5%')).toBeTruthy()
   await openProject('one')
   await click(/^總覽/)
   expect((await card()).getByText('已用 5%')).toBeTruthy()
   expect(asked()).toHaveLength(1)
+  await click('更新 Antigravity')
+  await waitFor(() => expect(asked()).toHaveLength(2))
 })
 
 test('an old answer stays on screen when an update fails', async () => {
@@ -737,4 +736,126 @@ test('a conversation of the Antigravity app cannot be deleted here', async () =>
   await userEvent.pointer({ keys: '[MouseRight]', target: row })
   const item = await screen.findByRole<HTMLButtonElement>('menuitem', { name: '刪除…' })
   expect(item.disabled).toBe(true)
+})
+
+const manyFiles = () => {
+  answers.project_dir = () => ['a.txt', 'b.txt', 'docs/x.md'].map((p) => entry(p))
+  answers.project_file = ({ path }) => ({ kind: 'text', text: `content of ${path}`, truncated: false })
+}
+const listed = (name: string) =>
+  within(document.querySelector<HTMLElement>('.browse')!).findByTitle(name)
+const side = (n: number) => within(screen.getAllByRole('region', { name: /^編輯區/ })[n]!)
+const tabNames = (n: number) =>
+  side(n)
+    .getAllByRole('tab')
+    .map((tab) => tab.textContent)
+const tabMenu = async (tab: string, item: string) => {
+  await userEvent.pointer({ keys: '[MouseRight]', target: side(0).getByRole('tab', { name: tab }) })
+  await userEvent.click(await screen.findByRole('menuitem', { name: item }))
+}
+
+test('files open in tabs, and a double click keeps one', async () => {
+  manyFiles()
+  render(<App />)
+  await openProject('one')
+  await userEvent.click(await listed('a.txt'))
+  await userEvent.click(await listed('b.txt'))
+  expect(tabNames(0)).toEqual(['b.txt'])
+  await userEvent.dblClick(await listed('b.txt'))
+  await userEvent.click(await listed('a.txt'))
+  expect(tabNames(0)).toEqual(['b.txt', 'a.txt'])
+  expect(await side(0).findByText('content of a.txt')).toBeTruthy()
+  await userEvent.click(side(0).getByRole('tab', { name: 'b.txt' }))
+  // The list shows which file is in front.
+  expect((await listed('b.txt')).getAttribute('aria-current')).toBe('true')
+  await userEvent.click(side(0).getByRole('button', { name: '關閉 b.txt' }))
+  expect(tabNames(0)).toEqual(['a.txt'])
+  await userEvent.click(side(0).getByRole('button', { name: '關閉 a.txt' }))
+  expect(screen.getByText('選一個檔案，內容會顯示在這裡。')).toBeTruthy()
+})
+
+test('two files can be seen side by side', async () => {
+  manyFiles()
+  render(<App />)
+  await openProject('one')
+  await userEvent.dblClick(await listed('a.txt'))
+  await userEvent.dblClick(await listed('b.txt'))
+  await tabMenu('a.txt', '在另一側開啟')
+  expect([tabNames(0), tabNames(1)]).toEqual([['a.txt', 'b.txt'], ['a.txt']])
+  expect(await side(0).findByText('content of b.txt')).toBeTruthy()
+  expect(await side(1).findByText('content of a.txt')).toBeTruthy()
+  // A click into one side makes it the one where files open.
+  await userEvent.click(side(0).getByText('content of b.txt'))
+  await userEvent.dblClick(await listed('x.md'))
+  expect(tabNames(0)).toEqual(['a.txt', 'b.txt', 'x.md'])
+  await tabMenu('x.md', '關閉其他')
+  expect(tabNames(0)).toEqual(['x.md'])
+  await userEvent.click(side(1).getByRole('button', { name: '關閉 a.txt' }))
+  expect(screen.getAllByRole('region', { name: /^編輯區/ })).toHaveLength(1)
+})
+
+test('a hidden tab does not ask for its file again and again', async () => {
+  manyFiles()
+  render(<App />)
+  await openProject('one')
+  await userEvent.dblClick(await listed('a.txt'))
+  await userEvent.dblClick(await listed('b.txt'))
+  const reads = (path: string) => calls.filter(([c, a]) => c === 'project_file' && a.path === path).length
+  const before = reads('a.txt')
+  const other = reads('b.txt')
+  await click('重新整理')
+  await waitFor(() => expect(reads('b.txt')).toBeGreaterThan(other))
+  expect(reads('a.txt')).toBe(before)
+})
+
+test('a Markdown file has a preview', async () => {
+  manyFiles()
+  const pixel = 'data:image/png;base64,AAAA'
+  answers.project_file = ({ path }) => {
+    if (path === 'docs/x.md')
+      return {
+        kind: 'text',
+        truncated: false,
+        text: '# Title\n\n<script>bad()</script>\n\n- [x] done\n\n[other](../a%20b.txt) [web](https://example.com/) [bad](javascript:alert(1))\n\n![pic](img/p.png) ![far](https://example.com/p.png)',
+      }
+    if (path === 'docs/img/p.png') return { kind: 'image', data_url: pixel }
+    return { kind: 'text', text: `content of ${path}`, truncated: false }
+  }
+  answers['plugin:opener|open_url'] = () => null
+  render(<App />)
+  await openProject('one')
+  await userEvent.click(await listed('a.txt'))
+  await side(0).findByText('content of a.txt')
+  expect(screen.queryByRole('button', { name: '預覽' })).toBeNull()
+  await userEvent.dblClick(await listed('x.md'))
+  await click('預覽')
+  const page = within(await screen.findByRole('article'))
+  expect(page.getByRole('heading', { name: 'Title' })).toBeTruthy()
+  expect(document.querySelector('article script')).toBeNull()
+  expect(page.getByText(/☑ done/)).toBeTruthy()
+  await waitFor(() => expect(page.getByAltText('pic').getAttribute('src')).toBe(pixel))
+  // Nothing is loaded from the network.
+  expect(page.queryByAltText('far')).toBeNull()
+  expect(page.queryByRole('link', { name: 'bad' })).toBeNull()
+  await userEvent.click(page.getByRole('link', { name: 'web' }))
+  await waitFor(() =>
+    expect(calls.some(([c, a]) => c === 'plugin:opener|open_url' && a.url === 'https://example.com/')).toBe(true),
+  )
+  await userEvent.click(page.getByRole('link', { name: 'other' }))
+  expect(await side(0).findByText('content of a b.txt')).toBeTruthy()
+  await userEvent.click(side(0).getByRole('tab', { name: 'x.md' }))
+  // Still the preview.
+  expect(await screen.findByRole('article')).toBeTruthy()
+  await click('原始碼')
+  expect(screen.queryByRole('article')).toBeNull()
+})
+
+test('the project can be opened in other ways too', async () => {
+  answers.project_reveal = () => null
+  render(<App />)
+  await openProject('one')
+  await click('其他開啟方式')
+  expect(screen.getByRole('menuitem', { name: '用 VS Code 開啟' })).toBeTruthy()
+  await userEvent.click(screen.getByRole('menuitem', { name: /檔案總管|Finder|檔案管理員/ }))
+  await waitFor(() => expect(calls).toContainEqual(['project_reveal', { projectId: 1, path: '' }]))
 })

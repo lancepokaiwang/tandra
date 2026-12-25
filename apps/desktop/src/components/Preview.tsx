@@ -1,21 +1,49 @@
-import { memo, type ReactNode, useMemo } from 'react'
-import { type FileChange, type Preview, readDiff, readFile } from '../api'
+import { memo, type MouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { type FileChange, openLink, type Preview, readDiff, readFile } from '../api'
 import { parseDiff } from '../diff'
 import { useLoaded } from '../hooks'
 import { highlight } from '../highlight'
 import { describeError, useTexts } from '../i18n'
+import { isExternal, renderMarkdown, resolveLink } from '../markdown'
 import { fileIcon, Icon } from './Icon'
 
 /** More rows than this make the window slow. */
 const MAX_DIFF_LINES = 5000
 
-export function FileView(props: { projectId: number; path: string; refresh: number }) {
+/** Files that look different from their text. */
+const RENDERED = /\.(md|markdown|svg)$/i
+
+export function FileView(props: {
+  projectId: number
+  path: string
+  refresh: number
+  /** Opens another file, for links. */
+  onOpen: (path: string) => void
+}) {
+  const t = useTexts()
+  const [rendered, setRendered] = useState(false)
   const { value, error } = useLoaded(props.path, props.refresh, () =>
     readFile(props.projectId, props.path),
   )
   return (
-    <Frame title={props.path} error={error}>
-      {value && <FileContent preview={value} name={props.path} />}
+    <Frame
+      title={props.path}
+      error={error}
+      action={
+        value?.kind === 'text' &&
+        RENDERED.test(props.path) && (
+          <button onClick={() => setRendered(!rendered)}>
+            <Icon name={rendered ? 'code' : 'image'} size={14} />
+            {rendered ? t.source : t.preview}
+          </button>
+        )
+      }
+    >
+      {value && rendered && value.kind === 'text' ? (
+        <Rendered {...props} text={value.text} truncated={value.truncated} />
+      ) : (
+        value && <FileContent preview={value} name={props.path} />
+      )}
     </Frame>
   )
 }
@@ -32,13 +60,14 @@ export function DiffView(props: { projectId: number; change: FileChange; refresh
   )
 }
 
-function Frame(props: { title: string; error: unknown; children: ReactNode }) {
+function Frame(props: { title: string; error: unknown; action?: ReactNode; children: ReactNode }) {
   const t = useTexts()
   return (
     <>
       <h3 title={props.title}>
         <Icon name={fileIcon(props.title)} />
-        {props.title}
+        <span className="name">{props.title}</span>
+        {props.action}
       </h3>
       {props.error !== undefined && (
         <p role="alert" className="error">
@@ -72,6 +101,64 @@ function FileContent({ preview, name }: { preview: Preview; name: string }) {
       return <p className="hint">{t.tooLarge(formatSize(preview.size))}</p>
   }
 }
+
+function Rendered(props: {
+  projectId: number
+  path: string
+  text: string
+  truncated: boolean
+  onOpen: (path: string) => void
+}) {
+  const { projectId, path, text } = props
+  const t = useTexts()
+  if (/\.svg$/i.test(path)) {
+    return (
+      <div className="image">
+        <img src={`data:image/svg+xml,${encodeURIComponent(text)}`} alt={path} />
+      </div>
+    )
+  }
+  const follow = (e: MouseEvent) => {
+    const link = (e.target as Element).closest('a')?.getAttribute('href')
+    if (!link) return
+    // The window itself must never leave Tandra.
+    e.preventDefault()
+    if (link.startsWith('#')) {
+      const id = decodeURIComponent(link.slice(1))
+      const heading = [...e.currentTarget.querySelectorAll('[id]')].find((h) => h.id === id)
+      heading?.scrollIntoView({ block: 'start' })
+    } else if (isExternal(link)) openLink(link).catch(() => {})
+    else props.onOpen(resolveLink(path, link))
+  }
+  return (
+    <>
+      {props.truncated && <p className="notice">{t.truncated}</p>}
+      <article className="markdown" tabIndex={0} onClick={follow} onAuxClick={follow}>
+        <Markdown projectId={projectId} path={path} text={text} />
+      </article>
+    </>
+  )
+}
+
+const Markdown = memo((props: { projectId: number; path: string; text: string }) => {
+  const { projectId, path, text } = props
+  const element = useRef<HTMLDivElement>(null)
+  const html = useMemo(() => ({ __html: renderMarkdown(text) }), [text])
+  useEffect(() => {
+    for (const image of element.current!.querySelectorAll<HTMLImageElement>('img[data-source]')) {
+      readFile(projectId, resolveLink(path, image.dataset.source!)).then(
+        (file) => {
+          if (file.kind === 'image') image.src = file.data_url
+          if (file.kind === 'text' && /\.svg/i.test(image.dataset.source!))
+            image.src = `data:image/svg+xml,${encodeURIComponent(file.text)}`
+        },
+        // The description stays.
+        () => {},
+      )
+    }
+  }, [projectId, path, html])
+  return <div ref={element} dangerouslySetInnerHTML={html} />
+})
 
 const TextContent = memo(({ text, path }: { text: string; path: string }) => {
   const count = text.split('\n').length - (text.endsWith('\n') ? 1 : 0)
