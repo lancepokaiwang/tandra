@@ -5,7 +5,10 @@ import { Icon } from './Icon'
 
 /** Each time asks GitHub, so not often. */
 const UPDATE_MS = 5 * 60_000
+/** After a failure. */
+const RETRY_MS = 60_000
 
+/** What was known stays when a later question fails. */
 type Answer = { value?: Pulls | null; error?: unknown }
 export type AllPulls = {
   /** By the id of the project. */
@@ -19,9 +22,11 @@ export function usePulls(projects: number[], refresh: number): AllPulls {
   const asked = useRef<Record<number, number>>({})
   const queue = useRef<number[]>([])
   const running = useRef(false)
-  const ask = useCallback(async (project: number) => {
+  /** The one that the user looks at comes first. */
+  const ask = useCallback(async (project: number, first = true) => {
+    const others = queue.current.filter((id) => id !== project)
+    queue.current = first ? [project, ...others] : [...others, project]
     asked.current[project] = Date.now()
-    if (!queue.current.includes(project)) queue.current.push(project)
     if (running.current) return
     running.current = true
     // One after the other, because each one starts a program.
@@ -31,14 +36,18 @@ export function usePulls(projects: number[], refresh: number): AllPulls {
         (value): Answer => ({ value }),
         (error): Answer => ({ error }),
       )
-      setAnswers((all) => ({ ...all, [id]: answer }))
+      if (answer.error !== undefined) asked.current[id] = Date.now() - UPDATE_MS + RETRY_MS
+      setAnswers((all) => ({ ...all, [id]: { ...all[id], error: undefined, ...answer } }))
     }
     running.current = false
   }, [])
   const ids = projects.join()
   useEffect(() => {
-    for (const id of ids.split(',').filter(Boolean).map(Number)) {
-      if (Date.now() - (asked.current[id] ?? -Infinity) >= UPDATE_MS) ask(id)
+    const all = ids.split(',').filter(Boolean).map(Number)
+    const alone = all.length === 1
+    for (const id of all) {
+      const old = Date.now() - (asked.current[id] ?? -Infinity) >= UPDATE_MS
+      if (old || (alone && queue.current.includes(id))) ask(id, alone)
     }
   }, [ids, refresh, ask])
   return { answers, ask }
@@ -49,6 +58,7 @@ export function PullsPanel({ pulls, projects }: { pulls: AllPulls; projects: Pro
   const t = useTexts()
   const known = projects.filter((project) => pulls.answers[project.id]?.value)
   if (known.length === 0) return null
+  const failed = projects.some((project) => pulls.answers[project.id]?.error !== undefined)
   const all = known.flatMap((project) =>
     pulls.answers[project.id]!.value!.pulls.map((pull) => ({ pull, project })),
   )
@@ -59,7 +69,11 @@ export function PullsPanel({ pulls, projects }: { pulls: AllPulls; projects: Pro
         {t.openPulls}
         <span className="count">{all.length}</span>
       </h3>
-      {all.length === 0 && <p className="empty">{t.noPulls}</p>}
+      {failed ? (
+        <p className="empty">{t.pullsIncomplete}</p>
+      ) : (
+        all.length === 0 && <p className="empty">{t.noPulls}</p>
+      )}
       <ul>
         {all.map(({ pull, project }) => (
           <li key={`${project.id} ${pull.number}`}>
@@ -76,27 +90,29 @@ export function PullList({ answer }: { answer: Answer | undefined }) {
   const t = useTexts()
   if (!answer) return <p className="empty">{t.pullsLoading}</p>
   const { value, error } = answer
-  if (error !== undefined) {
-    const missing = typeof error === 'object' && error !== null && 'code' in error && error.code === 'not_installed'
-    return (
-      <p role="alert" className="error">
-        {missing ? t.ghMissing : describeError(error, t)}
-      </p>
-    )
-  }
-  if (!value) return <p className="empty">{t.notOnGitHub}</p>
-  if (value.pulls.length === 0) return <p className="empty">{t.noPulls}</p>
+  const missing = typeof error === 'object' && error !== null && 'code' in error && error.code === 'not_installed'
   return (
-    <div className="pulls narrow">
-      <ul>
-        {value.pulls.map((pull) => (
-          <li key={pull.number}>
-            <Row pull={pull} />
-          </li>
-        ))}
-      </ul>
-      {value.checks_hidden && <p className="empty">{t.checksHidden}</p>}
-    </div>
+    <>
+      {error !== undefined && (
+        <p role="alert" className="error">
+          {missing ? t.ghMissing : describeError(error, t)}
+        </p>
+      )}
+      {value === null && error === undefined && <p className="empty">{t.notOnGitHub}</p>}
+      {value?.pulls.length === 0 && error === undefined && <p className="empty">{t.noPulls}</p>}
+      {value && value.pulls.length > 0 && (
+        <div className="pulls narrow">
+          <ul>
+            {value.pulls.map((pull) => (
+              <li key={pull.number}>
+                <Row pull={pull} />
+              </li>
+            ))}
+          </ul>
+          {value.checks_hidden && <p className="empty">{t.checksHidden}</p>}
+        </div>
+      )}
+    </>
   )
 }
 

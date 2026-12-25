@@ -1466,3 +1466,42 @@ test('a project says what is missing for pull requests', async () => {
   await click('重新整理')
   await screen.findByText('這個專案沒有連到 GitHub。')
 })
+
+test('known pull requests stay when GitHub cannot be asked', async () => {
+  let offline = false
+  answers.project_pulls = ({ projectId }) => {
+    if (projectId === 2) throw { code: 'github', detail: 'offline' }
+    if (offline) throw { code: 'github', detail: 'offline' }
+    return { pulls: [], checks_hidden: false }
+  }
+  render(<App />)
+  // The other project may have some.
+  const all = await screen.findByRole('region', { name: '開啟中的 PR' })
+  await within(all).findByText('有些專案讀取失敗，列表可能不完整。')
+  expect(within(all).queryByText('沒有開啟中的 PR。')).toBeNull()
+
+  answers.project_pulls = () => {
+    if (offline) throw { code: 'github', detail: 'offline' }
+    return { pulls: [pull], checks_hidden: false }
+  }
+  await openProject('one')
+  await click('PR')
+  await click('重新整理')
+  await screen.findByRole('button', { name: /Show PRs/ })
+  offline = true
+  await click('重新整理')
+  expect((await screen.findByRole('alert')).textContent).toContain('offline')
+  expect(screen.getByRole('button', { name: /Show PRs/ })).toBeTruthy()
+})
+
+test('the project that is opened comes before the others', async () => {
+  const waiting: (() => void)[] = []
+  answers.projects = () =>
+    ['one', 'two', 'four'].map((name, i) => ({ id: i + 1, name, path: name, exists: true }))
+  answers.project_pulls = () => new Promise((done) => waiting.push(() => done(null)))
+  render(<App />)
+  await waitFor(() => expect(waiting).toHaveLength(1))
+  await openProject('four')
+  waiting[0]!()
+  await waitFor(() => expect(sent('project_pulls').map(({ projectId }) => projectId)).toEqual([1, 3]))
+})

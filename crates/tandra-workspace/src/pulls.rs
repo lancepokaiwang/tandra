@@ -1,9 +1,11 @@
 //! Pull requests that are open on GitHub, as the official `gh` lists them. It
 //! signs in by itself, so Tandra never sees the credentials.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Child, Stdio};
+use std::sync::mpsc::{Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -77,16 +79,19 @@ fn list(ask: impl Fn(&str) -> Result<Said>) -> Result<Option<Pulls>> {
         said = ask(FIELDS)?;
     }
     if said.code == Some(0) {
-        // A login shell can greet first.
-        let list = said.out.lines().rev().find(|line| line.starts_with('['));
-        let list: Vec<Value> = list
-            .and_then(|list| serde_json::from_str(list).ok())
+        let list = said
+            .out
+            .lines()
+            .rev()
+            .find_map(list_in)
             .ok_or_else(|| Error::GitHub("unexpected answer".into()))?;
         let pulls = list.iter().filter_map(pull).collect();
         return Ok(Some(Pulls { pulls, checks_hidden }));
     }
     let error = said.error.trim();
-    if error.contains("known GitHub host") || error.contains("no git remotes found") {
+    let elsewhere =
+        ["none of the git remotes", "no git remotes found", "set the GH_HOST environment variable"];
+    if elsewhere.iter().any(|words| error.contains(words)) {
         return Ok(None);
     }
     if said.code == Some(4) || error.contains("gh auth login") {
@@ -96,6 +101,14 @@ fn list(ask: impl Fn(&str) -> Result<Said>) -> Result<Option<Pulls>> {
         return Err(Error::NotInstalled("gh"));
     }
     Err(Error::GitHub(error.lines().next_back().unwrap_or("no answer").to_owned()))
+}
+
+/// A login shell can greet first, even in the same line.
+fn list_in(line: &str) -> Option<Vec<Value>> {
+    let starts = line.match_indices('[').map(|(at, _)| &line[at..]);
+    starts
+        .filter(|rest| rest.starts_with("[{") || rest.trim_end() == "[]")
+        .find_map(|rest| serde_json::from_str(rest).ok())
 }
 
 fn pull(value: &Value) -> Option<Pull> {
@@ -123,14 +136,23 @@ fn pull(value: &Value) -> Option<Pull> {
 /// The worst of them counts. Some say `status` and `conclusion`, older ones
 /// only `state`.
 fn checks(all: &Value) -> Option<Checks> {
-    let each = all.as_array()?.iter().map(|check| {
+    // A check that ran again is there several times.
+    let mut last: HashMap<_, &Value> = HashMap::new();
+    for check in all.as_array()? {
+        let key = ["name", "workflowName", "context"].map(|part| check[part].as_str());
+        let known = last.entry(key).or_insert(check);
+        if check["startedAt"].as_str() > known["startedAt"].as_str() {
+            *known = check;
+        }
+    }
+    let each = last.into_values().map(|check| {
         let word = |name: &str| check[name].as_str().filter(|word| !word.is_empty());
         if word("status").is_some_and(|status| status != "COMPLETED") {
             return Checks::Running;
         }
         match word("conclusion").or(word("state")) {
             Some("SUCCESS" | "NEUTRAL" | "SKIPPED") => Checks::Passed,
-            Some("PENDING" | "EXPECTED") | None => Checks::Running,
+            Some("PENDING" | "EXPECTED" | "STALE") | None => Checks::Running,
             Some(_) => Checks::Failed,
         }
     });
@@ -145,6 +167,9 @@ fn gh(root: &Path, fields: &str) -> Result<Said> {
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("NO_COLOR", "1")
+        .env("CLICOLOR_FORCE", "0")
+        // It would count instead of the folder.
+        .env_remove("GH_REPO")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -153,17 +178,15 @@ fn gh(root: &Path, fields: &str) -> Result<Said> {
 }
 
 fn said(mut child: Child, limit: Duration) -> Result<Said> {
-    let read = |pipe: Option<Box<dyn Read + Send>>| {
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
-            }
-            String::from_utf8_lossy(&bytes).into_owned()
-        })
-    };
-    let out = read(child.stdout.take().map(|pipe| Box::new(pipe) as _));
-    let error = read(child.stderr.take().map(|pipe| Box::new(pipe) as _));
+    /// For the last words, once the program has ended.
+    const REST: Duration = Duration::from_secs(1);
+    let (tx, words) = channel();
+    if let Some(pipe) = child.stdout.take() {
+        pass_on(pipe, false, tx.clone());
+    }
+    if let Some(pipe) = child.stderr.take() {
+        pass_on(pipe, true, tx);
+    }
     let give_up = Instant::now() + limit;
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -175,8 +198,27 @@ fn said(mut child: Child, limit: Duration) -> Result<Said> {
         }
         thread::sleep(Duration::from_millis(30));
     };
-    let (out, error) = (out.join().unwrap_or_default(), error.join().unwrap_or_default());
-    Ok(Said { code: status.code(), out, error })
+    let (mut out, mut error) = (Vec::new(), Vec::new());
+    let give_up = Instant::now() + REST;
+    // Something that the shell has started can hold the pipes for ever.
+    while let Ok((is_error, bytes)) =
+        words.recv_timeout(give_up.saturating_duration_since(Instant::now()))
+    {
+        if is_error { &mut error } else { &mut out }.extend(bytes);
+    }
+    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+    Ok(Said { code: status.code(), out: text(out), error: text(error) })
+}
+
+fn pass_on(mut pipe: impl Read + Send + 'static, is_error: bool, to: Sender<(bool, Vec<u8>)>) {
+    thread::spawn(move || {
+        let mut part = [0; 1 << 14];
+        while let Ok(length @ 1..) = pipe.read(&mut part) {
+            if to.send((is_error, part[..length].to_vec())).is_err() {
+                return;
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -267,5 +309,65 @@ mod tests {
         let made = std::process::Command::new("git").arg("init").arg(dir.path()).output().unwrap();
         assert!(made.status.success());
         assert_eq!(open_pulls(dir.path()).unwrap(), None);
+        // Something else is wrong, and git says what.
+        std::fs::write(dir.path().join(".git/config"), "[broken").unwrap();
+        assert_eq!(open_pulls(dir.path()).map_err(|e| e.code()), Err("git"));
+    }
+
+    #[test]
+    fn other_words_for_a_folder_that_is_not_on_github() {
+        for error in [
+            "none of the git remotes configured for this repository correspond to the GH_HOST environment variable. Try adding a matching remote",
+            "set the GH_HOST environment variable to specify which GitHub host to use",
+        ] {
+            assert_eq!(list(|_| answer(1, "", error)).unwrap(), None, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_greeting_can_end_without_a_new_line() {
+        let count = |out: &str| list(|_| answer(0, out, "")).unwrap().unwrap().pulls.len();
+        assert_eq!(count(&format!("\u{1b}]0;[me] title\u{7}{ONE}\n")), 1);
+        assert_eq!(count("\u{1b}[0m[]\n"), 0);
+    }
+
+    #[test]
+    fn only_the_last_run_of_a_check_counts() {
+        let run = |at: u8, end: &str| {
+            format!(
+                r#"{{"name":"test","workflowName":"CI","startedAt":"2026-12-25T0{at}:00:00Z","status":"COMPLETED","conclusion":"{end}"}}"#
+            )
+        };
+        let of = |a: &str, b: &str| checks(&serde_json::from_str(&format!("[{a},{b}]")).unwrap());
+        assert_eq!(of(&run(1, "FAILURE"), &run(2, "SUCCESS")), Some(Checks::Passed));
+        assert_eq!(of(&run(2, "FAILURE"), &run(1, "SUCCESS")), Some(Checks::Failed));
+    }
+
+    #[test]
+    fn a_program_that_stays_behind_does_not_hold_up_the_answer() {
+        let mut command = if cfg!(windows) {
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/c", "echo []& start /b ping -n 8 127.0.0.1"]);
+            command
+        } else {
+            let mut command = std::process::Command::new("sh");
+            command.args(["-c", "echo '[]'; sleep 7 &"]);
+            command
+        };
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let start = Instant::now();
+        let said = said(command.spawn().unwrap(), Duration::from_secs(20)).unwrap();
+        assert!(said.out.starts_with("[]"), "{}", said.out);
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_program_that_does_not_end_is_given_up() {
+        let mut command = std::process::Command::new(if cfg!(windows) { "ping" } else { "sleep" });
+        command.args(if cfg!(windows) { &["-n", "20", "127.0.0.1"][..] } else { &["20"] });
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let start = Instant::now();
+        assert!(said(command.spawn().unwrap(), Duration::from_millis(300)).is_err());
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
 }

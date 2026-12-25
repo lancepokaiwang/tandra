@@ -145,7 +145,10 @@ fn cut(mut text: String) -> Diff {
 /// Whether the project is in a repository that is connected to another one.
 pub(crate) fn has_remote(root: &Path) -> Result<bool> {
     let out = run(root, &["remote"])?;
-    Ok(out.status.success() && !out.stdout.is_empty())
+    if String::from_utf8_lossy(&out.stderr).contains("not a git repository") {
+        return Ok(false);
+    }
+    Ok(!ok(out)?.trim().is_empty())
 }
 
 /// Settings in a repository can name programs to run. The flags here and in
