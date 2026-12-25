@@ -4,6 +4,8 @@
 
 狀態只填「通過」或「失敗」，並寫下看到的畫面；還沒做的維持「未測」。
 
+測試日期：2026-12-25，版本：d1059e1。
+
 ## 準備
 
 1. 依 [README](../README.md#安裝) 安裝 `tandra` 與 `tandra-mcp`。
@@ -17,9 +19,9 @@
 | App | 狀態 | 看到的畫面 |
 | --- | --- | --- |
 | Claude Code 桌面 app | 未測 | |
-| Claude Code VS Code 擴充 | 未測 | |
-| Codex app | 未測 | |
-| Antigravity app | 未測 | |
+| Claude Code VS Code 擴充 | 通過 | 對話中列出六個工具，`list_tasks` 讀到與終端機相同的任務 |
+| Codex app | 通過 | 成功建立任務、寫交接、讀取紀錄；沒有另外查看工具清單 |
+| Antigravity app | 通過 | 成功建立任務、寫交接、讀取紀錄與任務清單；沒有另外查看工具清單 |
 
 ## 1b. 三個 app 用的是同一個資料庫
 
@@ -35,8 +37,8 @@ Get-ChildItem "$env:LOCALAPPDATA\Packages\*\LocalCache\Roaming\tandra" -ErrorAct
 | App | 狀態 | 看到的畫面 |
 | --- | --- | --- |
 | Claude Code 桌面 app | 未測 | |
-| Codex app | 未測 | |
-| Antigravity app | 未測 | |
+| Codex app | 通過 | `tandra context` 看得到它建立的任務；沒有被轉存的資料夾 |
+| Antigravity app | 通過 | `tandra context` 看得到它建立的任務；沒有被轉存的資料夾 |
 
 ## 2. Claude Code 寫交接
 
@@ -44,7 +46,7 @@ Get-ChildItem "$env:LOCALAPPDATA\Packages\*\LocalCache\Roaming\tandra" -ErrorAct
 
 | 檢查 | 狀態 | 看到的畫面 |
 | --- | --- | --- |
-| 看得到該筆交接 | 未測 | |
+| 看得到該筆交接 | 通過 | `claude-code` 交接給 `codex`，任務回到待辦並指派給 `codex` |
 
 ## 3. 其他 agent 接手
 
@@ -52,13 +54,13 @@ Get-ChildItem "$env:LOCALAPPDATA\Packages\*\LocalCache\Roaming\tandra" -ErrorAct
 
 | App | 狀態 | 說出的下一步 |
 | --- | --- | --- |
-| Codex | 未測 | |
-| Antigravity | 未測 | |
+| Codex | 通過 | 補上「如何執行」一段，並指出要先核對的文件 |
+| Antigravity | 通過 | 補上「如何執行」一段，並列出交接中的限制 |
 
 ## 4. 設定檔位置
 
 任一 app 讀不到設定時，記下它實際使用的設定檔位置，再修正 `crates/tandra-cli/src/setup.rs` 的路徑與測試。
 
-| App | 實際位置 |
+| App | 結果 |
 | --- | --- |
-| | |
+| 三個 app 皆與 `setup` 寫入的位置相同 | 不需修正 |
