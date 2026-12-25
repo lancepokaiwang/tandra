@@ -2,7 +2,7 @@ import { type CSSProperties, type KeyboardEvent, type PointerEvent, useCallback,
 import { type Conversation, deleteConversation, listTasks, openInVscode, type Project, readChanges } from '../api'
 import { useLoaded, useRefresh, useSlider } from '../hooks'
 import { useTexts } from '../i18n'
-import { EMPTY, forget, keep, open, type Panes, type Shown } from '../panes'
+import { EMPTY, forget, keep, keyOf, open, type Panes, type Shown } from '../panes'
 import { BROWSE_WIDTH, type Settings, useSettings } from '../settings'
 import { Changes } from './Changes'
 import { Conversations, DeleteDialog } from './Conversations'
@@ -35,6 +35,8 @@ export function ProjectView(props: {
   const [resume, setResume] = useState<{ conversation: Conversation }>()
   /** Counts deletions, after which the list is read again. */
   const [removed, setRemoved] = useState(0)
+  /** Deleted conversations. A list that was being read may still have them. */
+  const [gone, setGone] = useState<string[]>([])
   const [height, setHeight] = useState(300)
   /** The refresh icon turns once for each click. */
   const [turns, setTurns] = useState(0)
@@ -99,7 +101,9 @@ export function ProjectView(props: {
     onError(undefined)
     try {
       await deleteConversation(project.id, c)
-      setPanes((p) => forget(p, { type: 'conversation', conversation: c }))
+      const item: Shown = { type: 'conversation', conversation: c }
+      setPanes((p) => forget(p, item))
+      setGone((all) => [...all, keyOf(item)])
     } catch (error) {
       onError(error)
     }
@@ -240,6 +244,7 @@ export function ProjectView(props: {
           {tab === 'conversations' && (
             <div className="scroll">
               <Conversations
+                gone={gone}
                 projectId={project.id}
                 refresh={refresh}
                 asked={turns + removed}

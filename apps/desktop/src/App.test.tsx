@@ -699,6 +699,15 @@ test('a conversation is deleted only after a confirmation', async () => {
   await waitFor(() => expect(screen.queryByText('Fix it')).toBeNull())
 })
 
+test('a deleted conversation is gone even if the list is out of date', async () => {
+  answers.project_conversations = oneChat('codex')
+  answers.delete_conversation = () => null
+  render(<App />)
+  await chatMenu('刪除…')
+  await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '刪除' }))
+  await waitFor(() => expect(screen.queryByText('Fix it')).toBeNull())
+})
+
 test('a deletion that cannot be undone says so, and a failure is shown', async () => {
   answers.project_conversations = oneChat('codex')
   answers.delete_conversation = () => {
@@ -794,6 +803,17 @@ test('two files can be seen side by side', async () => {
   expect(screen.getAllByRole('region', { name: /^編輯區/ })).toHaveLength(1)
 })
 
+test('closing one side leaves the other as it is', async () => {
+  manyFiles()
+  render(<App />)
+  await openProject('one')
+  await userEvent.dblClick(await listed('x.md'))
+  await tabMenu('x.md', '在另一側開啟')
+  await userEvent.click(await side(1).findByRole('button', { name: '預覽' }))
+  await userEvent.click(side(0).getByRole('button', { name: '關閉 x.md' }))
+  expect(side(0).getByRole('article')).toBeTruthy()
+})
+
 test('a hidden tab does not ask for its file again and again', async () => {
   manyFiles()
   render(<App />)
@@ -837,12 +857,20 @@ test('a Markdown file has a preview', async () => {
   // Nothing is loaded from the network.
   expect(page.queryByAltText('far')).toBeNull()
   expect(page.queryByRole('link', { name: 'bad' })).toBeNull()
+  // The right button only opens the menu.
+  await userEvent.pointer({ keys: '[MouseRight]', target: page.getByRole('link', { name: 'web' }) })
+  expect(calls.some(([c]) => c === 'plugin:opener|open_url')).toBe(false)
+  await userEvent.keyboard('{Escape}')
   await userEvent.click(page.getByRole('link', { name: 'web' }))
   await waitFor(() =>
     expect(calls.some(([c, a]) => c === 'plugin:opener|open_url' && a.url === 'https://example.com/')).toBe(true),
   )
   await userEvent.click(page.getByRole('link', { name: 'other' }))
   expect(await side(0).findByText('content of a b.txt')).toBeTruthy()
+  // The page with the link stays, and what it opened makes room for the next.
+  expect(tabNames(0)).toEqual(['x.md', 'a b.txt'])
+  await userEvent.click(await listed('a.txt'))
+  expect(tabNames(0)).toEqual(['x.md', 'a.txt'])
   await userEvent.click(side(0).getByRole('tab', { name: 'x.md' }))
   // Still the preview.
   expect(await screen.findByRole('article')).toBeTruthy()

@@ -284,8 +284,8 @@ fn the_files_of_a_claude_conversation_are_its_own_only() {
     let other = setup.claude("ab", &project, &[USER]);
     let elsewhere = setup.claude("b", &setup.dir.path().join("other"), &[USER]);
     // The transcript comes first: without it, the conversation is gone.
-    assert_eq!(setup.history.claude_files(&project, "a"), [file, folder, edits.clone()]);
-    assert_eq!(setup.history.claude_files(&project, "ab"), [other, edits.with_file_name("ab")]);
+    assert_eq!(setup.history.claude_files(&project, "a"), [folder, edits.clone(), file]);
+    assert_eq!(setup.history.claude_files(&project, "ab"), [edits.with_file_name("ab"), other]);
     // Not in this project, or not a conversation.
     assert!(elsewhere.exists());
     for id in ["b", "", "..", "../a", "missing"] {

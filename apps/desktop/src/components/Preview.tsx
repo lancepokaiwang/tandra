@@ -17,11 +17,13 @@ export function FileView(props: {
   projectId: number
   path: string
   refresh: number
+  /** Whether to start with the preview, where there is one. */
+  preview?: boolean
   /** Opens another file, for links. */
   onOpen: (path: string) => void
 }) {
   const t = useTexts()
-  const [rendered, setRendered] = useState(false)
+  const [rendered, setRendered] = useState(props.preview ?? false)
   const { value, error } = useLoaded(props.path, props.refresh, () =>
     readFile(props.projectId, props.path),
   )
@@ -133,7 +135,7 @@ function Rendered(props: {
   return (
     <>
       {props.truncated && <p className="notice">{t.truncated}</p>}
-      <article className="markdown" tabIndex={0} onClick={follow} onAuxClick={follow}>
+      <article className="markdown" tabIndex={0} onClick={follow} onAuxClick={(e) => e.button === 1 && follow(e)}>
         <Markdown projectId={projectId} path={path} text={text} />
       </article>
     </>

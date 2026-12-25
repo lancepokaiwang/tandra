@@ -2,6 +2,7 @@ import { type MouseEvent, useEffect, useRef } from 'react'
 import { type Conversation, copyText, listConversations, resumeCommand } from '../api'
 import { useLoaded } from '../hooks'
 import { describeError, timeAgo, useTexts } from '../i18n'
+import { keyOf } from '../panes'
 import { type ConversationOrder, useSettings } from '../settings'
 import { Icon } from './Icon'
 import { useMenu } from './Menu'
@@ -18,6 +19,8 @@ export function Conversations(props: {
   /** Changes when the user asks for a refresh, which happens at once. */
   asked: number
   selected: Conversation | undefined
+  /** The keys of those that were deleted here. */
+  gone: string[]
   onOpen: (conversation: Conversation) => void
   onResume: (conversation: Conversation) => void
   /** Asks first. */
@@ -39,7 +42,10 @@ export function Conversations(props: {
       </p>
     )
   }
-  const all = value?.flatMap((tool) => tool.conversations).sort((a, b) => b.at - a.at) ?? []
+  const all = (value ?? [])
+    .flatMap((tool) => tool.conversations)
+    .filter((c) => !props.gone.includes(keyOf({ type: 'conversation', conversation: c })))
+    .sort((a, b) => b.at - a.at)
   const failed = value?.filter((tool) => tool.error !== null) ?? []
   const menu = (e: MouseEvent, c: Conversation) =>
     openMenu(e, [

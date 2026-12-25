@@ -53,7 +53,7 @@ export function Editor(props: Props) {
     >
       {groups.map((group, at) => (
         <section
-          key={at}
+          key={group.id}
           className={`group panel ${groups.length > 1 && at === focus ? 'focused' : ''}`}
           aria-label={t.editor(at + 1)}
           onPointerDownCapture={() => props.onChange((p) => panes.focus(p, at))}
@@ -118,6 +118,8 @@ function Tabs(props: Props & { at: number }) {
               className={`tab ${kept ? '' : 'passing'}`}
               data-current={current ? '' : undefined}
               // The middle button closes, like in a browser.
+              // Without this, it would start to scroll if there are many tabs.
+              onMouseDown={(e) => e.button === 1 && e.preventDefault()}
               onAuxClick={(e) => e.button === 1 && onChange((p) => panes.close(p, at, key))}
               onContextMenu={(e) => menu(e, tab)}
             >
@@ -163,7 +165,12 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
   // A tab in the back stays as it is, and catches up when it is shown.
   const refresh = useRef(props.refresh)
   if (visible) refresh.current = props.refresh
-  const openFile = (path: string) => props.onChange((p) => panes.open(p, { type: 'file', path }, true))
+  /** For links. The page that they are in stays open. */
+  const openFile = (path: string) =>
+    props.onChange((p) => {
+      const kept = panes.keep(p, p.focus, p.groups[p.focus]!.current)
+      return panes.open(kept, { type: 'file', path, preview: true })
+    })
   const menu = (e: MouseEvent) => {
     const text = getSelection()?.toString() ?? ''
     const copy: MenuItem = { label: t.copy, icon: 'copy', disabled: !text, run: () => copyText(text) }
@@ -173,7 +180,13 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
   switch (item.type) {
     case 'file':
       view = (
-        <FileView projectId={project.id} path={item.path} refresh={refresh.current} onOpen={openFile} />
+        <FileView
+          projectId={project.id}
+          path={item.path}
+          preview={item.preview}
+          refresh={refresh.current}
+          onOpen={openFile}
+        />
       )
       break
     case 'change':

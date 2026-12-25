@@ -41,9 +41,10 @@ pub fn files(home: &Path, project: &Project, cache: &Cache, id: &str) -> Vec<Pat
     let Some((transcript, _)) = found.into_iter().find(|(_, c)| c.id == id) else {
         return Vec::new();
     };
-    // Subagents and long outputs, and copies of files from before an edit.
+    // Subagents and long outputs, and copies of files from before an edit. The
+    // transcript is last: without it, a second try would not find the others.
     let more = [transcript.with_extension(""), home.join("file-history").join(id)];
-    std::iter::once(transcript).chain(more.into_iter().filter(|path| path.is_dir())).collect()
+    more.into_iter().filter(|path| path.is_dir()).chain([transcript]).collect()
 }
 
 type Found = Vec<(PathBuf, Conversation)>;
