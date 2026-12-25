@@ -1,7 +1,7 @@
 //! Antigravity: the app and the command line tool each keep a database, and
 //! the second one also lists conversations of the app.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::paths::{self, Project};
@@ -50,7 +50,23 @@ pub fn list(home: &Path, project: &Project) -> Result<Vec<Conversation>, String>
             }
         }
     }
+    if let Some(files) = stored(home) {
+        found.retain(|id, _| files.contains(id));
+    }
     Ok(found.into_values().collect())
+}
+
+/// The conversations that have a file. When one program deletes one, the other
+/// may still list it, but neither can open it. `None` if they are not kept in
+/// the known place.
+fn stored(home: &Path) -> Option<HashSet<String>> {
+    let folders = FOLDERS
+        .iter()
+        .filter_map(|folder| std::fs::read_dir(home.join(folder).join("conversations")).ok());
+    let files = folders.flatten().flatten().map(|file| file.path());
+    let ids: HashSet<_> =
+        files.filter_map(|file| Some(file.file_stem()?.to_string_lossy().into_owned())).collect();
+    (!ids.is_empty()).then_some(ids)
 }
 
 fn read(path: &Path, project: &Project) -> rusqlite::Result<Vec<Conversation>> {

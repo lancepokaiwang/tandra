@@ -203,6 +203,12 @@ fn antigravity_lists_its_app_and_its_command_line_once() {
     assert_eq!((list[0].origin, list[0].resumable), (Origin::Terminal, true));
     assert_eq!((list[1].origin, list[1].resumable), (Origin::Desktop, false));
     assert_eq!((list[0].at, list[1].at), (1_767_315_600_000, 1_767_312_001_000));
+
+    // One program can delete a conversation that the other one still lists.
+    let files = setup.dir.path().join("gemini/antigravity-cli/conversations");
+    fs::create_dir_all(&files).unwrap();
+    fs::write(files.join("app.db"), "").unwrap();
+    assert_eq!(titles(&setup.list(Tool::Antigravity)), [Some("Asked in the app")]);
 }
 
 #[test]

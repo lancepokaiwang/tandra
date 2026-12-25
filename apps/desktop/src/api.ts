@@ -145,6 +145,27 @@ export const readFile = (projectId: number, path: string) =>
 export const readChanges = (projectId: number) =>
   invoke<GitStatus | null>('project_changes', { projectId })
 
+export type Pull = {
+  number: number
+  title: string
+  url: string
+  author: string
+  branch: string
+  draft: boolean
+  updated_at: string
+  review: 'approved' | 'changes_requested' | 'required' | null
+  checks: 'passed' | 'running' | 'failed' | null
+}
+
+export type Pulls = {
+  pulls: Pull[]
+  /** The user may see the pull requests, but not their checks. */
+  checks_hidden: boolean
+}
+
+/** Asks GitHub through `gh`. Gives `null` if the project is not there. */
+export const readPulls = (projectId: number) => invoke<Pulls | null>('project_pulls', { projectId })
+
 export const readDiff = (projectId: number, change: FileChange) =>
   invoke<Diff>('project_diff', { projectId, path: change.path, oldPath: change.old_path })
 

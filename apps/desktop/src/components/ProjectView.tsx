@@ -30,6 +30,7 @@ import { Editor } from './Editor'
 import { FileTree } from './FileTree'
 import { Icon } from './Icon'
 import { useMenu, usePathItems } from './Menu'
+import { type AllPulls, PullList } from './Pulls'
 import { Tasks } from './Tasks'
 import { Terminals } from './Terminals'
 
@@ -40,6 +41,7 @@ export function ProjectView(props: {
   target: { task: number } | { agent: Now } | undefined
   /** Of all projects. */
   agents: Now[]
+  pulls: AllPulls
   browse: boolean
   onSettings: (change: Partial<Settings>) => void
   onLive: (id: number, count: number) => void
@@ -48,9 +50,11 @@ export function ProjectView(props: {
 }) {
   const { project, active, target, browse, onLive, onLocal, onError } = props
   const t = useTexts()
-  const [tab, setTab] = useState<'files' | 'changes' | 'tasks' | 'conversations'>('files')
+  const [tab, setTab] = useState<'files' | 'changes' | 'tasks' | 'conversations' | 'pulls'>('files')
   const [shownIn, setPanes] = useState<Panes>(EMPTY)
   const { groups, focus } = shownIn
+  const pulls = props.pulls.answers[project.id]
+  const openPulls = pulls?.value?.pulls.length ?? 0
   /** What is in front on the side that is in use. */
   const shown = groups[focus]?.tabs.find((tab) => tab.key === groups[focus]!.current)?.item
   const show = (item: Shown) => setPanes((p) => open(p, item))
@@ -296,11 +300,24 @@ export function ProjectView(props: {
               {t.conversations}
             </button>
             <button
+              aria-pressed={tab === 'pulls'}
+              data-current={tab === 'pulls' ? '' : undefined}
+              onClick={() => setTab('pulls')}
+            >
+              {t.pulls}
+              {openPulls > 0 && (
+                <span className="count" key={openPulls}>
+                  {openPulls}
+                </span>
+              )}
+            </button>
+            <button
               className="refresh"
               aria-label={t.refresh}
               title={t.refresh}
               onClick={() => {
                 refreshNow()
+                props.pulls.ask(project.id)
                 setTurns(turns + 1)
               }}
             >
@@ -331,6 +348,9 @@ export function ProjectView(props: {
               selected={shown?.type === 'task' ? shown.id : undefined}
               onOpen={(id) => show({ type: 'task', id })}
             />
+          </div>
+          <div className="scroll" hidden={tab !== 'pulls'}>
+            <PullList answer={pulls} />
           </div>
           {tab === 'conversations' && (
             <div className="scroll">
