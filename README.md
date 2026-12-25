@@ -27,7 +27,7 @@ tandra project add .   # 註冊專案
 tandra setup           # 設定三個 agent
 ```
 
-`tandra setup` 會先列出每個變更，你輸入 `y` 才寫入。既有檔案會先備份成 `<原檔名>.tandra-bak`。
+`tandra setup` 會先列出每個變更，你輸入 `y` 才寫入。既有檔案會先備份成 `<原檔名>.tandra-bak`，之後再有變更則依序是 `.tandra-bak.2`、`.tandra-bak.3`。備份是整份複製：設定檔若含 token，備份也會有；專案裡的 `AGENTS.md.tandra-bak` 請不要 commit。
 
 | 檔案 | 寫入內容 |
 | --- | --- |
@@ -53,7 +53,7 @@ tandra task update 1 --status waiting   # todo、in_progress、waiting、done
 
 ## 資料存放位置
 
-紀錄存在使用者資料夾的 `tandra.db`（SQLite），不會寫進你的 repo。Tandra 不連網，也不讀取或保存登入憑證。
+紀錄存在使用者資料夾的 `tandra.db`（SQLite），不會寫進你的 repo。Tandra 不連網，也不會把登入憑證寫進紀錄。
 
 | 系統 | 位置 |
 | --- | --- |

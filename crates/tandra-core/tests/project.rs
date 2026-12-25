@@ -83,3 +83,46 @@ fn first_open_can_race() {
         });
     }
 }
+
+/// Git Bash prints `C:\w` as `/c/w`, and agents pass on what their shell shows.
+#[cfg(windows)]
+#[test]
+fn git_bash_spelling_finds_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(dir.path()).unwrap();
+    s.add_project("a", r"C:\Work\App").unwrap();
+    assert_eq!(s.resolve_project("/c/Work/App/src").unwrap().name, "a");
+    assert!(matches!(s.add_project("b", "/c/work/app"), Err(Error::DuplicateProject(_))));
+}
+
+/// A symbolic link, or on Windows a junction, which needs no special rights.
+fn link_dir(target: &std::path::Path, link: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn linked_folder_is_the_same_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let (real, link) = (dir.path().join("real"), dir.path().join("link"));
+    std::fs::create_dir_all(real.join("src")).unwrap();
+    link_dir(&real, &link);
+    for (registered, other) in [(&real, &link), (&link, &real)] {
+        let data = tempfile::tempdir().unwrap();
+        let s = Store::open(data.path()).unwrap();
+        s.add_project("a", registered.to_str().unwrap()).unwrap();
+        assert_eq!(s.resolve_project(other.join("src").to_str().unwrap()).unwrap().name, "a");
+        let again = s.add_project("b", other.to_str().unwrap());
+        assert!(matches!(again, Err(Error::DuplicateProject(_))));
+    }
+}

@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
@@ -78,10 +78,13 @@ pub fn apply(changes: &[Change]) -> Result<()> {
         let io = |source| SetupError::Io { path: c.path.clone(), source };
         if c.before.is_some() {
             fs::copy(&c.path, backup_path(&c.path)).map_err(io)?;
-        } else if let Some(dir) = c.path.parent() {
-            fs::create_dir_all(dir).map_err(io)?;
+            replace(&c.path, &c.after).map_err(io)?;
+        } else {
+            if let Some(dir) = c.path.parent() {
+                fs::create_dir_all(dir).map_err(io)?;
+            }
+            fs::write(&c.path, &c.after).map_err(io)?;
         }
-        fs::write(&c.path, &c.after).map_err(io)?;
     }
     Ok(())
 }
@@ -113,10 +116,31 @@ fn read(path: &Path) -> Result<Option<String>> {
     }
 }
 
+/// `<name>.tandra-bak`, then `.tandra-bak.2` and so on. Earlier backups are
+/// never overwritten, so the user's original file always survives.
 fn backup_path(path: &Path) -> PathBuf {
-    let mut name: OsString = path.as_os_str().to_owned();
-    name.push(".tandra-bak");
-    name.into()
+    let with = |suffix: &str| {
+        let mut name: OsString = path.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    std::iter::once(with(".tandra-bak"))
+        .chain((2u32..).map(|n| with(&format!(".tandra-bak.{n}"))))
+        .find(|p| !p.exists())
+        .expect("an unused number exists")
+}
+
+/// Swaps in the new text in one step, so a crash cannot leave half a file.
+/// Follows links and keeps the file's permissions.
+fn replace(path: &Path, text: &str) -> io::Result<()> {
+    let path = fs::canonicalize(path)?;
+    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(text.as_bytes())?;
+    temp.as_file().sync_all()?;
+    fs::set_permissions(temp.path(), fs::metadata(&path)?.permissions())?;
+    temp.persist(&path)?;
+    Ok(())
 }
 
 /// Runs `edit` on plain LF text, then restores the file's byte order mark and

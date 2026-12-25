@@ -1,7 +1,7 @@
 use rusqlite::{ErrorCode, Row, params};
 use serde::Serialize;
 
-use crate::path::{CASE_INSENSITIVE, contains, is_absolute, normalize_path};
+use crate::path::{contains, is_absolute, path_key, real_key};
 use crate::{Error, Result, Store};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -24,9 +24,14 @@ impl Store {
         if name.is_empty() {
             return Err(Error::Invalid("project name is empty".into()));
         }
-        let key = normalize_path(path, CASE_INSENSITIVE);
+        let key = path_key(path);
         if !is_absolute(&key) {
             return Err(Error::Invalid(format!("project path `{path}` is not absolute")));
+        }
+        if let Some(real) = real_key(path)
+            && self.list_projects()?.iter().any(|p| real_key(&p.path).as_ref() == Some(&real))
+        {
+            return Err(Error::DuplicateProject(path.to_owned()));
         }
         self.conn
             .execute(
@@ -50,18 +55,21 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Finds the project whose folder is `path` or its closest ancestor.
+    /// Finds the project whose folder is `path` or its closest ancestor. Links
+    /// are followed only when the path as written matches nothing.
     pub fn resolve_project(&self, path: &str) -> Result<Project> {
-        let key = normalize_path(path, CASE_INSENSITIVE);
-        let mut stmt = self.conn.prepare(
-            "SELECT id, name, path, path_key FROM projects ORDER BY length(path_key) DESC",
-        )?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            if contains(&row.get::<_, String>("path_key")?, &key) {
-                return Ok(Project::from_row(row)?);
-            }
-        }
-        Err(Error::UnknownProject(path.to_owned()))
+        let projects = self.list_projects()?;
+        let closest = |path: &str, key_of: &dyn Fn(&str) -> Option<String>| {
+            let key = key_of(path)?;
+            projects
+                .iter()
+                .filter_map(|p| Some((key_of(&p.path)?, p)))
+                .filter(|(folder, _)| contains(folder, &key))
+                .max_by_key(|(folder, _)| folder.len())
+                .map(|(_, p)| p.clone())
+        };
+        closest(path, &|p| Some(path_key(p)))
+            .or_else(|| closest(path, &real_key))
+            .ok_or_else(|| Error::UnknownProject(path.to_owned()))
     }
 }

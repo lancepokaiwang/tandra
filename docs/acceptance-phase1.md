@@ -21,6 +21,23 @@
 | Codex app | 未測 | |
 | Antigravity app | 未測 | |
 
+## 1b. 三個 app 用的是同一個資料庫
+
+從 Microsoft Store 安裝的 app，寫到 `%APPDATA%` 的檔案可能被 Windows 轉到該 app 的私有資料夾。每個 app 開著時，請它用 tandra 建立一個任務，再執行：
+
+```powershell
+tandra task list
+Get-ChildItem "$env:LOCALAPPDATA\Packages\*\LocalCache\Roaming\tandra" -ErrorAction SilentlyContinue
+```
+
+第一個指令要看得到剛才的任務，第二個指令要沒有任何輸出。只要有一項不符就停止使用，資料位置需要修改。
+
+| App | 狀態 | 看到的畫面 |
+| --- | --- | --- |
+| Claude Code 桌面 app | 未測 | |
+| Codex app | 未測 | |
+| Antigravity app | 未測 | |
+
 ## 2. Claude Code 寫交接
 
 在 Claude Code 說「做一半，交接給 Codex」，再執行 `tandra context`。

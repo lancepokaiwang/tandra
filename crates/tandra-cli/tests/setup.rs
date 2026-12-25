@@ -198,3 +198,43 @@ fn command_writes_only_after_yes() {
     assert!(json(&e.claude())["mcpServers"]["tandra"].is_object());
     assert!(e.project.path().join("AGENTS.md").exists());
 }
+
+#[test]
+fn later_runs_keep_the_first_backup() {
+    let e = Env::new();
+    write(&e.claude(), r#"{"a": 1}"#);
+    apply(&e.plan()).unwrap();
+    fs::write(e.claude(), r#"{"b": 2}"#).unwrap();
+    apply(&e.plan()).unwrap();
+    let read = |name: &str| fs::read_to_string(e.home.path().join(name)).unwrap();
+    assert_eq!(read(".claude.json.tandra-bak"), r#"{"a": 1}"#);
+    assert_eq!(read(".claude.json.tandra-bak.2"), r#"{"b": 2}"#);
+}
+
+/// An existing file must never be left half written. A hard link shows
+/// whether the old content was overwritten in place or swapped out whole.
+#[test]
+fn existing_files_are_replaced_whole() {
+    let e = Env::new();
+    write(&e.claude(), "{}");
+    let witness = e.home.path().join("witness");
+    fs::hard_link(e.claude(), &witness).unwrap();
+    apply(&e.plan()).unwrap();
+    assert_eq!(fs::read_to_string(&witness).unwrap(), "{}");
+    assert!(json(&e.claude())["mcpServers"]["tandra"].is_object());
+}
+
+#[cfg(unix)]
+#[test]
+fn links_and_permissions_survive() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let e = Env::new();
+    let target = e.home.path().join("dotfiles.json");
+    fs::write(&target, "{}").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+    symlink(&target, e.claude()).unwrap();
+    apply(&e.plan()).unwrap();
+    assert!(fs::symlink_metadata(e.claude()).unwrap().is_symlink());
+    assert!(json(&target)["mcpServers"]["tandra"].is_object());
+    assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o640);
+}
