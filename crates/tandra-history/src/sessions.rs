@@ -63,6 +63,10 @@ struct Rollout {
     helper: bool,
     state: Option<State>,
     since: i64,
+    /// Codex can also let another model decide what is allowed.
+    asks_user: bool,
+    /// Commands that need a yes and have no result yet, and since when.
+    asked: HashMap<String, i64>,
 }
 
 impl Watch {
@@ -122,19 +126,57 @@ impl Watch {
                 continue;
             }
             let Some(mut state) = rollout.state else { continue };
+            let mut since = rollout.since;
+            if state == State::Busy
+                && let Some(asked) = rollout.waits_since(millis(SystemTime::now()))
+            {
+                (state, since) = (State::Waiting, asked);
+            }
             let lock = home.join("thread-writer-locks").join(format!("{}.lock", rollout.id));
-            if state == State::Busy && is_free(&lock) {
+            if state != State::Idle && is_free(&lock) {
                 // The program was closed or has crashed in the middle of a turn.
-                state = State::Idle;
+                (state, since) = (State::Idle, rollout.since);
             }
             let (id, folder) = (rollout.id.clone(), rollout.folder.clone());
-            found.push(Running { id, folder, state, since: rollout.since });
+            found.push(Running { id, folder, state, since });
         }
         found
     }
 }
 
 impl Rollout {
+    /// Since when Codex waits for a yes. It writes down the command before it
+    /// asks, and the result soon after the answer: a command that takes longer
+    /// goes on in the background.
+    fn waits_since(&self, now: i64) -> Option<i64> {
+        /// A rule of the user can also allow it at once.
+        const AT_ONCE: i64 = 1500;
+        let since = self.asked.values().min().filter(|_| self.asks_user)?;
+        (now - since >= AT_ONCE).then_some(*since)
+    }
+
+    fn call(&mut self, call: &Value, now: i64) {
+        let Some(id) = call["call_id"].as_str() else { return };
+        let needs_yes = match call["type"].as_str() {
+            Some("function_call") => {
+                let arguments = call["arguments"].as_str().unwrap_or_default();
+                let arguments: Value = serde_json::from_str(arguments).unwrap_or_default();
+                arguments["sandbox_permissions"] == "require_escalated"
+            }
+            // A small program, which gives the same to its tools.
+            Some("custom_tool_call") => {
+                let input = call["input"].as_str().unwrap_or_default();
+                let input: String =
+                    input.chars().filter(|c| !c.is_whitespace() && !"\"'`".contains(*c)).collect();
+                input.contains("sandbox_permissions:require_escalated")
+            }
+            _ => false,
+        };
+        if needs_yes {
+            self.asked.insert(id.into(), now);
+        }
+    }
+
     fn update(&mut self, path: &Path) -> io::Result<()> {
         let mut file = File::open(path)?;
         let about = file.metadata()?;
@@ -173,6 +215,19 @@ impl Rollout {
                 self.id = about["id"].as_str().unwrap_or_default().into();
                 self.folder = about["cwd"].as_str().unwrap_or_default().into();
                 self.helper = about["source"].is_object();
+            } else if has(r#""type":"turn_context""#) {
+                let line: Value = serde_json::from_slice(line).unwrap_or_default();
+                if line["type"] == "turn_context" {
+                    let about = &line["payload"];
+                    self.asks_user = about["approval_policy"] != "never"
+                        && matches!(about["approvals_reviewer"].as_str(), None | Some("user"));
+                }
+            } else if has("require_escalated") {
+                let line: Value = serde_json::from_slice(line).unwrap_or_default();
+                self.call(&line["payload"], now);
+            } else if !self.asked.is_empty() && has("_call_output\"") {
+                let line: Value = serde_json::from_slice(line).unwrap_or_default();
+                self.asked.remove(line["payload"]["call_id"].as_str().unwrap_or_default());
             }
             return;
         };
@@ -182,6 +237,7 @@ impl Rollout {
         }
         let at = if state == State::Busy { "started_at" } else { "completed_at" };
         self.state = Some(state);
+        self.asked.clear();
         self.since = line["payload"][at].as_i64().map_or(now, |seconds| seconds * 1000);
     }
 }
