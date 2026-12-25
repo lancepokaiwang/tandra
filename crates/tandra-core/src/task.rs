@@ -191,7 +191,7 @@ pub(crate) fn patch_task(
     Ok(new)
 }
 
-fn find_task(conn: &Connection, project_id: i64, task_id: i64) -> Result<Task> {
+pub(crate) fn find_task(conn: &Connection, project_id: i64, task_id: i64) -> Result<Task> {
     conn.query_row(
         "SELECT * FROM tasks WHERE id = ?1 AND project_id = ?2",
         [task_id, project_id],

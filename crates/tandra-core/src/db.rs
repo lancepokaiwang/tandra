@@ -30,6 +30,25 @@ CREATE TABLE IF NOT EXISTS task_events (
     at          TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS task_events_by_task ON task_events(task_id);
+CREATE TABLE IF NOT EXISTS handoffs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES projects(id),
+    task_id    INTEGER NOT NULL REFERENCES tasks(id),
+    from_agent TEXT NOT NULL,
+    to_agent   TEXT,
+    done       TEXT NOT NULL,
+    next       TEXT NOT NULL,
+    at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS handoffs_by_project ON handoffs(project_id);
+CREATE TABLE IF NOT EXISTS decisions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES projects(id),
+    content    TEXT NOT NULL,
+    reason     TEXT NOT NULL,
+    at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS decisions_by_project ON decisions(project_id);
 ";
 
 #[derive(Debug, thiserror::Error)]
