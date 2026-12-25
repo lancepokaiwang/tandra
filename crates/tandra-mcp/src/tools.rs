@@ -5,7 +5,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::{Deserialize, Serialize};
-use tandra_core::{Agent, NewHandoff, Project, Status, Store, TaskPatch};
+use tandra_core::{Agent, Error, NewHandoff, Project, Status, Store, TaskPatch};
 
 pub struct Tandra {
     store: Mutex<Store>,
@@ -16,13 +16,15 @@ type ToolResult = Result<String, String>;
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct ProjectParams {
-    /// Absolute path of the folder you are working in.
+    /// Absolute path of the folder you are working in, as on the user's
+    /// computer. A path inside a sandbox or virtual machine does not work.
     project_path: String,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct ListTasksParams {
-    /// Absolute path of the folder you are working in.
+    /// Absolute path of the folder you are working in, as on the user's
+    /// computer. A path inside a sandbox or virtual machine does not work.
     project_path: String,
     /// Also return finished tasks. Defaults to false.
     include_done: Option<bool>,
@@ -30,7 +32,8 @@ struct ListTasksParams {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct CreateTaskParams {
-    /// Absolute path of the folder you are working in.
+    /// Absolute path of the folder you are working in, as on the user's
+    /// computer. A path inside a sandbox or virtual machine does not work.
     project_path: String,
     title: String,
     description: Option<String>,
@@ -40,7 +43,8 @@ struct CreateTaskParams {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct UpdateTaskParams {
-    /// Absolute path of the folder you are working in.
+    /// Absolute path of the folder you are working in, as on the user's
+    /// computer. A path inside a sandbox or virtual machine does not work.
     project_path: String,
     task_id: i64,
     title: Option<String>,
@@ -53,10 +57,11 @@ struct UpdateTaskParams {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct AddHandoffParams {
-    /// Absolute path of the folder you are working in.
+    /// Absolute path of the folder you are working in, as on the user's
+    /// computer. A path inside a sandbox or virtual machine does not work.
     project_path: String,
     task_id: i64,
-    /// The agent you are.
+    /// The agent you are. Every Claude app, including Cowork, is `claude-code`.
     from: Agent,
     /// The agent that should continue. The task is assigned to it and set to
     /// `todo`. Leave out to keep the task as it is.
@@ -69,7 +74,8 @@ struct AddHandoffParams {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct AddDecisionParams {
-    /// Absolute path of the folder you are working in.
+    /// Absolute path of the folder you are working in, as on the user's
+    /// computer. A path inside a sandbox or virtual machine does not work.
     project_path: String,
     /// What was decided.
     content: String,
@@ -84,7 +90,7 @@ impl Tandra {
     }
 
     #[tool(
-        description = "Read the project's unfinished tasks, latest handoffs and latest decisions. Call this before you start working."
+        description = "Read the project's unfinished tasks, latest handoffs and latest decisions. Always call this before you start working."
     )]
     fn get_project_context(&self, Parameters(p): Parameters<ProjectParams>) -> ToolResult {
         self.run(&p.project_path, |store, project| store.context(project.id))
@@ -108,7 +114,7 @@ impl Tandra {
     }
 
     #[tool(
-        description = "Change a task's title, description, status or assignee. Fields you leave out stay unchanged."
+        description = "Change a task's title, description, status or assignee. Set status to in_progress when you start a task and to done when it is finished. Fields you leave out stay unchanged."
     )]
     fn update_task(&self, Parameters(p): Parameters<UpdateTaskParams>) -> ToolResult {
         let patch = TaskPatch {
@@ -121,7 +127,7 @@ impl Tandra {
     }
 
     #[tool(
-        description = "Record what is done and what comes next on a task, so another agent can continue. Call this before you stop."
+        description = "Record what is done and what comes next on a task, so another agent can continue. Always call this before you stop."
     )]
     fn add_handoff(&self, Parameters(p): Parameters<AddHandoffParams>) -> ToolResult {
         let handoff =
@@ -147,7 +153,7 @@ impl Tandra {
         let value = store
             .resolve_project(project_path)
             .and_then(|project| action(&store, &project))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| explain(e, &store))?;
         serde_json::to_string(&value).map_err(|e| e.to_string())
     }
 }
@@ -162,3 +168,26 @@ When you start a task, set it to in_progress with update_task; set it to done wh
 Before you stop or finish, call add_handoff with what is done and what comes next."
 )]
 impl ServerHandler for Tandra {}
+
+/// Turns an error into text for the agent. Cowork may only know the path inside
+/// its sandbox, so there the answer lists the paths that would work.
+fn explain(error: Error, store: &Store) -> String {
+    const SANDBOX: [&str; 4] = ["/sessions/", "/mnt/", "/home/", "/root/"];
+    let has_no_such_folders = cfg!(any(windows, target_os = "macos"));
+    match &error {
+        Error::UnknownProject(path)
+            if has_no_such_folders && SANDBOX.iter().any(|s| path.starts_with(s)) =>
+        {
+            let projects = store.list_projects().unwrap_or_default();
+            let known: Vec<_> =
+                projects.iter().map(|p| format!("{} ({})", p.name, p.path)).collect();
+            format!(
+                "`{path}` looks like a path inside a sandbox. Pass the project's path on the \
+                 user's computer instead. Registered projects: {}. If none of them is the folder \
+                 you are working in, ask the user to run `tandra project add <path>`.",
+                if known.is_empty() { "none".into() } else { known.join(", ") }
+            )
+        }
+        _ => error.to_string(),
+    }
+}

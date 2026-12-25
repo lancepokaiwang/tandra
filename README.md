@@ -90,6 +90,7 @@ tandra setup           # 設定三個 agent
 | `~/.claude.json` | Claude Code 的 MCP 設定 |
 | `~/.codex/config.toml` | Codex 的 MCP 設定 |
 | `~/.gemini/config/mcp_config.json` | Antigravity 的 MCP 設定 |
+| `claude_desktop_config.json` | Claude 桌面 app 的 Cowork（Windows、macOS；有安裝才寫入） |
 | 專案的 `AGENTS.md` | 給 agent 的指示（沒有就建立） |
 | 專案的 `CLAUDE.md` | 同一段指示（只在檔案已存在時加入） |
 
@@ -97,9 +98,16 @@ tandra setup           # 設定三個 agent
 
 ### 4. 重新啟動 agent
 
-完全關閉再開啟每個 agent，它們才會載入新設定。接著請 agent「用 tandra 列出這個專案的任務」，有回應就代表連上了。
+完全關閉再開啟每個 agent，它們才會載入新設定。Claude 桌面 app 建議在執行 `tandra setup` 之前就先關閉，避免它覆寫設定檔。接著請 agent「用 tandra 列出這個專案的任務」，有回應就代表連上了。
 
 之後 agent 開工時會讀取紀錄，停下前會寫交接。換另一個 agent 時，說「接手目前的工作」就好。
+
+### 在 Cowork 使用
+
+- Claude 桌面 app 必須開著，Cowork 才連得到 tandra。
+- 開工時要選取你註冊過的專案資料夾。
+- Cowork 寫的紀錄會標成 `claude-code`。
+- 如果它沒有主動讀取紀錄，直接說「先用 tandra 讀取目前的工作」。
 
 ### 更新
 
@@ -139,9 +147,11 @@ tandra task update 1 --status waiting   # todo、in_progress、waiting、done
 
 | 系統 | 位置 |
 | --- | --- |
-| Windows | `%APPDATA%\tandra\data` |
+| Windows | `%USERPROFILE%\.tandra` |
 | macOS | `~/Library/Application Support/tandra` |
 | Linux | `~/.local/share/tandra` |
+
+Windows 版不放在 AppData，因為 Windows 會替 Claude 桌面 app 這類封裝程式另存一份私有檔案，紀錄就無法共用。舊版放在 `%APPDATA%\tandra\data` 的紀錄，會在第一次執行新版時自動複製過來；舊檔會保留，但不再更新。
 
 設定 `TANDRA_DATA_DIR` 可以改用其他資料夾。指令列與 agent 啟動的 MCP server 必須看到相同的值。
 

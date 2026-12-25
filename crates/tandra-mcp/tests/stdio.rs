@@ -238,3 +238,36 @@ fn concurrent_processes_do_not_lock() {
     let list = s.ok("list_tasks", json!({ "project_path": PROJECT }));
     assert_eq!(list.as_array().unwrap().len(), 100);
 }
+
+/// Cowork may see the project under a path that only exists in its sandbox.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn sandbox_path_asks_for_the_real_one() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    for path in ["/sessions/abc/mnt/demo", "/mnt/demo", "/home/claude/mnt/demo"] {
+        let r = s.call("get_project_context", json!({ "project_path": path }));
+        assert_eq!(r["result"]["isError"], true);
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("sandbox") && text.contains(PROJECT), "{text}");
+    }
+    let r = s.call("get_project_context", json!({ "project_path": "/elsewhere" }));
+    assert!(!r.to_string().contains("sandbox"));
+}
+
+/// Some clients ignore server instructions, so the tools must explain when to
+/// use them.
+#[test]
+fn tool_descriptions_carry_the_workflow() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let r = s.request("tools/list", json!({}));
+    let description = |name: &str| {
+        let tools = r["result"]["tools"].as_array().unwrap();
+        tools.iter().find(|t| t["name"] == name).unwrap()["description"].to_string()
+    };
+    assert!(description("get_project_context").contains("before you start"));
+    let update = description("update_task");
+    assert!(update.contains("in_progress") && update.contains("done"), "{update}");
+    assert!(description("add_handoff").contains("before you stop"));
+}

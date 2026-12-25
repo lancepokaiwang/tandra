@@ -321,3 +321,36 @@ fn preview_skips_lines_that_only_gain_a_comma() {
     let text = preview(changes.iter().find(|c| c.path == e.claude()).unwrap());
     assert!(text.contains("tandra-mcp.exe") && !text.contains("secret"), "{text}");
 }
+
+/// Where each version of the desktop app keeps its settings, newest first.
+#[cfg(windows)]
+const DESKTOP: &[&str] = &[
+    "AppData/Local/Claude-Data/claude_pzs8sxrjxfjjc",
+    "AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude",
+    "AppData/Roaming/Claude",
+];
+#[cfg(target_os = "macos")]
+const DESKTOP: &[&str] = &["Library/Application Support/Claude"];
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn desktop_app_is_set_up_when_installed() {
+    // Leftover folders of older versions are ignored.
+    for (i, current) in DESKTOP.iter().enumerate() {
+        let e = Env::new();
+        for folder in &DESKTOP[i..] {
+            fs::create_dir_all(e.home.path().join(folder)).unwrap();
+        }
+        let file = e.home.path().join(current).join("claude_desktop_config.json");
+        fs::write(&file, r#"{"mcpServers":{"other":{"command":"o"}},"preferences":{"a":1}}"#)
+            .unwrap();
+        let changes = e.plan();
+        assert_eq!(changes.len(), 5);
+        apply(&changes).unwrap();
+        let v = json(&file);
+        assert_eq!(v["mcpServers"]["tandra"]["command"], BIN);
+        assert_eq!(v["mcpServers"]["other"]["command"], "o");
+        assert_eq!(v["preferences"]["a"], 1);
+        assert!(e.plan().is_empty());
+    }
+}

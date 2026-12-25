@@ -25,14 +25,9 @@
 
 ## 1b. 三個 app 用的是同一個資料庫
 
-從 Microsoft Store 安裝的 app，寫到 `%APPDATA%` 的檔案可能被 Windows 轉到該 app 的私有資料夾。每個 app 開著時，請它用 tandra 建立一個任務，再執行：
+Windows 會把封裝版 app 寫到 AppData 的新檔案轉到私有資料夾，所以資料庫改放在 `%USERPROFILE%\.tandra`。每個 app 開著時，請它用 tandra 建立一個任務，再執行 `tandra task list`，要看得到那個任務。
 
-```powershell
-tandra task list
-Get-ChildItem "$env:LOCALAPPDATA\Packages\*\LocalCache\Roaming\tandra" -ErrorAction SilentlyContinue
-```
-
-第一個指令要看得到剛才的任務，第二個指令要沒有任何輸出。只要有一項不符就停止使用，資料位置需要修改。
+Codex 與 Antigravity 的結果是在資料庫還在 `%APPDATA%` 時測的（d1059e1），換位置後只需要確認任務還在。
 
 | App | 狀態 | 看到的畫面 |
 | --- | --- | --- |
@@ -56,6 +51,17 @@ Get-ChildItem "$env:LOCALAPPDATA\Packages\*\LocalCache\Roaming\tandra" -ErrorAct
 | --- | --- | --- |
 | Codex | 通過 | 補上「如何執行」一段，並指出要先核對的文件 |
 | Antigravity | 通過 | 補上「如何執行」一段，並列出交接中的限制 |
+
+## 3b. Cowork
+
+在 Claude 桌面 app 開 Cowork，選取專案資料夾。
+
+| 檢查 | 狀態 | 看到的畫面 |
+| --- | --- | --- |
+| 說「用 tandra 列出這個專案的任務」，列得出來 | 未測 | |
+| 說「用 tandra 建立一個任務」，`tandra task list` 看得到 | 未測 | |
+| 開新對話只說「接手目前的工作」，說得出下一步 | 未測 | |
+| 桌面版 Code 裡 tandra 只出現一份 | 未測 | |
 
 ## 4. 設定檔位置
 

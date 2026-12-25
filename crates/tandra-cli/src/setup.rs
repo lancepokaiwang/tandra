@@ -58,6 +58,9 @@ pub fn plan_setup(home: &Path, project: &Path, mcp_bin: &Path) -> Result<Vec<Cha
         (home.join(".gemini").join("config").join("mcp_config.json"), &json_edit),
         (project.join("AGENTS.md"), &edit_instructions),
     ];
+    if let Some(folder) = desktop_app_folder(home) {
+        files.push((folder.join("claude_desktop_config.json"), &json_edit));
+    }
     let claude_md = project.join("CLAUDE.md");
     if claude_md.exists() {
         files.push((claude_md, &edit_instructions));
@@ -72,6 +75,33 @@ pub fn plan_setup(home: &Path, project: &Path, mcp_bin: &Path) -> Result<Vec<Cha
         }
     }
     Ok(changes)
+}
+
+/// The settings folder of the Claude desktop app, which Cowork uses. `None`
+/// when the app is not installed. The Windows app has moved this folder twice,
+/// and may leave the old ones behind.
+fn desktop_app_folder(home: &Path) -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        let folder = home.join("Library").join("Application Support").join("Claude");
+        return Some(folder).filter(|f| f.is_dir());
+    }
+    if !cfg!(windows) {
+        return None;
+    }
+    let local = home.join("AppData").join("Local");
+    let packaged = local.join("Packages");
+    let inside_package = |p: PathBuf| p.join("LocalCache").join("Roaming").join("Claude");
+    claude_folders(&local.join("Claude-Data"))
+        .chain(claude_folders(&packaged).map(inside_package))
+        .chain([home.join("AppData").join("Roaming").join("Claude")])
+        .find(|f| f.is_dir())
+}
+
+/// Folders named after the app's package, such as `Claude_pzs8sxrjxfjjc`.
+fn claude_folders(parent: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+    fs::read_dir(parent).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|p| {
+        p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().starts_with("claude_"))
+    })
 }
 
 /// Writes the changes, backing up each existing file first. Writes nothing if
