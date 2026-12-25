@@ -132,8 +132,8 @@ impl Watch {
             {
                 (state, since) = (State::Waiting, asked);
             }
-            let lock = home.join("thread-writer-locks").join(format!("{}.lock", rollout.id));
-            if state != State::Idle && is_free(&lock) {
+            let lock = home.join(LOCKS).join(format!("{}.lock", rollout.id));
+            if state != State::Idle && home.join(LOCKS).is_dir() && is_free(&lock) {
                 // The program was closed or has crashed in the middle of a turn.
                 (state, since) = (State::Idle, rollout.since);
             }
@@ -302,10 +302,18 @@ fn last_steps(file: &Path) -> rusqlite::Result<Option<State>> {
     }))
 }
 
-/// Whether nobody holds the lock any more. This only looks, so that it is never
-/// in the way of the program, and only Windows can do that.
+/// Where Codex has a file for each conversation that is in use. Older versions
+/// have no such folder.
+const LOCKS: &str = "thread-writer-locks";
+
+/// Whether nobody holds the lock any more. Codex removes old ones when it
+/// starts. This only looks, so that it is never in the way of the program, and
+/// for a lock that is there, only Windows can do that.
 fn is_free(lock: &Path) -> bool {
     use std::io::Read;
+    if !lock.exists() {
+        return true;
+    }
     cfg!(windows) && File::open(lock).is_ok_and(|mut lock| lock.read(&mut [0]).is_ok())
 }
 

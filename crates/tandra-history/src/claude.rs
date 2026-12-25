@@ -47,6 +47,38 @@ pub fn files(home: &Path, project: &Project, cache: &Cache, id: &str) -> Vec<Pat
     more.into_iter().filter(|path| path.is_dir()).chain([transcript]).collect()
 }
 
+/// A subagent of one conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subagent {
+    pub id: String,
+    pub description: Option<String>,
+    /// The step that has started it.
+    pub tool: Option<String>,
+    pub transcript: PathBuf,
+}
+
+/// Those of one conversation, the oldest first.
+pub fn subagents(home: &Path, project: &Project, cache: &Cache, id: &str) -> Vec<Subagent> {
+    let found = transcripts(home, project, cache).unwrap_or_default();
+    let Some((file, _)) = found.into_iter().find(|(_, c)| c.id == id) else { return Vec::new() };
+    let files = fs::read_dir(file.with_extension("").join("subagents"));
+    let files = files.into_iter().flatten().flatten().map(|file| file.path());
+    let mut all: Vec<_> = files
+        .filter(|file| file.extension().is_some_and(|e| e == "jsonl"))
+        .filter_map(|transcript| {
+            let id = transcript.file_stem()?.to_str()?.strip_prefix("agent-")?.to_owned();
+            let about = fs::read(transcript.with_extension("meta.json")).unwrap_or_default();
+            let about: Value = serde_json::from_slice(&about).unwrap_or_default();
+            let text = |field: &str| about[field].as_str().map(str::to_owned);
+            let (description, tool) = (text("description"), text("toolUseId"));
+            let began = transcript.metadata().and_then(|m| m.created().or(m.modified())).ok();
+            Some((began, Subagent { id, description, tool, transcript }))
+        })
+        .collect();
+    all.sort_by(|(a, one), (b, other)| a.cmp(b).then_with(|| one.id.cmp(&other.id)));
+    all.into_iter().map(|(_, subagent)| subagent).collect()
+}
+
 /// The lines of a conversation as it is now. Going back to an earlier message
 /// leaves the rest in the file, on a branch that ends.
 pub fn transcript(home: &Path, project: &Project, cache: &Cache, id: &str) -> Vec<Value> {

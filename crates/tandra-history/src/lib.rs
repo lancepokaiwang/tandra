@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+pub use claude::Subagent;
 pub use sessions::{Running, Session, State, Watch};
 pub use tokens::{Ledger, Spent, Tokens};
 
@@ -90,6 +91,11 @@ impl History {
     /// Code.
     pub fn claude_transcript(&self, project: &Path, id: &str) -> Vec<serde_json::Value> {
         claude::transcript(&self.homes.claude, &paths::Project::new(project), &self.claude, id)
+    }
+
+    /// The subagents of one conversation of `project` with Claude Code.
+    pub fn claude_subagents(&self, project: &Path, id: &str) -> Vec<Subagent> {
+        claude::subagents(&self.homes.claude, &paths::Project::new(project), &self.claude, id)
     }
 
     /// Everything that Claude Code keeps for one conversation of `project`, the

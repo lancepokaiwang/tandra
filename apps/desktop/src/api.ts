@@ -172,7 +172,7 @@ export type ChatTool = {
   title: string
   detail: string | null
   output: string | null
-  state: 'running' | 'done' | 'failed'
+  state: 'running' | 'done' | 'failed' | 'stopped'
 }
 /** What the tool will not ask about again, and where it keeps that. */
 export type Grant = { what: string; place: string }
@@ -214,6 +214,18 @@ export type ChatEvent =
   | { type: 'answered'; id: string }
   | { type: 'idle'; error: string | null }
   | { type: 'closed'; error: string | null }
+  | {
+      type: 'helper'
+      id: string
+      parent: string | null
+      kind: 'agent' | 'task'
+      title: string | null
+      tool: string | null
+      state: ChatTool['state'] | null
+      note: string | null
+      can_stop: boolean
+    }
+  | { type: 'inside'; id: string; events: ChatEvent[] }
 
 export type Chat = {
   /** Fails if the tool could not be started. */
@@ -224,6 +236,9 @@ export type Chat = {
   send(text: string): Promise<void>
   answer(ask: string, answer: Answer): Promise<void>
   interrupt(): Promise<void>
+  /** Asks for what a helper has done, which comes as events. */
+  look(helper: string): Promise<void>
+  stop(helper: string): Promise<void>
   close(): Promise<void>
 }
 
@@ -243,6 +258,8 @@ export function openChat(
     send: async (text) => invoke<void>('chat_send', { id: await opened, text }),
     answer: async (ask, answer) => invoke<void>('chat_answer', { id: await opened, ask, answer }),
     interrupt: async () => invoke<void>('chat_interrupt', { id: await opened }),
+    look: async (helper) => invoke<void>('chat_look', { id: await opened, helper }),
+    stop: async (helper) => invoke<void>('chat_stop', { id: await opened, helper }),
     // One that never opened has nothing to close.
     close: () => opened.then((id) => invoke<void>('chat_close', { id })).catch(() => {}),
   }

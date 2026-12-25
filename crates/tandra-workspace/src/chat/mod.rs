@@ -61,6 +61,66 @@ pub enum ChatEvent {
     Idle { error: Option<String> },
     /// The tool has ended.
     Closed { error: Option<String> },
+    /// Something that goes on beside the conversation. `None` leaves what was
+    /// there.
+    Helper {
+        id: String,
+        /// The helper that has started it, if it was not the agent itself.
+        parent: Option<String>,
+        kind: HelperKind,
+        title: Option<String>,
+        /// The step of the conversation that has started it.
+        tool: Option<String>,
+        state: Option<ToolState>,
+        note: Option<String>,
+        can_stop: bool,
+    },
+    /// What happens inside of a helper.
+    Inside { id: String, events: Vec<ChatEvent> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HelperKind {
+    /// Another agent with a conversation of its own.
+    Agent,
+    /// A command that runs in the background.
+    Task,
+}
+
+/// A helper of an earlier conversation with Claude Code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PastHelper {
+    pub id: String,
+    pub title: Option<String>,
+    pub tool: Option<String>,
+    /// Its transcript.
+    pub file: PathBuf,
+}
+
+/// News about a helper that is known already.
+fn news(id: &str, kind: HelperKind, state: ToolState, note: Option<String>) -> ChatEvent {
+    ChatEvent::Helper {
+        id: id.into(),
+        parent: None,
+        kind,
+        title: None,
+        tool: None,
+        state: Some(state),
+        note,
+        can_stop: false,
+    }
+}
+
+/// The output of a command in the background, as a step of its own.
+fn output(
+    id: &str,
+    title: Option<String>,
+    output: Option<String>,
+    state: Option<ToolState>,
+) -> ChatEvent {
+    let step = ChatEvent::Tool { id: id.into(), title, detail: None, output, state };
+    ChatEvent::Inside { id: id.into(), events: vec![step] }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -77,6 +137,8 @@ pub enum ToolState {
     Running,
     Done,
     Failed,
+    /// The user or the agent has ended it early.
+    Stopped,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,12 +285,20 @@ trait Translator: Send {
     fn answer(&mut self, id: &str, answer: &Answer, out: &mut Out);
     fn interrupt(&mut self, out: &mut Out);
     fn set(&mut self, id: &str, value: &str, out: &mut Out);
+    /// The user looks at a helper, whose events may not have come by themselves.
+    fn look(&mut self, _helper: &str, _out: &mut Out) {}
+    fn stop(&mut self, _helper: &str, _out: &mut Out) {}
 }
 
-fn translator(program: Program, root: &Path, resume: Option<&str>) -> Result<Box<dyn Translator>> {
+fn translator(
+    program: Program,
+    root: &Path,
+    resume: Option<&str>,
+    helpers: Vec<PastHelper>,
+) -> Result<Box<dyn Translator>> {
     let resume = resume.map(str::to_owned);
     Ok(match program {
-        Program::Claude => Box::new(claude::Claude::default()),
+        Program::Claude => Box::new(claude::Claude::new(helpers)),
         Program::Codex => Box::new(codex::Codex::new(root, resume)),
         Program::Antigravity => Box::new(acp::Acp::new(root, resume)),
         Program::Shell => return Err(Error::Chat("a shell has no chat".into())),
@@ -290,16 +360,19 @@ impl Chats {
         root: &Path,
         resume: Option<&str>,
         history: &[Value],
+        helpers: Vec<PastHelper>,
         emit: impl Fn(Vec<ChatEvent>) + Send + Sync + 'static,
     ) -> Result<u32> {
         resume.map_or(Ok(()), check_id)?;
+        let mut before = claude::history(history);
+        before.extend(helpers.iter().map(claude::past));
         let chat = Arc::new(Chat {
             program,
             root: root.to_owned(),
             resume: resume.map(str::to_owned),
             emit: Arc::new(emit),
             state: Mutex::new(State {
-                translator: translator(program, root, resume)?,
+                translator: translator(program, root, resume, helpers)?,
                 process: None,
                 closed: false,
             }),
@@ -314,9 +387,8 @@ impl Chats {
             // Fails now and not after the first message.
             crate::usage::tool(program, &[]).map(|_| {
                 let conversation = chat.resume.clone();
-                let mut events = claude::history(history);
-                events.push(ChatEvent::Ready { conversation, model: None });
-                (chat.emit)(events);
+                before.push(ChatEvent::Ready { conversation, model: None });
+                (chat.emit)(before);
             })
         } else {
             chat.run(&mut chat.lock())
@@ -359,6 +431,18 @@ impl Chats {
     pub fn interrupt(&self, id: u32) -> Result<()> {
         let chat = self.get(id)?;
         chat.with(&mut chat.lock(), |translator, out| translator.interrupt(out));
+        Ok(())
+    }
+
+    pub fn look(&self, id: u32, helper: &str) -> Result<()> {
+        let chat = self.get(id)?;
+        chat.with(&mut chat.lock(), |translator, out| translator.look(helper, out));
+        Ok(())
+    }
+
+    pub fn stop(&self, id: u32, helper: &str) -> Result<()> {
+        let chat = self.get(id)?;
+        chat.with(&mut chat.lock(), |translator, out| translator.stop(helper, out));
         Ok(())
     }
 
@@ -427,6 +511,10 @@ impl Chat {
             return Err(Error::Chat("this chat is closed".into()));
         }
         crate::usage::hide_window(&mut command);
+        if self.program == Program::Claude {
+            // Not as an argument, which an older version would refuse.
+            command.env("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1");
+        }
         let mut child = command
             .current_dir(&self.root)
             .stdin(Stdio::piped())

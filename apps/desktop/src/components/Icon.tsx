@@ -1,3 +1,6 @@
+import antigravity from '../assets/antigravity.svg'
+import claude from '../assets/claude.svg'
+import codex from '../assets/codex.svg'
 import vscode from '../assets/vscode.svg'
 
 const PATHS = {
@@ -28,18 +31,20 @@ const PATHS = {
   panel: 'M4 5h16v14H4zM9.500 5v14',
   decision: 'M12 3l2.600 5.600 6 .7-4.500 4.100 1.200 6L12 16.400 6.700 19.400l1.200-6L3.400 9.300l6-.7z',
   arrow: 'M5 12h14M13 6l6 6-6 6',
+  back: 'M19 12H5M11 6l-6 6 6 6',
   // Plain shapes of our own, not the logos of the tools.
-  claude: 'M12 4v16M4 12h16M6.500 6.500l11 11M17.500 6.500l-11 11',
-  codex: 'M12 3l8 4.500v9L12 21l-8-4.500v-9zM12 12l8-4.500M12 12v9M12 12L4 7.500',
-  antigravity: 'M12 20V6M6 11l6-6 6 6M5 20h14',
   shell: 'M4 6l6 6-6 6M12 18h8',
 }
 
-export type IconName = keyof typeof PATHS | 'vscode'
+/** The logos of other products, as they are. */
+const LOGOS = { antigravity, claude, codex, vscode }
+
+export type IconName = keyof typeof PATHS | keyof typeof LOGOS
 
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
-  // The original, which must not be changed: https://code.visualstudio.com/brand
-  if (name === 'vscode') return <img className="logo" src={vscode} alt="" width={size} height={size} />
+  if (name in LOGOS) {
+    return <img className="logo" src={LOGOS[name as keyof typeof LOGOS]} alt="" width={size} height={size} />
+  }
   return (
     <svg
       className={`icon icon-${name}`}
@@ -48,7 +53,7 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
       height={size}
       aria-hidden="true"
     >
-      <path d={PATHS[name]} />
+      <path d={PATHS[name as keyof typeof PATHS]} />
     </svg>
   )
 }

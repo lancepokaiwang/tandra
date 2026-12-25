@@ -1,6 +1,7 @@
 import {
   type KeyboardEvent,
   memo,
+  useCallback,
   useDeferredValue,
   useEffect,
   useRef,
@@ -8,8 +9,9 @@ import {
   useSyncExternalStore,
 } from 'react'
 import type { Answer, Ask, Project, Subscription } from '../api'
-import { type Chats, type Item, START } from '../chats'
+import { type Chats, type Item, isWorking, START } from '../chats'
 import { describeError, useTexts } from '../i18n'
+import { Activity, HelperBar } from './Helpers'
 import { Icon } from './Icon'
 import { useMenu } from './Menu'
 import { MarkdownPage } from './Preview'
@@ -38,6 +40,14 @@ export function ChatView(props: {
   const openMenu = useMenu()
   const chat = useSyncExternalStore(chats.subscribe, () => chats.state(id)) ?? START
   const [count, setCount] = useState(STEP)
+  const [looksAt, setLooksAt] = useState<string | null>(null)
+  const helper = chat.helpers.find((one) => one.id === looksAt)
+  const show = useCallback((next: string | null) => {
+    atEnd.current = true
+    setCount(STEP)
+    setLooksAt(next)
+  }, [])
+  const items = helper ? helper.inside.items : chat.items
   const text = chat.draft
   const list = useRef<HTMLDivElement>(null)
   const flow = useRef<HTMLDivElement>(null)
@@ -62,7 +72,7 @@ export function ChatView(props: {
 
   const send = () => {
     if (!text.trim() || chat.busy || chat.closed) return
-    atEnd.current = true
+    show(null)
     chats.send(id, text)
   }
   const keys = (e: KeyboardEvent) => {
@@ -71,10 +81,11 @@ export function ChatView(props: {
     e.preventDefault()
     send()
   }
-  const hidden = Math.max(0, chat.items.length - count)
+  const hidden = Math.max(0, items.length - count)
   const name = t.programs[tool]
   return (
-    <div className={`chat ${tool}`}>
+    <div className={`chat ${tool} ${isWorking(chat) ? 'at-work' : ''}`}>
+      {helper && <HelperBar chats={chats} id={id} helper={helper} onBack={() => show(null)} />}
       <div
         className="messages"
         ref={list}
@@ -95,23 +106,27 @@ export function ChatView(props: {
               {t.showEarlier(hidden)}
             </button>
           )}
-          {chat.items.length === 0 && !chat.closed && chat.error === undefined && (
+          {helper && items.length === 0 && <p className="empty">{t.helperEmpty}</p>}
+          {!helper && items.length === 0 && !chat.closed && chat.error === undefined && (
             <div className="blank">
               <Icon name={tool} size={36} />
               <p>{chat.ready ? t.chatStart(name) : t.chatOpening(name)}</p>
             </div>
           )}
-          {chat.items.slice(hidden).map((item) => (
-            <Message key={item.id} item={item} project={props.project} onOpenFile={props.onOpenFile} />
+          {items.slice(hidden).map((item) => (
+            <Message
+              key={item.id}
+              item={item}
+              project={props.project}
+              onOpenFile={props.onOpenFile}
+              helper={chat.helpers.find((one) => one.tool === item.id && one !== helper)?.id}
+              onLook={show}
+              open={helper?.kind === 'task'}
+            />
           ))}
           {chat.asks.map((ask) => (
             <Question key={ask.id} ask={ask} onAnswer={(answer) => chats.answer(id, ask.id, answer)} />
           ))}
-          {chat.busy && chat.asks.length === 0 && (
-            <p className="working" role="status">
-              {t.chatWorking(name)}
-            </p>
-          )}
           {chat.error !== undefined && (
             <p role="alert" className="error">
               {typeof chat.error === 'string' ? chat.error : describeError(chat.error, t)}
@@ -128,6 +143,7 @@ export function ChatView(props: {
           )}
         </div>
       </div>
+      <Activity chat={chat} name={name} shown={helper?.id ?? null} onShow={show} />
       <div className="composer">
         <textarea
           ref={input}
@@ -191,16 +207,28 @@ export function ChatView(props: {
   )
 }
 
-const Message = memo((props: { item: Item; project: Project; onOpenFile: (path: string) => void }) => {
+type MessageProps = {
+  item: Item
+  project: Project
+  onOpenFile: (path: string) => void
+  /** The helper that this step has started. */
+  helper: string | undefined
+  onLook: (helper: string) => void
+  /** Shows all of a step at once. */
+  open: boolean
+}
+
+const Message = memo((props: MessageProps) => {
   const { item, project } = props
   const t = useTexts()
   // Drawing Markdown again for each piece must not hold up the typing.
   const text = useDeferredValue(item.kind === 'text' ? item.text : '')
   if (item.kind === 'tool') {
-    return (
-      <details className={`step ${item.state}`}>
+    const { helper } = props
+    const step = (
+      <details className={`step ${item.state}`} open={props.open}>
         <summary>
-          <Icon name={item.state === 'failed' ? 'close' : item.state === 'done' ? 'check' : 'code'} size={13} />
+          <Icon name={item.state === 'failed' || item.state === 'stopped' ? 'close' : item.state === 'done' ? 'check' : 'code'} size={13} />
           <span className="name">{item.title}</span>
           <small>{t.toolStates[item.state]}</small>
         </summary>
@@ -208,6 +236,13 @@ const Message = memo((props: { item: Item; project: Project; onOpenFile: (path: 
         {item.detail && <Changes text={item.detail} />}
         {item.output && <pre>{item.output}</pre>}
       </details>
+    )
+    if (!helper) return step
+    return (
+      <div className="started">
+        {step}
+        <button onClick={() => props.onLook(helper)}>{t.helperLook}</button>
+      </div>
     )
   }
   if (item.role === 'user') return <p className="said">{item.text}</p>

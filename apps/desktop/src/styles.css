@@ -2443,3 +2443,136 @@ button.primary {
   font: inherit;
   text-align: right;
 }
+
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.spinner {
+  display: inline-block;
+  flex: none;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: turn 0.9s linear infinite;
+}
+@keyframes turn {
+  to {
+    rotate: 1turn;
+  }
+}
+.under-way {
+  padding: 8px 14px;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-top: 1px solid var(--line);
+}
+.under-way.asks {
+  background: light-dark(#fff4d6, #3a2f14);
+}
+.under-way p {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+}
+.under-way p:empty {
+  display: none;
+}
+.under-way time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.under-way .dot {
+  width: 9px;
+  height: 9px;
+  background: light-dark(#a15c07, #e6b04e);
+  border-radius: 50%;
+}
+.under-way ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 96px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.under-way p:not(:empty) + ul {
+  margin-top: 7px;
+}
+.under-way ul button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 280px;
+  padding: 3px 9px;
+  font-size: 12px;
+}
+.under-way ul small {
+  flex: none;
+  color: var(--muted);
+}
+.under-way .helper .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.under-way .helper.failed {
+  color: light-dark(#a3342b, #f0a099);
+}
+.under-way .helper[aria-pressed='true'] {
+  background: var(--active);
+  border-color: var(--accent);
+}
+.chat.at-work .composer textarea {
+  border-color: var(--accent);
+}
+.helper-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.helper-bar button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+.helper-bar div {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.helper-bar :is(strong, small) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.helper-bar small {
+  color: var(--muted);
+}
+.started {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.started .step {
+  min-width: 0;
+}
+.started > button {
+  flex: none;
+  padding: 1px 8px;
+  font-size: 12px;
+}

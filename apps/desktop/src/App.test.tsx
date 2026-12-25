@@ -32,6 +32,8 @@ beforeEach(() => {
     chat_set: () => null,
     chat_answer: () => null,
     chat_interrupt: () => null,
+    chat_look: () => null,
+    chat_stop: () => null,
     chat_close: () => null,
     terminal_resize: () => null,
     terminal_write: () => null,
@@ -1351,4 +1353,36 @@ test('a handoff of another agent does not count', async () => {
   await say({ type: 'idle', error: null })
   expect((await screen.findByRole('alert')).textContent).toContain('沒有寫下交接')
   expect(sent('chat_open')).toHaveLength(1)
+})
+
+const HELPER = { type: 'helper', id: 'h', parent: null, kind: 'agent', title: 'Look around', tool: 's', state: 'running', note: null, can_stop: true } as const
+
+test('a chat shows that it works, and what runs beside it', async () => {
+  render(<App />)
+  await newChat()
+  await say(READY)
+  expect(screen.queryByText(/執行中…/)).toBeNull()
+  await userEvent.type(await composer(), 'go{Enter}')
+  expect(await screen.findByText(/執行中…/)).toBeTruthy()
+  await say({ type: 'tool', id: 's', title: 'Agent', detail: null, output: null, state: 'running' })
+  await say(HELPER)
+  await say({ type: 'inside', id: 'h', events: [{ type: 'text', id: 'x', role: 'agent', text: 'inside text', append: false }] })
+  await say({ type: 'idle', error: null })
+  // The answer is there, but something still goes on.
+  expect(screen.getByText('背景還有 1 項在執行')).toBeTruthy()
+  expect(screen.getByRole('tab', { selected: true }).textContent).toContain('執行中')
+  expect(screen.queryByText('inside text')).toBeNull()
+  await click('查看過程')
+  expect(await screen.findByText('inside text')).toBeTruthy()
+  expect(sent('chat_look')).toContainEqual({ id: 1, helper: 'h' })
+  await click('停止這一項')
+  expect(sent('chat_stop')).toEqual([{ id: 1, helper: 'h' }])
+  await click('返回對話')
+  expect(screen.queryByText('inside text')).toBeNull()
+  await say({ ...HELPER, title: null, state: 'done' })
+  expect(screen.queryByText(/在執行/)).toBeNull()
+  // One that is over can still be looked at.
+  await click('已結束（1）')
+  await click(/Look around/)
+  expect(await screen.findByText('inside text')).toBeTruthy()
 })

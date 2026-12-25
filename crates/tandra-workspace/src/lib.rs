@@ -10,7 +10,7 @@ mod terminal;
 mod usage;
 
 pub use agents::{ClaudeSession, claude_sessions};
-pub use chat::{Answer, ChatEvent, Chats};
+pub use chat::{Answer, ChatEvent, Chats, PastHelper};
 pub use conversation::delete_conversation;
 #[cfg(windows)]
 use editor::find_in;

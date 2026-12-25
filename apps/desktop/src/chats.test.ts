@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { ChatEvent } from './api'
-import { reduce, START } from './chats'
+import { isWorking, reduce, START } from './chats'
 
 const after = (...events: ChatEvent[]) => reduce(START, events)
 
@@ -52,4 +52,31 @@ test('a long conversation is there at once', () => {
   const start = performance.now()
   expect(after(...events).items).toHaveLength(40_000)
   expect(performance.now() - start).toBeLessThan(1000)
+})
+
+const news = { type: 'helper', id: 'h', parent: null, kind: 'task', title: null, tool: null, state: null, note: null, can_stop: false } as const
+
+test('a helper has a conversation of its own, and can outlive the turn', () => {
+  const say: ChatEvent = { type: 'text', id: 'a', role: 'agent', text: 'found it', append: false }
+  const started = after({ type: 'working' }, { ...news, title: 'serve', state: 'running', can_stop: true })
+  const going = reduce(started, [{ type: 'inside', id: 'h', events: [say] }, { type: 'idle', error: null }])
+  expect(going).toMatchObject({ busy: false, since: null, items: [] })
+  expect(isWorking(going)).toBe(true)
+  expect(going.helpers[0]).toMatchObject({ title: 'serve', state: 'running', canStop: true })
+  expect(going.helpers[0]!.inside.items).toHaveLength(1)
+  const over = reduce(going, [{ ...news, state: 'failed', note: 'exit code 1' }])
+  expect(over.helpers).toMatchObject([{ title: 'serve', state: 'failed', note: 'exit code 1', canStop: false }])
+  expect(isWorking(over)).toBe(false)
+})
+
+test('nothing goes on after the tool has ended', () => {
+  const state = after({ ...news, state: 'running' }, { type: 'closed', error: null })
+  expect(isWorking(state)).toBe(false)
+})
+
+test('the output of a stopped task says so, even when its end was heard first', () => {
+  const step: ChatEvent = { type: 'tool', id: 'h', title: 'serve', detail: null, output: 'up', state: 'running' }
+  const going = after({ ...news, state: 'running' }, { type: 'inside', id: 'h', events: [step] })
+  const over = reduce(going, [{ ...news, state: 'done' }, { ...news, state: 'stopped' }])
+  expect(over.helpers[0]!.inside.items).toMatchObject([{ id: 'h', state: 'stopped' }])
 })

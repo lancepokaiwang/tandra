@@ -3,12 +3,16 @@
 //! <https://github.com/anthropics/claude-agent-sdk-python>
 
 use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use super::{
-    Answer, ChatEvent, Choice, Grant, Kind, Named, Out, Question, Role, Setting, ToolState,
-    Translator, ask, fields, join, plain, proposals, shorten, string,
+    Answer, ChatEvent, Choice, Grant, HelperKind, Kind, Named, Out, PastHelper, Question, Role,
+    Setting, ToolState, Translator, ask, fields, join, news, output, plain, proposals, shorten,
+    string,
 };
 
 #[derive(Default)]
@@ -27,9 +31,149 @@ pub struct Claude {
     model: Option<String>,
     effort: Option<String>,
     mode: Option<String>,
+    /// What runs beside the conversation, as it was announced.
+    tasks: HashMap<String, Value>,
+    /// Those of them that the window knows and that still run.
+    live: HashSet<String>,
+    /// What each step does, by its id.
+    titles: HashMap<String, String>,
+    /// Where the output of a command in the background goes.
+    outputs: HashMap<String, PathBuf>,
+    /// Transcripts of helpers from before.
+    past: HashMap<String, PathBuf>,
+}
+
+fn kind_of(task: &Value) -> HelperKind {
+    let agent = task["subagent_type"].is_string() || task["task_type"] == "local_agent";
+    if agent { HelperKind::Agent } else { HelperKind::Task }
 }
 
 impl Claude {
+    pub fn new(helpers: Vec<PastHelper>) -> Self {
+        let past = helpers.into_iter().map(|helper| (helper.id, helper.file)).collect();
+        Self { past, ..Self::default() }
+    }
+
+    fn show(&mut self, id: &str, out: &mut Out) {
+        let Some(task) = self.tasks.get(id) else { return };
+        if !self.live.insert(id.into()) {
+            return;
+        }
+        let kind = kind_of(task);
+        let tool = string(&task["tool_use_id"]);
+        out.events.push(ChatEvent::Helper {
+            id: id.into(),
+            parent: string(&task["parent_task_id"]),
+            kind,
+            title: string(&task["description"]),
+            tool: tool.clone(),
+            state: Some(ToolState::Running),
+            note: None,
+            can_stop: true,
+        });
+        if kind == HelperKind::Task {
+            let title = tool.and_then(|tool| self.titles.get(&tool).cloned());
+            out.events.push(output(id, title, None, Some(ToolState::Running)));
+        }
+    }
+
+    fn end(&mut self, id: &str, state: ToolState, note: Option<String>, out: &mut Out) {
+        let Some(task) = self.tasks.get(id) else { return };
+        // The summary comes after the state.
+        if self.live.remove(id) || note.is_some() {
+            out.events.push(news(id, kind_of(task), state, note));
+        }
+    }
+
+    /// <https://code.claude.com/docs/en/agent-sdk/typescript#sdktaskstartedmessage>
+    fn task(&mut self, message: &Value, out: &mut Out) {
+        if message["subtype"] == "background_tasks_changed" {
+            let listed = message["tasks"].as_array().into_iter().flatten();
+            let listed: HashSet<_> = listed.filter_map(|task| task["task_id"].as_str()).collect();
+            let gone = self.live.iter().filter(|id| !listed.contains(id.as_str()));
+            // Helpers that the agent waits for are not in the list.
+            let gone = gone.filter(|id| self.tasks[*id]["is_backgrounded"] == true);
+            for id in gone.cloned().collect::<Vec<_>>() {
+                self.end(&id, ToolState::Done, None, out);
+            }
+            return;
+        }
+        let Some(id) = string(&message["task_id"]) else { return };
+        let state = |status: &Value| match status.as_str() {
+            Some("completed") => Some(ToolState::Done),
+            Some("killed" | "stopped") => Some(ToolState::Stopped),
+            Some("failed") => Some(ToolState::Failed),
+            _ => None,
+        };
+        match message["subtype"].as_str() {
+            Some("task_started") if message["ambient"] != true => {
+                self.tasks.insert(id.clone(), message.clone());
+                // Every command is a task, but most of them are awaited.
+                if kind_of(message) == HelperKind::Agent || message["is_backgrounded"] == true {
+                    self.show(&id, out);
+                }
+            }
+            Some("task_updated") => {
+                let patch = &message["patch"];
+                if patch["is_backgrounded"] == true
+                    && let Some(task) = self.tasks.get_mut(&id)
+                {
+                    task["is_backgrounded"] = true.into();
+                    self.show(&id, out);
+                }
+                if let Some(state) = state(&patch["status"]) {
+                    self.end(&id, state, None, out);
+                }
+            }
+            Some("task_notification") => {
+                let shown = self.tasks.get(&id).is_some_and(|task| {
+                    kind_of(task) == HelperKind::Agent || task["is_backgrounded"] == true
+                });
+                if let (true, Some(state)) = (shown, state(&message["status"])) {
+                    self.end(&id, state, string(&message["summary"]), out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Remembers what the steps do, and where those in the background write.
+    fn note(&mut self, events: &[ChatEvent]) {
+        for event in events {
+            let ChatEvent::Tool { id, title, output, .. } = event else { continue };
+            if let Some(title) = title {
+                self.titles.insert(id.clone(), title.clone());
+            }
+            let Some(output) = output else { continue };
+            let started = self.tasks.iter().find(|(_, task)| task["tool_use_id"] == id.as_str());
+            let Some((task, _)) = started else { continue };
+            let end = format!("{task}.output");
+            if let Some((_, path)) = output.split_once("Output is being written to: ")
+                && let Some(at) = path.find(&end)
+            {
+                self.outputs.insert(task.clone(), path[..at + end.len()].into());
+            }
+        }
+    }
+
+    /// What helpers of the agent do.
+    fn inside(&mut self, message: &Value, out: &mut Out) {
+        let starter = &message["parent_tool_use_id"];
+        let by_step = || {
+            let task = self.tasks.iter().find(|(_, task)| task["tool_use_id"] == *starter);
+            task.map(|(id, _)| id.clone())
+        };
+        let Some(id) = string(&message["agent_id"]).or_else(by_step) else { return };
+        if message["type"] != "user" && message["type"] != "assistant" {
+            return;
+        }
+        let events = events(message);
+        self.note(&events);
+        if !events.is_empty() {
+            out.events.push(ChatEvent::Inside { id, events });
+        }
+    }
+
     fn control(&mut self, request: Value, out: &mut Out) {
         self.last_id += 1;
         let id = format!("tandra-{}", self.last_id);
@@ -145,8 +289,8 @@ impl Translator for Claude {
     }
 
     fn line(&mut self, message: &Value, out: &mut Out) {
-        // What helpers of the agent do is not shown one by one.
         if message["parent_tool_use_id"].is_string() {
+            self.inside(message, out);
             return;
         }
         match message["type"].as_str().unwrap_or("") {
@@ -154,6 +298,9 @@ impl Translator for Claude {
                 conversation: string(&message["session_id"]),
                 model: string(&message["model"]),
             }),
+            "system" if message["subtype"].as_str().is_some_and(|s| s.contains("task")) => {
+                self.task(message, out);
+            }
             // Also when the agent has changed it, for example after a plan.
             "system" if message["permissionMode"].is_string() => {
                 self.mode = string(&message["permissionMode"]);
@@ -168,16 +315,21 @@ impl Translator for Claude {
                 if let Some(text) = blocks.filter_map(|block| string(&block["text"])).next_back() {
                     self.last_text = Some(text);
                 }
+                let events = events(message);
+                self.note(&events);
                 out.events.extend(
-                    events(message)
+                    events
                         .into_iter()
                         .filter(|event| !(streamed && matches!(event, ChatEvent::Text { .. }))),
                 );
             }
             // The window shows what the user sends by itself.
-            "user" => out.events.extend(
-                events(message).into_iter().filter(|e| !matches!(e, ChatEvent::Text { .. })),
-            ),
+            "user" => {
+                let events = events(message);
+                self.note(&events);
+                let steps = events.into_iter().filter(|e| !matches!(e, ChatEvent::Text { .. }));
+                out.events.extend(steps);
+            }
             "control_request" => self.control_request(message, out),
             "control_cancel_request" => {
                 let id = string(&message["request_id"]).unwrap_or_default();
@@ -196,6 +348,12 @@ impl Translator for Claude {
                 let repeated = error == self.last_text.take();
                 let error = error.filter(|_| failed && !stopped && !repeated);
                 out.events.push(ChatEvent::Idle { error });
+                // Those that the agent was waiting for have ended with it.
+                let state = if stopped { ToolState::Stopped } else { ToolState::Done };
+                let awaited = |id: &&String| self.tasks[*id]["is_backgrounded"] != true;
+                for id in self.live.iter().filter(awaited).cloned().collect::<Vec<_>>() {
+                    self.end(&id, state, None, out);
+                }
             }
             _ => {}
         }
@@ -237,6 +395,23 @@ impl Translator for Claude {
     fn interrupt(&mut self, out: &mut Out) {
         self.stopped = true;
         self.control(json!({"subtype": "interrupt"}), out);
+    }
+
+    fn look(&mut self, helper: &str, out: &mut Out) {
+        if let Some(file) = self.past.get(helper) {
+            let events = fs::read(file).map(|bytes| said(&lines(&bytes))).unwrap_or_default();
+            out.events.push(ChatEvent::Inside { id: helper.into(), events });
+        } else if let Some(file) = self.outputs.get(helper)
+            && let Ok(text) = end_of(file)
+        {
+            out.events.push(output(helper, None, Some(text), None));
+        }
+    }
+
+    fn stop(&mut self, helper: &str, out: &mut Out) {
+        if self.live.contains(helper) {
+            self.control(json!({"subtype": "stop_task", "task_id": helper}), out);
+        }
     }
 
     fn set(&mut self, id: &str, value: &str, out: &mut Out) {
@@ -417,9 +592,41 @@ fn events(message: &Value) -> Vec<ChatEvent> {
 
 /// What was said before, from the lines of the transcript.
 pub fn history(lines: &[Value]) -> Vec<ChatEvent> {
-    let shown = lines.iter().filter(|line| {
-        ["isMeta", "isSidechain", "isCompactSummary"].iter().all(|flag| line[flag] != true)
-    });
+    let ours = lines.iter().filter(|line| line["isSidechain"] != true);
+    said(&ours.cloned().collect::<Vec<_>>())
+}
+
+pub fn past(helper: &PastHelper) -> ChatEvent {
+    ChatEvent::Helper {
+        id: helper.id.clone(),
+        parent: None,
+        kind: HelperKind::Agent,
+        title: helper.title.clone(),
+        tool: helper.tool.clone(),
+        state: Some(ToolState::Done),
+        note: None,
+        can_stop: false,
+    }
+}
+
+fn lines(bytes: &[u8]) -> Vec<Value> {
+    bytes.split(|b| *b == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).collect()
+}
+
+/// The end of an output, which can be long and may still grow.
+fn end_of(file: &Path) -> io::Result<String> {
+    const LIMIT: u64 = 20_000;
+    let mut file = File::open(file)?;
+    let start = file.metadata()?.len().saturating_sub(LIMIT);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(LIMIT).read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn said(lines: &[Value]) -> Vec<ChatEvent> {
+    let shown = lines.iter();
+    let shown = shown.filter(|line| line["isMeta"] != true && line["isCompactSummary"] != true);
     let mut all: Vec<_> = shown
         .filter(|line| line["type"] == "user" || line["type"] == "assistant")
         .flat_map(events)

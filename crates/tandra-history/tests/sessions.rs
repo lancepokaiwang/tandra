@@ -176,10 +176,12 @@ fn codex_is_not_busy_once_its_program_is_gone() {
     let text = meta("a", "/work/web", "\"cli\"") + &event("task_started");
     setup.write("codex/sessions/rollout-a.jsonl", &text);
     let lock = setup.write("codex/thread-writer-locks/a.lock", "");
-    let held = File::options().write(true).open(lock).unwrap();
+    let held = File::options().write(true).open(&lock).unwrap();
     held.lock().unwrap();
     assert_eq!(setup.sessions(&[])[0].3, State::Busy);
     drop(held);
+    assert_eq!(setup.sessions(&[])[0].3, State::Idle);
+    fs::remove_file(lock).unwrap();
     assert_eq!(setup.sessions(&[])[0].3, State::Idle);
 }
 
