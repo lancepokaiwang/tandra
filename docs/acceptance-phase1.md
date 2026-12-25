@@ -18,7 +18,7 @@
 
 | App | 狀態 | 看到的畫面 |
 | --- | --- | --- |
-| Claude Code 桌面 app | 未測 | |
+| Claude Code 桌面 app | 通過 | Code 模式成功建立任務、寫交接；沒有另外查看工具清單 |
 | Claude Code VS Code 擴充 | 通過 | 對話中列出六個工具，`list_tasks` 讀到與終端機相同的任務 |
 | Codex app | 通過 | 成功建立任務、寫交接、讀取紀錄；沒有另外查看工具清單 |
 | Antigravity app | 通過 | 成功建立任務、寫交接、讀取紀錄與任務清單；沒有另外查看工具清單 |
@@ -27,11 +27,11 @@
 
 Windows 會把封裝版 app 寫到 AppData 的新檔案轉到私有資料夾，所以資料庫改放在 `%USERPROFILE%\.tandra`。每個 app 開著時，請它用 tandra 建立一個任務，再執行 `tandra task list`，要看得到那個任務。
 
-Codex 與 Antigravity 的結果是在資料庫還在 `%APPDATA%` 時測的（d1059e1），換位置後只需要確認任務還在。
+Codex 與 Antigravity 的結果是在資料庫還在 `%APPDATA%` 時測的（d1059e1），換位置後 `tandra task list --all` 仍列出原本的四個任務。
 
 | App | 狀態 | 看到的畫面 |
 | --- | --- | --- |
-| Claude Code 桌面 app | 未測 | |
+| Claude Code 桌面 app | 通過 | 資料庫在 `.tandra`（b6e847f）；`tandra task list` 看得到它建立的任務，沒有被轉存的資料夾 |
 | Codex app | 通過 | `tandra context` 看得到它建立的任務；沒有被轉存的資料夾 |
 | Antigravity app | 通過 | `tandra context` 看得到它建立的任務；沒有被轉存的資料夾 |
 
@@ -59,7 +59,7 @@ Codex 與 Antigravity 的結果是在資料庫還在 `%APPDATA%` 時測的（d10
 | 檢查 | 狀態 | 看到的畫面 |
 | --- | --- | --- |
 | 說「用 tandra 列出這個專案的任務」，列得出來 | 未測 | |
-| 說「用 tandra 建立一個任務」，`tandra task list` 看得到 | 未測 | |
+| 說「用 tandra 建立一個任務」，`tandra task list` 看得到 | 通過 | 建立任務後還主動寫了交接 |
 | 開新對話只說「接手目前的工作」，說得出下一步 | 未測 | |
 | 桌面版 Code 裡 tandra 只出現一份 | 未測 | |
 
