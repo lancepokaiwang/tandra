@@ -1,0 +1,195 @@
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use tandra_workspace::{ChangeKind, FileChange, git_diff, git_status};
+use tempfile::TempDir;
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn repo() -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q", "-b", "main"]);
+    git(dir.path(), &["config", "core.autocrlf", "false"]);
+    dir
+}
+
+fn commit_all(dir: &Path) {
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "x"]);
+}
+
+fn change(path: &str, kind: ChangeKind) -> FileChange {
+    FileChange { path: path.into(), old_path: None, kind }
+}
+
+#[test]
+fn plain_folder_has_no_status() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(git_status(dir.path()).unwrap(), None);
+}
+
+#[test]
+fn reports_every_kind_of_change() {
+    let dir = repo();
+    let p = dir.path();
+    fs::write(p.join("old name.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+    fs::write(p.join("修改.txt"), "a\n").unwrap();
+    fs::write(p.join("gone.txt"), "a\n").unwrap();
+    commit_all(p);
+    git(p, &["mv", "old name.txt", "新 名稱.txt"]);
+    fs::write(p.join("修改.txt"), "b\n").unwrap();
+    fs::remove_file(p.join("gone.txt")).unwrap();
+    fs::write(p.join("staged.txt"), "a\n").unwrap();
+    git(p, &["add", "staged.txt"]);
+    fs::create_dir(p.join("dir")).unwrap();
+    fs::write(p.join("dir").join("new file.txt"), "a\n").unwrap();
+    let status = git_status(p).unwrap().unwrap();
+    assert_eq!(status.branch.as_deref(), Some("main"));
+    let mut expected = vec![
+        change("dir/new file.txt", ChangeKind::Untracked),
+        change("gone.txt", ChangeKind::Deleted),
+        change("staged.txt", ChangeKind::Added),
+        change("修改.txt", ChangeKind::Modified),
+        FileChange {
+            path: "新 名稱.txt".into(),
+            old_path: Some("old name.txt".into()),
+            kind: ChangeKind::Renamed,
+        },
+    ];
+    expected.sort_by(|a, b| a.path.cmp(&b.path));
+    assert_eq!(status.changes, expected);
+}
+
+#[test]
+fn reports_conflicts() {
+    let dir = repo();
+    let p = dir.path();
+    fs::write(p.join("a.txt"), "base\n").unwrap();
+    commit_all(p);
+    git(p, &["switch", "-q", "-c", "other"]);
+    fs::write(p.join("a.txt"), "other\n").unwrap();
+    commit_all(p);
+    git(p, &["switch", "-q", "main"]);
+    fs::write(p.join("a.txt"), "main\n").unwrap();
+    commit_all(p);
+    let merge = Command::new("git").current_dir(p).args(["merge", "-q", "other"]).output();
+    assert!(!merge.unwrap().status.success());
+    assert_eq!(
+        git_status(p).unwrap().unwrap().changes,
+        vec![change("a.txt", ChangeKind::Conflicted)]
+    );
+}
+
+#[test]
+fn project_inside_a_larger_repo() {
+    let dir = repo();
+    let project = dir.path().join("apps").join("one");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("a.txt"), "a\n").unwrap();
+    fs::write(dir.path().join("root.txt"), "a\n").unwrap();
+    commit_all(dir.path());
+    fs::write(project.join("a.txt"), "b\n").unwrap();
+    fs::write(dir.path().join("root.txt"), "b\n").unwrap();
+    let status = git_status(&project).unwrap().unwrap();
+    assert_eq!(status.changes, vec![change("a.txt", ChangeKind::Modified)]);
+    assert!(git_diff(&project, "a.txt", None).unwrap().text.contains("+b"));
+}
+
+#[test]
+fn repo_without_commits() {
+    let dir = repo();
+    fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+    git(dir.path(), &["add", "a.txt"]);
+    let status = git_status(dir.path()).unwrap().unwrap();
+    assert_eq!(status.branch.as_deref(), Some("main"));
+    assert_eq!(status.changes, vec![change("a.txt", ChangeKind::Added)]);
+    assert!(git_diff(dir.path(), "a.txt", None).unwrap().text.contains("+one"));
+}
+
+#[test]
+fn diff_shows_staged_and_unstaged_lines() {
+    let dir = repo();
+    let file = dir.path().join("[a] 檔.txt");
+    fs::write(&file, "one\ntwo\n").unwrap();
+    commit_all(dir.path());
+    fs::write(&file, "ONE\ntwo\n").unwrap();
+    git(dir.path(), &["add", "-A"]);
+    fs::write(&file, "ONE\ntwo\nthree\n").unwrap();
+    let diff = git_diff(dir.path(), "[a] 檔.txt", None).unwrap().text;
+    for line in ["-one", "+ONE", " two", "+three"] {
+        assert!(diff.lines().any(|l| l == line), "{line} in {diff}");
+    }
+}
+
+#[test]
+fn untracked_file_diff_is_all_added() {
+    let dir = repo();
+    fs::write(dir.path().join("a.txt"), "x\n").unwrap();
+    commit_all(dir.path());
+    fs::write(dir.path().join("new.txt"), "one\ntwo\n").unwrap();
+    let diff = git_diff(dir.path(), "new.txt", None).unwrap().text;
+    assert!(diff.contains("@@ -0,0 +1,2 @@\n+one\n+two\n"), "{diff}");
+}
+
+#[test]
+fn diff_cannot_leave_the_project() {
+    let dir = repo();
+    let project = dir.path().join("p");
+    fs::create_dir(&project).unwrap();
+    fs::write(dir.path().join("secret.txt"), "secret\n").unwrap();
+    let text = git_diff(&project, "../secret.txt", None).map_err(|e| e.code());
+    assert_eq!(text, Err("outside"));
+}
+
+#[test]
+fn renamed_file_diff_shows_only_what_changed() {
+    let dir = repo();
+    let body: String = (0..30).map(|i| format!("line {i}\n")).collect();
+    fs::write(dir.path().join("old.txt"), &body).unwrap();
+    commit_all(dir.path());
+    git(dir.path(), &["mv", "old.txt", "new.txt"]);
+    fs::write(dir.path().join("new.txt"), format!("{body}added\n")).unwrap();
+    let diff = git_diff(dir.path(), "new.txt", Some("old.txt")).unwrap().text;
+    let changed = |sign: char| {
+        diff.lines()
+            .filter(|l| l.starts_with(sign) && !l.starts_with("+++ ") && !l.starts_with("--- "))
+            .count()
+    };
+    assert_eq!((changed('+'), changed('-')), (1, 0), "{diff}");
+}
+
+#[test]
+fn huge_diff_is_cut() {
+    let dir = repo();
+    fs::write(dir.path().join("big.txt"), "中文內容\n".repeat(200_000)).unwrap();
+    let diff = git_diff(dir.path(), "big.txt", None).unwrap();
+    assert!(diff.truncated && diff.text.len() <= 1024 * 1024 && diff.text.ends_with('\n'));
+}
+
+/// Opening a project must not run programs that its git settings name.
+#[test]
+fn repo_settings_cannot_run_programs() {
+    let dir = repo();
+    let p = dir.path();
+    fs::write(p.join("a.txt"), "one\n").unwrap();
+    fs::write(p.join(".gitattributes"), "*.txt diff=evil\n").unwrap();
+    commit_all(p);
+    fs::write(p.join("a.txt"), "two\n").unwrap();
+    let marker = p.join("marker");
+    let script = format!("touch '{}'", marker.to_str().unwrap().replace('\\', "/"));
+    for key in ["core.fsmonitor", "diff.external", "diff.evil.command", "diff.evil.textconv"] {
+        git(p, &["config", key, &format!("sh -c \"{script}\"")]);
+    }
+    git_status(p).unwrap();
+    assert!(git_diff(p, "a.txt", None).unwrap().text.contains("+two"));
+    assert!(!marker.exists());
+}

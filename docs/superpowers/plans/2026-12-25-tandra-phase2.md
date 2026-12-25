@@ -71,7 +71,7 @@ apps/desktop/src/components/             ProjectList、ProjectView、FileTree、
 - `enum ChangeKind { Added, Modified, Deleted, Renamed, Untracked, Conflicted }`（snake_case）
 - `struct FileChange { path: String, old_path: Option<String>, kind: ChangeKind }`
 - `struct GitStatus { branch: Option<String>, changes: Vec<FileChange> }`；`git_status(root) -> Result<Option<GitStatus>>`（不是 repo 為 `None`）
-- `git_diff(root, change_path: &str) -> Result<String>`：相對 HEAD 的 unified diff；未追蹤的檔案與沒有 commit 的 repo 以「全部新增」呈現
+- `struct Diff { text: String, truncated: bool }`；`git_diff(root, path: &str, old_path: Option<&str>) -> Result<Diff>`：相對 HEAD 的 unified diff，上限 1 MiB；未追蹤的檔案與沒有 commit 的 repo 以「全部新增」呈現
 
 使用系統的 `git`，參數一律帶 `--no-optional-locks -c core.fsmonitor=false -c core.quotepath=false`，diff 另帶 `--no-ext-diff --no-textconv --no-color`；路徑放在 `--` 之後並加 `:(literal)`。專案是 repo 子資料夾時，只列該資料夾內的變更，路徑相對於專案。Windows 啟動時不跳出主控台視窗。
 
@@ -100,7 +100,7 @@ apps/desktop/src/components/             ProjectList、ProjectView、FileTree、
 **Files:** Create `apps/desktop/src-tauri/**`、`apps/desktop/{package.json,index.html,vite.config.ts,tsconfig.json}`；Modify `Cargo.toml`（加入 workspace；`default-members` 只含 `crates/*`，沒有 GUI 相依套件也能跑 `cargo test`）
 
 **Produces 指令**（錯誤一律為 `{ code, detail }`）：
-`list_projects() -> { id, name, path, exists }[]`、`add_project(path)`、`list_dir(projectId, path)`、`preview(projectId, path)`、`git_status(projectId)`、`git_diff(projectId, path)`、`terminal_open(projectId, program, cols, rows, onOutput: Channel, onExit: Channel) -> id`、`terminal_write(id, data)`、`terminal_resize(id, cols, rows)`、`terminal_close(id)`、`open_in_vscode(projectId)`
+`list_projects() -> { id, name, path, exists }[]`、`add_project(path)`、`list_dir(projectId, path)`、`preview(projectId, path)`、`git_status(projectId)`、`git_diff(projectId, path, oldPath)`、`terminal_open(projectId, program, cols, rows, onOutput: Channel, onExit: Channel) -> id`、`terminal_write(id, data)`、`terminal_resize(id, cols, rows)`、`terminal_close(id)`、`open_in_vscode(projectId)`
 
 - 會碰檔案或 git 的指令用 `async`，不卡住視窗。
 - CSP：`default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost`。權限只開 core 與 dialog 的 open。
