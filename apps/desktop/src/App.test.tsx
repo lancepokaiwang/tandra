@@ -32,6 +32,8 @@ beforeEach(() => {
     chat_set: () => null,
     chat_answer: () => null,
     chat_interrupt: () => null,
+    chat_look: () => null,
+    chat_stop: () => null,
     chat_close: () => null,
     terminal_resize: () => null,
     terminal_write: () => null,
@@ -939,6 +941,19 @@ test('Enter in an input method does not send', async () => {
   expect(sent('chat_send')).toEqual([])
 })
 
+test('a question names the helper that asks, also after the answer of the agent', async () => {
+  render(<App />)
+  await openProject('one')
+  await click('與 Claude Code 的新對話')
+  await say(
+    READY,
+    { type: 'helper', id: 'h', parent: null, kind: 'agent', title: 'Look around', tool: null, state: 'running', note: null, can_stop: true },
+    { type: 'ask', id: 'q', helper: 'h', title: 'tool', detail: 'rm x', choices: ['allow', 'deny'], always: [], questions: [] },
+    { type: 'idle', error: null },
+  )
+  expect(screen.getByRole('group', { name: '要允許這個動作嗎？' }).textContent).toContain('子代理 · Look around')
+})
+
 test('the agent acts only after a yes', async () => {
   render(<App />)
   await newChat()
@@ -947,7 +962,7 @@ test('the agent acts only after a yes', async () => {
     { what: 'Bash(rm:*)', place: 'localSettings' },
     { what: 'addDirectories: C:\\x', place: 'session' },
   ]
-  await say(READY, { type: 'ask', id: 'q', title: 'command', detail: 'rm x', choices, always, questions: [] })
+  await say(READY, { type: 'ask', id: 'q', helper: null, title: 'command', detail: 'rm x', choices, always, questions: [] })
   const ask = within(await screen.findByRole('group', { name: '要執行這個指令嗎？' }))
   expect(ask.getByText('rm x')).toBeTruthy()
   // It says how far the second button goes.
@@ -963,7 +978,7 @@ test('a question of the agent can be answered', async () => {
   render(<App />)
   await newChat()
   const questions = [{ id: 'q1', text: 'Which?', options: [{ label: 'A', description: null }, { label: 'B', description: null }], several: false, secret: false }]
-  await say(READY, { type: 'ask', id: 'q', title: 'question', detail: '', choices: ['allow', 'deny'], always: [], questions })
+  await say(READY, { type: 'ask', id: 'q', helper: null, title: 'question', detail: '', choices: ['allow', 'deny'], always: [], questions })
   expect((await screen.findByRole<HTMLButtonElement>('button', { name: '回答' })).disabled).toBe(true)
   await click('A')
   await click('B')
@@ -1247,7 +1262,7 @@ test('a chat that asks something shows in the sidebar at once', async () => {
   await userEvent.type(await composer(), 'go{Enter}')
   const place = () => within(screen.getByRole('navigation')).getByRole('button', { name: /^one/ }).textContent
   await waitFor(() => expect(place()).toContain('執行中'))
-  await say({ type: 'ask', id: 'q', title: 'command', detail: 'rm x', choices: ['allow', 'deny'], always: [], questions: [] })
+  await say({ type: 'ask', id: 'q', helper: null, title: 'command', detail: 'rm x', choices: ['allow', 'deny'], always: [], questions: [] })
   await waitFor(() => expect(place()).toContain('等你回覆'))
 })
 
@@ -1351,4 +1366,36 @@ test('a handoff of another agent does not count', async () => {
   await say({ type: 'idle', error: null })
   expect((await screen.findByRole('alert')).textContent).toContain('沒有寫下交接')
   expect(sent('chat_open')).toHaveLength(1)
+})
+
+const HELPER = { type: 'helper', id: 'h', parent: null, kind: 'agent', title: 'Look around', tool: 's', state: 'running', note: null, can_stop: true } as const
+
+test('a chat shows that it works, and what runs beside it', async () => {
+  render(<App />)
+  await newChat()
+  await say(READY)
+  expect(screen.queryByText(/執行中…/)).toBeNull()
+  await userEvent.type(await composer(), 'go{Enter}')
+  expect(await screen.findByText(/執行中…/)).toBeTruthy()
+  await say({ type: 'tool', id: 's', title: 'Agent', detail: null, output: null, state: 'running' })
+  await say(HELPER)
+  await say({ type: 'inside', id: 'h', events: [{ type: 'text', id: 'x', role: 'agent', text: 'inside text', append: false }] })
+  await say({ type: 'idle', error: null })
+  // The answer is there, but something still goes on.
+  expect(screen.getByText('背景還有 1 項在執行')).toBeTruthy()
+  expect(screen.getByRole('tab', { selected: true }).textContent).toContain('執行中')
+  expect(screen.queryByText('inside text')).toBeNull()
+  await click('查看過程')
+  expect(await screen.findByText('inside text')).toBeTruthy()
+  expect(sent('chat_look')).toContainEqual({ id: 1, helper: 'h' })
+  await click('停止這一項')
+  expect(sent('chat_stop')).toEqual([{ id: 1, helper: 'h' }])
+  await click('返回對話')
+  expect(screen.queryByText('inside text')).toBeNull()
+  await say({ ...HELPER, title: null, state: 'done' })
+  expect(screen.queryByText(/在執行/)).toBeNull()
+  // One that is over can still be looked at.
+  await click('已結束（1）')
+  await click(/Look around/)
+  expect(await screen.findByText('inside text')).toBeTruthy()
 })

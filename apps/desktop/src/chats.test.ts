@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { ChatEvent } from './api'
-import { reduce, START } from './chats'
+import { isWorking, reduce, START } from './chats'
 
 const after = (...events: ChatEvent[]) => reduce(START, events)
 
@@ -24,7 +24,7 @@ test('the result of a tool keeps its title', () => {
 test('at the end nothing runs and nothing is asked', () => {
   const state = after(
     { type: 'tool', id: 'a', title: 'ls', detail: null, output: null, state: 'running' },
-    { type: 'ask', id: 'q', title: 'tool', detail: '', choices: ['allow'], always: [], questions: [] },
+    { type: 'ask', id: 'q', title: 'tool', detail: '', choices: ['allow'], always: [], questions: [], helper: null },
     { type: 'closed', error: 'gone' },
   )
   expect(state).toMatchObject({ asks: [], busy: false, closed: true, error: 'gone' })
@@ -52,4 +52,55 @@ test('a long conversation is there at once', () => {
   const start = performance.now()
   expect(after(...events).items).toHaveLength(40_000)
   expect(performance.now() - start).toBeLessThan(1000)
+})
+
+const news = { type: 'helper', id: 'h', parent: null, kind: 'task', title: null, tool: null, state: null, note: null, can_stop: false } as const
+
+test('a helper has a conversation of its own, and can outlive the turn', () => {
+  const say: ChatEvent = { type: 'text', id: 'a', role: 'agent', text: 'found it', append: false }
+  const started = after({ type: 'working' }, { ...news, title: 'serve', state: 'running', can_stop: true })
+  const going = reduce(started, [{ type: 'inside', id: 'h', events: [say] }, { type: 'idle', error: null }])
+  expect(going).toMatchObject({ busy: false, since: null, items: [] })
+  expect(isWorking(going)).toBe(true)
+  expect(going.helpers[0]).toMatchObject({ title: 'serve', state: 'running', canStop: true })
+  expect(going.helpers[0]!.inside.items).toHaveLength(1)
+  const over = reduce(going, [{ ...news, state: 'failed', note: 'exit code 1' }])
+  expect(over.helpers).toMatchObject([{ title: 'serve', state: 'failed', note: 'exit code 1', canStop: false }])
+  expect(isWorking(over)).toBe(false)
+})
+
+test('nothing goes on after the tool has ended', () => {
+  const state = after({ ...news, state: 'running' }, { type: 'closed', error: null })
+  expect(isWorking(state)).toBe(false)
+})
+
+test('the output of a stopped task says so, even when its end was heard first', () => {
+  const step: ChatEvent = { type: 'tool', id: 'h', title: 'serve', detail: null, output: 'up', state: 'running' }
+  const going = after({ ...news, state: 'running' }, { type: 'inside', id: 'h', events: [step] })
+  const over = reduce(going, [{ ...news, state: 'done' }, { ...news, state: 'stopped' }])
+  expect(over.helpers[0]!.inside.items).toMatchObject([{ id: 'h', state: 'stopped' }])
+})
+
+test('the question of a helper stays until it is answered or the helper ends', () => {
+  const ask = { type: 'ask', title: 'tool', detail: 'x', choices: ['allow'], always: [], questions: [] } as const
+  const idle: ChatEvent = { type: 'idle', error: null }
+  const both: ChatEvent[] = [
+    { type: 'working' },
+    { ...news, state: 'running' },
+    { ...ask, choices: ['allow'], always: [], questions: [], id: 'mine', helper: null },
+    { ...ask, choices: ['allow'], always: [], questions: [], id: 'its', helper: 'h' },
+    idle,
+  ]
+  const state = after(...both)
+  expect(state.asks.map(({ id }) => id)).toEqual(['its'])
+  expect(reduce(state, [{ type: 'answered', id: 'its' }]).asks).toEqual([])
+  expect(reduce(state, [{ ...news, state: 'done' }]).asks).toEqual([])
+  expect(reduce(state, [{ type: 'closed', error: null }]).asks).toEqual([])
+})
+
+test('a helper that nobody has announced does not run, and its steps end with the tool', () => {
+  const step: ChatEvent = { type: 'tool', id: 's', title: 'x', detail: null, output: null, state: 'running' }
+  expect(isWorking(after({ type: 'inside', id: 'h', events: [step] }))).toBe(false)
+  const closed = after({ ...news, state: 'running' }, { type: 'inside', id: 'h', events: [step] }, { type: 'closed', error: null })
+  expect(closed.helpers[0]!.inside.items).toMatchObject([{ state: 'done' }])
 })

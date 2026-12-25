@@ -26,10 +26,27 @@ export type ChatState = {
   settings: Setting[]
   /** What the user has written but not sent. */
   draft: string
+  helpers: Helper[]
+  /** When the turn has begun. */
+  since: number | null
   /** The user has stopped the last turn. */
   stopped: boolean
   /** The last message is not from the user, but from Tandra. */
   prompted: boolean
+}
+
+/** Another agent or a command that goes on beside the conversation. */
+export type Helper = {
+  id: string
+  parent: string | null
+  kind: 'agent' | 'task'
+  title: string | null
+  /** The step that has started it. */
+  tool: string | null
+  state: ChatTool['state']
+  note: string | null
+  canStop: boolean
+  inside: ChatState
 }
 
 export const START: ChatState = {
@@ -42,9 +59,28 @@ export const START: ChatState = {
   conversation: null,
   settings: [],
   draft: '',
+  helpers: [],
+  since: null,
   stopped: false,
   prompted: false,
 }
+
+const UNKNOWN: Helper = {
+  id: '',
+  parent: null,
+  kind: 'agent',
+  title: null,
+  tool: null,
+  // Only what is said to run does.
+  state: 'done',
+  note: null,
+  canStop: false,
+  inside: START,
+}
+
+export const isWorking = (state: ChatState) => state.busy || running(state).length > 0
+
+export const running = (state: ChatState) => state.helpers.filter((helper) => helper.state === 'running')
 
 /** Begins the ids of messages from the user in this window. */
 const SENT = 'sent-'
@@ -60,10 +96,11 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
     items[at] = item
   }
   const get = (id: string) => items[places.get(id) ?? -1]
-  /** Nothing runs and nothing is asked any more. */
+  /** The agent itself does nothing and asks nothing any more. */
   const rest = () => {
     state.busy = false
-    state.asks = []
+    state.since = null
+    state.asks = state.asks.filter((ask) => ask.helper !== null)
     items.forEach((item, i) => {
       if (item.kind === 'tool' && item.state === 'running') items[i] = { ...item, state: 'done' }
     })
@@ -76,6 +113,11 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
     places.delete(last.id)
     if (!state.prompted) state.draft = [last.text, state.draft].filter(Boolean).join('\n')
   }
+  const helper = (id: string, change: (old: Helper) => Helper) => {
+    const old = state.helpers.find((helper) => helper.id === id)
+    if (old) state.helpers = state.helpers.map((helper) => (helper === old ? change(old) : helper))
+    else state.helpers = [...state.helpers, change({ ...UNKNOWN, id })]
+  }
   for (const event of events) {
     switch (event.type) {
       case 'ready':
@@ -84,6 +126,7 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
         break
       case 'working':
         state.busy = true
+        state.since ??= Date.now()
         break
       case 'text': {
         const { id, role, append } = event
@@ -111,6 +154,33 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
         if (old?.kind === 'tool') put({ ...old, output: ((old.output ?? '') + event.text).slice(-20_000) })
         break
       }
+      case 'helper':
+        if (event.state && event.state !== 'running') {
+          state.asks = state.asks.filter((ask) => ask.helper !== event.id)
+        }
+        helper(event.id, (old) => {
+          const now = event.state ?? old.state
+          // The output of a task is one step, which ended as the task did.
+          const end: ChatEvent[] = old.inside.items.some((item) => item.id === event.id)
+            ? [{ type: 'tool', id: event.id, title: null, detail: null, output: null, state: now }]
+            : []
+          return {
+            id: event.id,
+            parent: event.parent ?? old.parent,
+            kind: event.kind,
+            title: event.title ?? old.title,
+            tool: event.tool ?? old.tool,
+            state: now,
+            // What was said about an earlier run does not count any more.
+            note: event.note ?? (event.state === 'running' ? null : old.note),
+            canStop: now === 'running' && (event.can_stop || old.canStop),
+            inside: now === 'running' ? old.inside : reduce(old.inside, [...end, { type: 'idle', error: null }]),
+          }
+        })
+        break
+      case 'inside':
+        helper(event.id, (old) => ({ ...old, inside: reduce(old.inside, event.events) }))
+        break
       case 'settings':
         state.settings = event.settings
         break
@@ -134,6 +204,13 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
       case 'closed':
         if (state.busy) takeBack()
         rest()
+        state.asks = []
+        // They have ended with the tool.
+        state.helpers = state.helpers.map((old) =>
+          old.state === 'running'
+            ? { ...old, state: 'done', canStop: false, inside: reduce(old.inside, [{ type: 'idle', error: null }]) }
+            : old,
+        )
         state.closed = true
         state.error = event.error ?? undefined
     }
@@ -189,6 +266,7 @@ export class Chats {
     this.change(key, (state) => ({
       ...state,
       busy: true,
+      since: Date.now(),
       draft: prompted ? state.draft : '',
       stopped: false,
       prompted,
@@ -220,6 +298,16 @@ export class Chats {
   answer(key: string, ask: string, answer: Answer) {
     const entry = this.all.get(key)
     entry?.chat.answer(ask, answer).catch((error) => this.fail(key, entry.chat, error))
+  }
+
+  look(key: string, helper: string) {
+    // What was there stays if this fails, for example because the chat ends.
+    this.all.get(key)?.chat.look(helper).catch(() => {})
+  }
+
+  stop(key: string, helper: string) {
+    const entry = this.all.get(key)
+    entry?.chat.stop(helper).catch((error) => this.report(key, error))
   }
 
   interrupt(key: string) {
@@ -254,7 +342,7 @@ export class Chats {
       [...this.all].map(([chat, { tool, state }]): Local => ({
         tool,
         id: state.conversation,
-        state: state.asks.length > 0 ? 'waiting' : state.busy ? 'busy' : 'idle',
+        state: state.asks.length > 0 ? 'waiting' : isWorking(state) ? 'busy' : 'idle',
         chat,
       })),
     )
@@ -278,11 +366,11 @@ export class Chats {
     this.change(key, (state) => ({ ...state, error }))
   }
 
-  working = () => [...this.all.values()].filter(({ state }) => state.busy).length
+  working = () => [...this.all.values()].filter(({ state }) => isWorking(state)).length
 
   private fail(key: string, chat: Chat, error: unknown, closed = false) {
     if (this.all.get(key)?.chat !== chat) return
-    this.change(key, (state) => ({ ...state, busy: false, closed: state.closed || closed, error }))
+    this.change(key, (state) => ({ ...state, busy: false, since: null, closed: state.closed || closed, error }))
   }
 
   private change(key: string, next: (state: ChatState) => ChatState) {

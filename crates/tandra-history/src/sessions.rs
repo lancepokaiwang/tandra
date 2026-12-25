@@ -63,6 +63,12 @@ struct Rollout {
     helper: bool,
     state: Option<State>,
     since: i64,
+    /// Codex can also let another model decide what is allowed.
+    asks_user: bool,
+    /// Commands that need a yes and have no result yet, and since when.
+    asked: HashMap<String, i64>,
+    /// Its version of Codex uses locks, because there was one.
+    locks: bool,
 }
 
 impl Watch {
@@ -122,19 +128,65 @@ impl Watch {
                 continue;
             }
             let Some(mut state) = rollout.state else { continue };
-            let lock = home.join("thread-writer-locks").join(format!("{}.lock", rollout.id));
-            if state == State::Busy && is_free(&lock) {
+            let mut since = rollout.since;
+            if state == State::Busy
+                && let Some(asked) = rollout.waits_since(millis(SystemTime::now()))
+            {
+                (state, since) = (State::Waiting, asked);
+            }
+            let lock = home.join(LOCKS).join(format!("{}.lock", rollout.id));
+            rollout.locks |= lock.exists();
+            let gone = if lock.exists() {
+                is_free(&lock)
+            } else {
+                // Codex removes old ones when it starts. But one that is too
+                // old for locks can run beside one that has made the folder.
+                home.join(LOCKS).is_dir() && (rollout.locks || !is_newer(&file, QUIET))
+            };
+            if state != State::Idle && gone {
                 // The program was closed or has crashed in the middle of a turn.
-                state = State::Idle;
+                (state, since) = (State::Idle, rollout.since);
             }
             let (id, folder) = (rollout.id.clone(), rollout.folder.clone());
-            found.push(Running { id, folder, state, since: rollout.since });
+            found.push(Running { id, folder, state, since });
         }
         found
     }
 }
 
 impl Rollout {
+    /// Since when Codex waits for a yes. It writes down the command before it
+    /// asks, and the result soon after the answer: a command that takes longer
+    /// goes on in the background.
+    fn waits_since(&self, now: i64) -> Option<i64> {
+        /// A rule of the user can also allow it at once.
+        const AT_ONCE: i64 = 1500;
+        let since = self.asked.values().min().filter(|_| self.asks_user)?;
+        (now - since >= AT_ONCE).then_some(*since)
+    }
+
+    fn call(&mut self, call: &Value, now: i64) {
+        let Some(id) = call["call_id"].as_str() else { return };
+        let needs_yes = match call["type"].as_str() {
+            Some("function_call") => {
+                let arguments = call["arguments"].as_str().unwrap_or_default();
+                let arguments: Value = serde_json::from_str(arguments).unwrap_or_default();
+                arguments["sandbox_permissions"] == "require_escalated"
+            }
+            // A small program, which gives the same to its tools.
+            Some("custom_tool_call") => {
+                let input = call["input"].as_str().unwrap_or_default();
+                let input: String =
+                    input.chars().filter(|c| !c.is_whitespace() && !"\"'`".contains(*c)).collect();
+                input.contains("sandbox_permissions:require_escalated")
+            }
+            _ => false,
+        };
+        if needs_yes {
+            self.asked.insert(id.into(), now);
+        }
+    }
+
     fn update(&mut self, path: &Path) -> io::Result<()> {
         let mut file = File::open(path)?;
         let about = file.metadata()?;
@@ -173,6 +225,19 @@ impl Rollout {
                 self.id = about["id"].as_str().unwrap_or_default().into();
                 self.folder = about["cwd"].as_str().unwrap_or_default().into();
                 self.helper = about["source"].is_object();
+            } else if has(r#""type":"turn_context""#) {
+                let line: Value = serde_json::from_slice(line).unwrap_or_default();
+                if line["type"] == "turn_context" {
+                    let about = &line["payload"];
+                    self.asks_user = about["approval_policy"] != "never"
+                        && matches!(about["approvals_reviewer"].as_str(), None | Some("user"));
+                }
+            } else if !self.asked.is_empty() && has("_call_output\"") {
+                let line: Value = serde_json::from_slice(line).unwrap_or_default();
+                self.asked.remove(line["payload"]["call_id"].as_str().unwrap_or_default());
+            } else if has("require_escalated") {
+                let line: Value = serde_json::from_slice(line).unwrap_or_default();
+                self.call(&line["payload"], now);
             }
             return;
         };
@@ -182,6 +247,7 @@ impl Rollout {
         }
         let at = if state == State::Busy { "started_at" } else { "completed_at" };
         self.state = Some(state);
+        self.asked.clear();
         self.since = line["payload"][at].as_i64().map_or(now, |seconds| seconds * 1000);
     }
 }
@@ -246,17 +312,28 @@ fn last_steps(file: &Path) -> rusqlite::Result<Option<State>> {
     }))
 }
 
+/// Where Codex has a file for each conversation that is in use. Older versions
+/// have no such folder.
+const LOCKS: &str = "thread-writer-locks";
+
+/// A turn that has written nothing for so long and has no lock is over.
+const QUIET: Duration = Duration::from_secs(10 * 60);
+
 /// Whether nobody holds the lock any more. This only looks, so that it is never
-/// in the way of the program, and only Windows can do that.
+/// in the way of the program, and only on Windows can that tell.
 fn is_free(lock: &Path) -> bool {
     use std::io::Read;
     cfg!(windows) && File::open(lock).is_ok_and(|mut lock| lock.read(&mut [0]).is_ok())
 }
 
 fn is_recent(file: &Path) -> bool {
+    is_newer(file, RECENT)
+}
+
+fn is_newer(file: &Path, than: Duration) -> bool {
     let modified = file.metadata().and_then(|about| about.modified());
     // A time in the future is recent, too.
-    modified.is_ok_and(|at| at.elapsed().map_or(true, |age| age < RECENT))
+    modified.is_ok_and(|at| at.elapsed().map_or(true, |age| age < than))
 }
 
 fn millis(at: SystemTime) -> i64 {

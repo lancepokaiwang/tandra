@@ -319,3 +319,24 @@ fn a_transcript_leaves_out_what_the_user_went_back_from() {
     assert_eq!(ids, ["1", "3", "4", "5", "6", "7"]);
     assert!(setup.history.claude_transcript(&project, "b").is_empty());
 }
+
+#[test]
+fn the_subagents_of_a_claude_conversation_are_found() {
+    let setup = Setup::new();
+    let project = setup.project();
+    let folder = setup.claude("a", &project, &[USER]).with_extension("").join("subagents");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("agent-x.jsonl"), "").unwrap();
+    let about = r#"{"description":"Look around","toolUseId":"t"}"#;
+    fs::write(folder.join("agent-x.meta.json"), about).unwrap();
+    // From an older version, which says nothing about it.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(folder.join("agent-y.jsonl"), "").unwrap();
+    let found = setup.history.claude_subagents(&project, "a");
+    let found: Vec<_> = found
+        .iter()
+        .map(|s| (s.id.as_str(), s.description.as_deref(), s.tool.as_deref()))
+        .collect();
+    assert_eq!(found, [("x", Some("Look around"), Some("t")), ("y", None, None)]);
+    assert!(setup.history.claude_subagents(&project, "missing").is_empty());
+}

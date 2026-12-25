@@ -176,10 +176,25 @@ fn codex_is_not_busy_once_its_program_is_gone() {
     let text = meta("a", "/work/web", "\"cli\"") + &event("task_started");
     setup.write("codex/sessions/rollout-a.jsonl", &text);
     let lock = setup.write("codex/thread-writer-locks/a.lock", "");
-    let held = File::options().write(true).open(lock).unwrap();
+    let held = File::options().write(true).open(&lock).unwrap();
     held.lock().unwrap();
     assert_eq!(setup.sessions(&[])[0].3, State::Busy);
     drop(held);
+    assert_eq!(setup.sessions(&[])[0].3, State::Idle);
+    fs::remove_file(lock).unwrap();
+    assert_eq!(setup.sessions(&[])[0].3, State::Idle);
+}
+
+#[test]
+fn a_codex_that_knows_no_locks_is_busy_as_long_as_it_writes() {
+    let mut setup = Setup::new();
+    let text = meta("a", "/work/web", "\"cli\"") + &event("task_started");
+    let file = setup.write("codex/sessions/rollout-a.jsonl", &text);
+    // Another version has made this folder.
+    setup.write("codex/thread-writer-locks/b.lock", "");
+    assert_eq!(setup.sessions(&[])[0].3, State::Busy);
+    let before = SystemTime::now() - Duration::from_secs(11 * 60);
+    File::options().write(true).open(file).unwrap().set_modified(before).unwrap();
     assert_eq!(setup.sessions(&[])[0].3, State::Idle);
 }
 
@@ -203,4 +218,33 @@ fn antigravity_is_as_new_as_the_log_beside_its_record() {
     File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
     let found = setup.sessions(&[]);
     assert_eq!(found.first().map(|(.., state)| *state), Some(State::Idle));
+}
+
+#[test]
+fn codex_waits_only_if_the_user_decides() {
+    let context = |reviewer: &str| {
+        format!(
+            r#"{{"type":"turn_context","payload":{{"approval_policy":"on-request","approvals_reviewer":"{reviewer}"}}}}"#
+        ) + "\n"
+    };
+    let call = r#"{"type":"response_item","payload":{"type":"function_call","call_id":"c","arguments":"{\"cmd\":\"x\",\"sandbox_permissions\":\"require_escalated\"}"}}"#;
+    let script = r#"{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"c","input":"run({cmd: 'x', sandbox_permissions: 'require_escalated'})"}}"#;
+    let said = r#"{"type":"response_item","payload":{"type":"function_call","call_id":"c","arguments":"{\"cmd\":\"grep require_escalated\"}"}}"#;
+    let result = r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"c","output":"ok"}}"#;
+    let state = |reviewer: &str, lines: &[&str]| {
+        let mut setup = Setup::new();
+        let start = meta("a", "/work/web", "\"cli\"") + &event("task_started") + &context(reviewer);
+        let file =
+            setup.write("codex/sessions/rollout-a.jsonl", &(start + &lines.join("\n") + "\n"));
+        let before = SystemTime::now() - Duration::from_secs(5);
+        File::options().write(true).open(file).unwrap().set_modified(before).unwrap();
+        setup.sessions(&[])[0].3
+    };
+    assert_eq!(state("user", &[call]), State::Waiting);
+    assert_eq!(state("user", &[script]), State::Waiting);
+    assert_eq!(state("user", &[said]), State::Busy);
+    assert_eq!(state("user", &[call, result]), State::Busy);
+    let talks = result.replace("ok", "see require_escalated");
+    assert_eq!(state("user", &[call, &talks]), State::Busy);
+    assert_eq!(state("auto_review", &[call]), State::Busy);
 }

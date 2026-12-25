@@ -12,9 +12,9 @@ use tandra_history::{
     Conversation, History, Homes, Ledger, Running, Session, Spent, State as Doing, Tool, Watch,
 };
 use tandra_workspace::{
-    Answer, ChatEvent, Chats, ClaudeSession, Diff, Entry, GitStatus, Limit, Preview, Program,
-    TerminalEvent, Terminals, claude_sessions, delete_conversation as delete_with_tool, git_diff,
-    git_status, list_dir, open_in_vscode, preview, show_in_file_manager, usage,
+    Answer, ChatEvent, Chats, ClaudeSession, Diff, Entry, GitStatus, Limit, PastHelper, Preview,
+    Program, TerminalEvent, Terminals, claude_sessions, delete_conversation as delete_with_tool,
+    git_diff, git_status, list_dir, open_in_vscode, preview, show_in_file_manager, usage,
 };
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
@@ -300,12 +300,20 @@ pub async fn chat_open(
     in_background(move || {
         let app = handle.state::<App>();
         let root = app.root(project_id)?;
-        let history = match &resume {
-            Some(id) if tool == Program::Claude => app.history.claude_transcript(&root, id),
-            _ => Vec::new(),
+        let (history, helpers) = match &resume {
+            Some(id) if tool == Program::Claude => {
+                (app.history.claude_transcript(&root, id), app.history.claude_subagents(&root, id))
+            }
+            _ => Default::default(),
         };
+        let helpers = helpers.into_iter().map(|helper| PastHelper {
+            id: helper.id,
+            title: helper.description,
+            tool: helper.tool,
+            file: helper.transcript,
+        });
         let emit = move |all| drop(events.send(all));
-        Ok(app.chats.open(tool, &root, resume.as_deref(), &history, emit)?)
+        Ok(app.chats.open(tool, &root, resume.as_deref(), &history, helpers.collect(), emit)?)
     })
     .await
 }
@@ -330,6 +338,17 @@ pub fn chat_set(app: State<App>, id: u32, setting: String, value: String) -> Res
 #[tauri::command(async)]
 pub fn chat_answer(app: State<App>, id: u32, ask: String, answer: Answer) -> Result<()> {
     Ok(app.chats.answer(id, &ask, &answer)?)
+}
+
+/// Asks for what a helper has done, which comes with the other events.
+#[tauri::command(async)]
+pub fn chat_look(app: State<App>, id: u32, helper: String) -> Result<()> {
+    Ok(app.chats.look(id, &helper)?)
+}
+
+#[tauri::command(async)]
+pub fn chat_stop(app: State<App>, id: u32, helper: String) -> Result<()> {
+    Ok(app.chats.stop(id, &helper)?)
 }
 
 #[tauri::command(async)]

@@ -1,4 +1,14 @@
-import { type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, useRef, useState } from 'react'
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
+import type { Local } from '../agents'
 import {
   copyText,
   type Project,
@@ -121,6 +131,8 @@ function Tabs(props: Props & { at: number }) {
   const pathItems = usePathItems()
   const { at, onChange } = props
   const group = props.panes.groups[at]!
+  const chats: Local[] = JSON.parse(useSyncExternalStore(props.chats.subscribe, props.chats.now))
+  const working = chats.filter((chat) => chat.state === 'busy').map((chat) => chat.chat)
   const menu = (e: MouseEvent, { key, item }: Tab) => {
     const items: MenuItem[] = [
       { label: t.close, icon: 'close', run: () => onChange((p) => panes.close(p, at, key)) },
@@ -141,11 +153,13 @@ function Tabs(props: Props & { at: number }) {
           const { key, item, kept } = tab
           const [icon, name, title] = describe(item, props.tasks, t, props.chats)
           const current = key === group.current
+          const live = working.includes(key)
           return (
             <span
               key={key}
               role="presentation"
               className={`tab ${kept ? '' : 'passing'}`}
+              data-live={live ? '' : undefined}
               data-current={current ? '' : undefined}
               // The middle button closes, like in a browser.
               // Without this, it would start to scroll if there are many tabs.
@@ -160,8 +174,9 @@ function Tabs(props: Props & { at: number }) {
                 onClick={() => onChange((p) => panes.show(p, at, key))}
                 onDoubleClick={() => onChange((p) => panes.keep(p, at, key))}
               >
-                <Icon name={icon} size={14} />
+                {live ? <span className="spinner" /> : <Icon name={icon} size={14} />}
                 <span className="name">{name}</span>
+                {live && <span className="unseen">{t.agentStates.busy}</span>}
               </button>
               <button
                 className="close"

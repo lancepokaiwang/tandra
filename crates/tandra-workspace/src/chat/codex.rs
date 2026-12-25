@@ -1,18 +1,20 @@
 //! `codex app-server`: JSON-RPC without the version field, one message a line.
 //! <https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md>
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde_json::{Value, json};
 
 use super::{
-    Answer, ChatEvent, Choice, Grant, Kind, Named, Out, Question, Role, Setting, ToolState,
-    Translator, ask, fields, join, plain, proposals, shorten, string,
+    Answer, ChatEvent, Choice, Grant, HelperKind, Kind, Named, Out, Question, Role, Setting,
+    ToolState, Translator, ask, fields, join, news, output, plain, proposals, shorten, string,
 };
 
 const INITIALIZE: u64 = 1;
 const THREAD: u64 = 2;
+/// Begins the id of a question for what a helper has done.
+const LOOK: &str = "look:";
 
 /// What the agent may do without asking, like the choices in Codex itself.
 const READ: &str = "read";
@@ -39,6 +41,14 @@ pub struct Codex {
     mode: Option<String>,
     /// Goes with the next message, and counts from then on.
     changes: serde_json::Map<String, Value>,
+    /// Threads of helpers, with the turn that runs.
+    helpers: HashMap<String, Option<String>>,
+    /// Helpers from before, whose items did not come yet.
+    unread: HashSet<String>,
+    /// Commands that run, with what they do and have printed.
+    commands: HashMap<String, (String, String)>,
+    /// Those of them that go on after the turn.
+    behind: HashSet<String>,
 }
 
 impl Codex {
@@ -58,6 +68,10 @@ impl Codex {
             effort: None,
             mode: None,
             changes: serde_json::Map::new(),
+            helpers: HashMap::new(),
+            unread: HashSet::new(),
+            commands: HashMap::new(),
+            behind: HashSet::new(),
         }
     }
 
@@ -130,6 +144,12 @@ impl Codex {
                 let turns = result["thread"]["turns"].as_array().into_iter().flatten();
                 for item in turns.flat_map(|turn| turn["items"].as_array().into_iter().flatten()) {
                     out.events.extend(event(item, true));
+                    for helper in started(item, None, ToolState::Done) {
+                        if let ChatEvent::Helper { id, .. } = &helper {
+                            self.unread.insert(id.clone());
+                        }
+                        out.events.push(helper);
+                    }
                 }
                 self.thread = Some(thread.clone());
                 let model = string(&result["model"]);
@@ -161,7 +181,7 @@ impl Codex {
         let named = |name: &str, value: &Value| {
             string(value).map(|value| format!("{name}: {value}")).unwrap_or_default()
         };
-        let event = match method {
+        let mut event = match method {
             "item/commandExecution/requestApproval" => {
                 let kind = Some(&params["kind"]).filter(|kind| **kind != "command");
                 let detail = [
@@ -205,6 +225,7 @@ impl Codex {
                     choices: once,
                     always: Vec::new(),
                     questions: questions.collect(),
+                    helper: None,
                 }
             }
             "mcpServer/elicitation/request" => {
@@ -224,23 +245,144 @@ impl Codex {
                 return;
             }
         };
+        if let ChatEvent::Ask { helper, .. } = &mut event {
+            *helper = string(&params["threadId"]).filter(|id| self.thread.as_ref() != Some(id));
+        }
         self.asked.insert(id, message.clone());
         out.events.push(event);
     }
 
+    /// What an item says, of the agent or of a helper.
+    fn item(&mut self, method: &str, params: &Value) -> Option<ChatEvent> {
+        let id = || string(&params["itemId"]).unwrap_or_default();
+        let text = || string(&params["delta"]).unwrap_or_default();
+        let delta = |role| Some(ChatEvent::Text { id: id(), role, text: text(), append: true });
+        let item = &params["item"];
+        match method {
+            "item/started" => {
+                if let (Some(id), "fileChange") =
+                    (string(&item["id"]), item["type"].as_str().unwrap_or(""))
+                {
+                    self.changed.insert(id, changes(item));
+                }
+                event(item, false)
+            }
+            "item/completed" => {
+                self.changed.remove(item["id"].as_str().unwrap_or_default());
+                event(item, true)
+            }
+            "item/agentMessage/delta" => delta(Role::Agent),
+            "item/reasoning/summaryTextDelta" => delta(Role::Thought),
+            "item/commandExecution/outputDelta" => {
+                Some(ChatEvent::Output { id: id(), text: text() })
+            }
+            _ => None,
+        }
+    }
+
+    /// Helpers of the agent have threads of their own.
+    fn helper(&mut self, thread: &str, method: &str, params: &Value, out: &mut Out) {
+        match method {
+            "turn/started" => {
+                self.helpers.insert(thread.into(), string(&params["turn"]["id"]));
+                out.events.push(ChatEvent::Helper {
+                    id: thread.into(),
+                    parent: None,
+                    kind: HelperKind::Agent,
+                    title: None,
+                    tool: None,
+                    state: Some(ToolState::Running),
+                    note: None,
+                    can_stop: true,
+                });
+            }
+            "turn/completed" => {
+                self.helpers.insert(thread.into(), None);
+                let error = string(&params["turn"]["error"]["message"]);
+                let state = match params["turn"]["status"].as_str() {
+                    _ if error.is_some() => ToolState::Failed,
+                    Some("interrupted") => ToolState::Stopped,
+                    _ => ToolState::Done,
+                };
+                out.events.push(news(thread, HelperKind::Agent, state, error));
+            }
+            _ => {
+                let Some(event) = self.item(method, params) else { return };
+                out.events.push(ChatEvent::Inside { id: thread.into(), events: vec![event] });
+                out.events.extend(started(&params["item"], Some(thread), ToolState::Running));
+            }
+        }
+    }
+
+    /// Commands can go on after the agent has answered.
+    fn command(&mut self, method: &str, params: &Value, out: &mut Out) {
+        let item = &params["item"];
+        let id = item["id"].as_str().or(params["itemId"].as_str()).unwrap_or_default();
+        match method {
+            "item/started" if item["type"] == "commandExecution" => {
+                let command = without_shell(item["command"].as_str().unwrap_or_default());
+                self.commands.insert(id.into(), (command, String::new()));
+            }
+            "item/commandExecution/outputDelta" => {
+                let Some((_, printed)) = self.commands.get_mut(id) else { return };
+                let text = params["delta"].as_str().unwrap_or_default();
+                if self.behind.contains(id) {
+                    let events = vec![ChatEvent::Output { id: id.into(), text: text.into() }];
+                    out.events.push(ChatEvent::Inside { id: id.into(), events });
+                } else if printed.len() < 20_000 {
+                    printed.push_str(text);
+                }
+            }
+            "item/completed" if self.commands.remove(id).is_some() && self.behind.remove(id) => {
+                let failed = matches!(item["status"].as_str(), Some("failed" | "declined"));
+                let state = if failed { ToolState::Failed } else { ToolState::Done };
+                let printed = string(&item["aggregatedOutput"]).map(shorten);
+                out.events.push(output(id, None, printed, Some(state)));
+                out.events.push(news(id, HelperKind::Task, state, None));
+            }
+            "turn/completed" => {
+                // Codex may never say how these have ended.
+                if matches!(params["turn"]["status"].as_str(), Some("interrupted" | "failed")) {
+                    self.commands.retain(|id, _| self.behind.contains(id));
+                }
+                for (id, (command, printed)) in &self.commands {
+                    if !self.behind.insert(id.clone()) {
+                        continue;
+                    }
+                    out.events.push(ChatEvent::Helper {
+                        id: id.clone(),
+                        parent: None,
+                        kind: HelperKind::Task,
+                        title: Some(command.clone()),
+                        tool: Some(id.clone()),
+                        state: Some(ToolState::Running),
+                        note: None,
+                        can_stop: false,
+                    });
+                    let printed = Some(printed.clone()).filter(|text| !text.is_empty());
+                    let running = Some(ToolState::Running);
+                    out.events.push(output(id, Some(command.clone()), printed, running));
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn notification(&mut self, method: &str, params: &Value, out: &mut Out) {
-        // Helpers of the agent have threads of their own.
+        // Helpers can ask, too.
+        if method == "serverRequest/resolved" {
+            let id = params["requestId"].to_string();
+            if self.asked.remove(&id).is_some() {
+                out.events.push(ChatEvent::Answered { id });
+            }
+            return;
+        }
         if let Some(thread) = params["threadId"].as_str()
             && self.thread.as_deref().is_some_and(|ours| ours != thread)
         {
+            self.helper(thread, method, params, out);
             return;
         }
-        let delta = |role| ChatEvent::Text {
-            id: string(&params["itemId"]).unwrap_or_default(),
-            role,
-            text: string(&params["delta"]).unwrap_or_default(),
-            append: true,
-        };
         match method {
             "turn/started" => {
                 out.events.push(ChatEvent::Working);
@@ -248,37 +390,18 @@ impl Codex {
             }
             // The window shows what the user sends by itself.
             _ if params["item"]["type"] == "userMessage" => {}
-            "item/started" => {
-                let item = &params["item"];
-                if let (Some(id), "fileChange") =
-                    (string(&item["id"]), item["type"].as_str().unwrap_or(""))
-                {
-                    self.changed.insert(id, changes(item));
-                }
-                out.events.extend(event(item, false));
-            }
-            "item/completed" => out.events.extend(event(&params["item"], true)),
-            "item/agentMessage/delta" => out.events.push(delta(Role::Agent)),
-            "item/reasoning/summaryTextDelta" => out.events.push(delta(Role::Thought)),
-            "item/commandExecution/outputDelta" => out.events.push(ChatEvent::Output {
-                id: string(&params["itemId"]).unwrap_or_default(),
-                text: string(&params["delta"]).unwrap_or_default(),
-            }),
-            "serverRequest/resolved" => {
-                let id = params["requestId"].to_string();
-                if self.asked.remove(&id).is_some() {
-                    out.events.push(ChatEvent::Answered { id });
-                }
-            }
             "turn/completed" => {
                 self.turn = None;
                 self.stop = false;
-                self.changed.clear();
                 let error = string(&params["turn"]["error"]["message"]);
                 out.events.push(ChatEvent::Idle { error });
             }
-            _ => {}
+            _ => {
+                out.events.extend(self.item(method, params));
+                out.events.extend(started(&params["item"], None, ToolState::Running));
+            }
         }
+        self.command(method, params, out);
     }
 }
 
@@ -301,6 +424,16 @@ impl Translator for Codex {
             (None, Some(id)) => {
                 if let Some(id) = id.as_u64() {
                     self.response(id, message, out);
+                } else if let Some(helper) = id.as_str().and_then(|id| id.strip_prefix(LOOK)) {
+                    if let Some(error) = string(&message["error"]["message"]) {
+                        self.unread.insert(helper.into());
+                        out.events.push(ChatEvent::Problem { error });
+                        return;
+                    }
+                    let turns = message["result"]["thread"]["turns"].as_array();
+                    let items = turns.into_iter().flatten().filter_map(|t| t["items"].as_array());
+                    let events = items.flatten().filter_map(|item| event(item, true)).collect();
+                    out.events.push(ChatEvent::Inside { id: helper.into(), events });
                 } else if let Some(models) = message["result"]["data"].as_array() {
                     self.models.clone_from(models);
                     // Before anything was chosen, the model has its own.
@@ -355,6 +488,24 @@ impl Translator for Codex {
         };
         out.write.push(json!({"id": request["id"], "result": result}));
         out.events.push(ChatEvent::Answered { id: id.into() });
+    }
+
+    fn look(&mut self, helper: &str, out: &mut Out) {
+        if self.unread.remove(helper) {
+            let params = json!({"threadId": helper, "includeTurns": true});
+            let id = format!("{LOOK}{helper}");
+            out.write.push(json!({"id": id, "method": "thread/read", "params": params}));
+        }
+    }
+
+    fn stop(&mut self, helper: &str, out: &mut Out) {
+        if let Some(Some(turn)) = self.helpers.get(helper) {
+            out.write.push(json!({
+                "id": "interrupt",
+                "method": "turn/interrupt",
+                "params": {"threadId": helper, "turnId": turn},
+            }));
+        }
     }
 
     fn set(&mut self, id: &str, value: &str, out: &mut Out) {
@@ -451,6 +602,33 @@ fn changes(item: &Value) -> String {
     changes.map(one).collect::<Vec<_>>().join("\n")
 }
 
+/// The helpers that this item has started. They may be known already.
+fn started(item: &Value, parent: Option<&str>, state: ToolState) -> Vec<ChatEvent> {
+    let (threads, title) = match item["type"].as_str() {
+        Some("collabAgentToolCall") if item["tool"] == "spawnAgent" => {
+            let threads = item["receiverThreadIds"].as_array().into_iter().flatten();
+            (threads.filter_map(string).collect(), string(&item["prompt"]))
+        }
+        Some("subAgentActivity") if item["kind"] == "started" => {
+            (string(&item["agentThreadId"]).into_iter().collect(), string(&item["agentPath"]))
+        }
+        _ => (Vec::new(), None),
+    };
+    let title = title.map(|title| title.lines().next().unwrap_or_default().to_owned());
+    let helper = |id: String| ChatEvent::Helper {
+        id,
+        parent: parent.map(Into::into),
+        kind: HelperKind::Agent,
+        title: title.clone(),
+        tool: string(&item["id"]),
+        // One that runs has said so already, and may even have ended.
+        state: (state != ToolState::Running).then_some(state),
+        note: None,
+        can_stop: state == ToolState::Running,
+    };
+    threads.into_iter().map(helper).collect()
+}
+
 fn event(item: &Value, finished: bool) -> Option<ChatEvent> {
     let id = string(&item["id"])?;
     let parts = |list: &Value| -> String {
@@ -499,6 +677,13 @@ fn event(item: &Value, finished: bool) -> Option<ChatEvent> {
             let output = string(&item["error"]["message"])
                 .or_else(|| Some(parts(&item["result"]["content"])).filter(|t| !t.is_empty()));
             tool(name, Some(format!("{:#}", item["arguments"])), output)
+        }
+        "collabAgentToolCall" => {
+            let name = item["tool"].as_str()?;
+            let prompt = string(&item["prompt"]);
+            let first = prompt.as_deref().and_then(|prompt| prompt.lines().next());
+            let title = first.map_or(name.into(), |first| format!("{name} · {first}"));
+            tool(title, prompt, None)
         }
         "webSearch" => tool(string(&item["query"]).unwrap_or("web".into()), None, None),
         _ => None,
