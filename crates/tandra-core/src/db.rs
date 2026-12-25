@@ -12,6 +12,24 @@ CREATE TABLE IF NOT EXISTS projects (
     path     TEXT NOT NULL,
     path_key TEXT NOT NULL UNIQUE
 );
+CREATE TABLE IF NOT EXISTS tasks (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id  INTEGER NOT NULL REFERENCES projects(id),
+    title       TEXT NOT NULL,
+    description TEXT NOT NULL,
+    status      TEXT NOT NULL,
+    assignee    TEXT,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tasks_by_project ON tasks(project_id);
+CREATE TABLE IF NOT EXISTS task_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id     INTEGER NOT NULL REFERENCES tasks(id),
+    from_status TEXT,
+    to_status   TEXT NOT NULL,
+    at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS task_events_by_task ON task_events(task_id);
 ";
 
 #[derive(Debug, thiserror::Error)]
@@ -56,6 +74,11 @@ impl Store {
     pub(crate) fn write_tx(&self) -> Result<Transaction<'_>> {
         Ok(Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?)
     }
+}
+
+/// The current UTC time in RFC 3339 format with milliseconds.
+pub(crate) fn now(conn: &Connection) -> Result<String> {
+    Ok(conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |r| r.get(0))?)
 }
 
 /// SQLite does not apply the busy timeout to every lock taken while switching
