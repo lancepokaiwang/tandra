@@ -1,29 +1,34 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
-const REFRESH_MS = 3000
+const REFRESH_MS = 1000
+/** Without the focus, only every third time. */
+const UNFOCUSED_STEPS = 3
 
 /**
- * Counts up when files may have changed: every few seconds while the project is
- * on screen and the window has the focus, and at once on return.
+ * Counts up when files may have changed: regularly while the project is on
+ * screen, at once on return, and when the returned function is called.
  */
-export function useRefresh(active: boolean): number {
+export function useRefresh(active: boolean): [number, () => void] {
   const [count, setCount] = useState(0)
   const started = useRef(false)
+  const refresh = useCallback(() => setCount((n) => n + 1), [])
   useEffect(() => {
     if (!active) return
-    const refresh = () => setCount((n) => n + 1)
     if (started.current) refresh()
     started.current = true
+    let step = 0
     const timer = setInterval(() => {
-      if (document.hasFocus()) refresh()
+      if (document.hidden) return
+      step++
+      if (document.hasFocus() || step % UNFOCUSED_STEPS === 0) refresh()
     }, REFRESH_MS)
     window.addEventListener('focus', refresh)
     return () => {
       clearInterval(timer)
       window.removeEventListener('focus', refresh)
     }
-  }, [active])
-  return count
+  }, [active, refresh])
+  return [count, refresh]
 }
 
 type Loaded<T> = { key: string; value?: T; error?: unknown }

@@ -236,3 +236,12 @@ fn a_nested_repo_is_not_a_changed_file() {
     assert_eq!(changes, vec![change("trees/foo", ChangeKind::Repository)]);
     assert_eq!(git_diff(dir.path(), "trees/foo", None).map_err(|e| e.code()), Err("git"));
 }
+
+/// The window asks for the diff again and again, so a huge log must stay cheap.
+#[test]
+fn a_huge_file_is_not_compared_line_by_line() {
+    let dir = repo();
+    fs::write(dir.path().join("big.log"), "a line\n".repeat(2_000_000)).unwrap();
+    let diff = git_diff(dir.path(), "big.log", None).unwrap();
+    assert!(diff.text.contains("Binary files") && !diff.text.contains("+a line"));
+}

@@ -151,6 +151,8 @@ fn run(root: &Path, args: &[&str]) -> Result<Output> {
     command
         .current_dir(root)
         .args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"])
+        // Larger files count as binary, so git does not compare their lines.
+        .args(["-c", "core.bigFileThreshold=10m"])
         .args(args)
         .env("LC_ALL", "C")
         // A partial clone would fetch missing objects, through a command from

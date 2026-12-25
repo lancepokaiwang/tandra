@@ -68,6 +68,8 @@ select {
 .app {
   display: grid;
   grid-template-columns: 210px minmax(0, 1fr);
+  /* Long lists scroll inside instead of making the window content taller. */
+  grid-template-rows: minmax(0, 1fr);
   height: 100%;
 }
 main {
@@ -196,6 +198,14 @@ header .error {
 }
 .browse .tabs {
   border-bottom: 1px solid var(--line);
+}
+.tabs .refresh {
+  margin-left: auto;
+  font-size: 16px;
+  line-height: 1;
+}
+.tabs .refresh:active {
+  color: var(--accent);
 }
 .count {
   margin-left: 6px;

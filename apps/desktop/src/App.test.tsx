@@ -177,3 +177,42 @@ test('one path with two changes leaves no row behind', async () => {
   window.dispatchEvent(new Event('focus'))
   await waitFor(() => expect(screen.getAllByRole('button', { name: /f\.txt/ }).length).toBe(1))
 })
+
+const changeReads = () => calls.filter(([c]) => c === 'project_changes').length
+
+test('the refresh button reads files and changes at once', async () => {
+  render(<App />)
+  await screen.findByText('only-in-1.md')
+  const [changes, dirs] = [changeReads(), calls.filter(([c]) => c === 'project_dir').length]
+  await click('重新整理')
+  expect(changeReads()).toBe(changes + 1)
+  expect(calls.filter(([c]) => c === 'project_dir').length).toBe(dirs + 1)
+})
+
+test('changes are read every second, and less often without the focus', async () => {
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  // Only the interval, because React needs the other timers.
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  const readsIn = async (seconds: number) => {
+    const before = changeReads()
+    for (let i = 0; i < seconds; i++) {
+      vi.advanceTimersByTime(1000)
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    return changeReads() - before
+  }
+  try {
+    render(<App />)
+    await screen.findByText('only-in-1.md')
+    expect(await readsIn(3)).toBe(3)
+    focus.mockReturnValue(false)
+    expect(await readsIn(6)).toBe(2)
+    hidden.mockReturnValue(true)
+    expect(await readsIn(6)).toBe(0)
+  } finally {
+    vi.useRealTimers()
+    focus.mockRestore()
+    hidden.mockRestore()
+  }
+})

@@ -15,7 +15,7 @@ export function ProjectView({ project, active }: { project: Project; active: boo
   const [shown, setShown] = useState<Shown>()
   const [error, setError] = useState<unknown>()
   const [height, setHeight] = useState(300)
-  const refresh = useRefresh(active)
+  const [refresh, refreshNow] = useRefresh(active)
   const status = useLoaded(`${project.id}`, refresh, () => readChanges(project.id))
   const git = status.value
 
@@ -62,6 +62,14 @@ export function ProjectView({ project, active }: { project: Project; active: boo
             <button aria-pressed={tab === 'changes'} onClick={() => setTab('changes')}>
               {t.changes}
               {git && git.changes.length > 0 && <span className="count">{git.changes.length}</span>}
+            </button>
+            <button
+              className="refresh"
+              aria-label={t.refresh}
+              title={t.refresh}
+              onClick={refreshNow}
+            >
+              ↻
             </button>
           </div>
           <div className="scroll" hidden={tab !== 'files'}>
