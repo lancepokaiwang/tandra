@@ -48,6 +48,7 @@ fn main() {
             commands::project_dir,
             commands::project_file,
             commands::project_changes,
+            commands::project_pulls,
             commands::project_diff,
             commands::project_in_vscode,
             commands::project_reveal,

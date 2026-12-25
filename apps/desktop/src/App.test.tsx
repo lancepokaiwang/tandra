@@ -44,6 +44,7 @@ beforeEach(() => {
     tokens: () => ({ spent: [], unread: 0 }),
     subscription_usage: () => [],
     project_changes: () => ({ branch: 'main', changes: [] }),
+    project_pulls: () => null,
     project_file: () => ({ kind: 'text', text: 'hello\nworld\n', truncated: false }),
   }
   mockIPC((command, args) => {
@@ -239,8 +240,11 @@ test('changes are read every second, and less often without the focus', async ()
   const readsIn = async (seconds: number) => {
     const before = changeReads()
     for (let i = 0; i < seconds; i++) {
-      vi.advanceTimersByTime(1000)
-      await new Promise((r) => setTimeout(r, 20))
+      // A second is skipped while the reading before it still runs, which
+      // `act` waits for however slow the computer is.
+      await act(async () => {
+        vi.advanceTimersByTime(1000)
+      })
     }
     return changeReads() - before
   }
@@ -1398,4 +1402,67 @@ test('a chat shows that it works, and what runs beside it', async () => {
   await click('已結束（1）')
   await click(/Look around/)
   expect(await screen.findByText('inside text')).toBeTruthy()
+})
+
+const pull = {
+  number: 9,
+  title: 'Show PRs',
+  url: 'https://github.com/a/b/pull/9',
+  author: 'ann',
+  branch: 'feat/prs',
+  draft: false,
+  updated_at: '2026-12-25T22:40:06Z',
+  review: 'approved',
+  checks: 'failed',
+}
+
+test('the overview lists the open pull requests of all projects, and opens them', async () => {
+  answers.project_pulls = ({ projectId }) =>
+    projectId === 1 ? { pulls: [pull], checks_hidden: false } : null
+  answers['plugin:opener|open_url'] = () => null
+  render(<App />)
+  const list = await screen.findByRole('region', { name: '開啟中的 PR' })
+  const row = await within(list).findByRole('button', { name: /Show PRs/ })
+  for (const part of ['#9', 'one', '已核准', '檢查失敗']) expect(row.textContent).toContain(part)
+  fireEvent.click(row)
+  await waitFor(() => expect(sent('plugin:opener|open_url')[0]).toMatchObject({ url: pull.url }))
+  // Not of a folder that is gone.
+  expect(sent('project_pulls').map(({ projectId }) => projectId)).toEqual([1, 2])
+})
+
+test('the overview says nothing about pull requests without GitHub', async () => {
+  answers.project_pulls = ({ projectId }) => {
+    if (projectId === 1) throw { code: 'not_installed', detail: 'gh' }
+    return null
+  }
+  render(<App />)
+  await waitFor(() => expect(sent('project_pulls')).toHaveLength(2))
+  expect(screen.queryByRole('region', { name: '開啟中的 PR' })).toBeNull()
+})
+
+test('a project shows its pull requests, and reads them again only when asked', async () => {
+  answers.project_pulls = () => ({ pulls: [{ ...pull, checks: null }], checks_hidden: true })
+  render(<App />)
+  await openProject('one')
+  fireEvent.click(await screen.findByRole('button', { name: 'PR1' }))
+  expect((await screen.findByRole('button', { name: /Show PRs/ })).textContent).not.toContain('檢查')
+  expect(screen.getByText(/沒有權限讀取檢查結果/)).toBeTruthy()
+  const reads = sent('project_pulls').filter(({ projectId }) => projectId === 1).length
+  await click('重新整理')
+  await waitFor(() =>
+    expect(sent('project_pulls').filter(({ projectId }) => projectId === 1)).toHaveLength(reads + 1),
+  )
+})
+
+test('a project says what is missing for pull requests', async () => {
+  answers.project_pulls = () => {
+    throw { code: 'not_installed', detail: 'gh' }
+  }
+  render(<App />)
+  await openProject('one')
+  await click('PR')
+  expect((await screen.findByRole('alert')).textContent).toContain('GitHub CLI')
+  answers.project_pulls = () => null
+  await click('重新整理')
+  await screen.findByText('這個專案沒有連到 GitHub。')
 })

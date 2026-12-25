@@ -6,6 +6,7 @@ mod conversation;
 mod editor;
 mod files;
 mod git;
+mod pulls;
 mod terminal;
 mod usage;
 
@@ -17,6 +18,7 @@ use editor::find_in;
 pub use editor::{open_in_vscode, show_in_file_manager};
 pub use files::{Entry, Preview, list_dir, preview, resolve};
 pub use git::{ChangeKind, Diff, FileChange, GitStatus, git_diff, git_status};
+pub use pulls::{Checks, Pull, Pulls, Review, open_pulls};
 pub use terminal::{Program, TerminalEvent, Terminals};
 pub use usage::{Limit, Reset, Window, usage};
 
@@ -36,6 +38,10 @@ pub enum Error {
     FileManager(String),
     #[error("`{0}` was not found in PATH")]
     NotInstalled(&'static str),
+    #[error("{0}")]
+    GitHub(String),
+    #[error("`gh` is not signed in")]
+    GitHubLogin,
     #[error("{0}")]
     Usage(String),
     #[error("{0}")]
@@ -57,6 +63,8 @@ impl Error {
             Error::Editor(_) => "editor",
             Error::FileManager(_) => "file_manager",
             Error::NotInstalled(_) => "not_installed",
+            Error::GitHub(_) => "github",
+            Error::GitHubLogin => "github_login",
             Error::Usage(_) => "usage",
             Error::Chat(_) => "chat",
             Error::Delete(_) => "delete",

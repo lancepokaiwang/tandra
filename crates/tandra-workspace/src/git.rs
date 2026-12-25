@@ -142,6 +142,12 @@ fn cut(mut text: String) -> Diff {
     Diff { text, truncated }
 }
 
+/// Whether the project is in a repository that is connected to another one.
+pub(crate) fn has_remote(root: &Path) -> Result<bool> {
+    let out = run(root, &["remote"])?;
+    Ok(out.status.success() && !out.stdout.is_empty())
+}
+
 /// Settings in a repository can name programs to run. The flags here and in
 /// `git_diff` switch off the monitor and the diff programs, because looking at
 /// a project should not start them. Content filters such as Git LFS still run:

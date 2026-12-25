@@ -5,6 +5,7 @@ import { describeError, timeAgo, type Texts, useTexts } from '../i18n'
 import { AgentsPanel } from './Agents'
 import { Avatar, Icon, type IconName } from './Icon'
 import { useMenu, usePathItems } from './Menu'
+import { type AllPulls, PullsPanel } from './Pulls'
 import { type Usage, UsagePanel } from './Usage'
 
 export function Overview(props: {
@@ -16,6 +17,7 @@ export function Overview(props: {
   onAgent: (agent: Now) => void
   activity: Activity[] | undefined
   usage: Usage
+  pulls: AllPulls
   onSelect: (id: number) => void
   onTask: (project: number, task: number) => void
 }) {
@@ -66,6 +68,7 @@ export function Overview(props: {
           </section>
         ))}
       </div>
+      <PullsPanel pulls={props.pulls} projects={props.projects} />
       <UsagePanel usage={props.usage} />
       <div className="columns">
       <section aria-label={t.projects}>

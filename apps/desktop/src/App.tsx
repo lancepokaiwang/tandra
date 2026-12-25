@@ -5,6 +5,7 @@ import { MenuProvider } from './components/Menu'
 import { Overview } from './components/Overview'
 import { type Place, ProjectList } from './components/ProjectList'
 import { ProjectView } from './components/ProjectView'
+import { usePulls } from './components/Pulls'
 import { Report } from './components/Report'
 import { SettingsDialog } from './components/SettingsDialog'
 import { useUsage } from './components/Usage'
@@ -33,6 +34,8 @@ export function App() {
   const tasks = useLoaded('tasks', refresh, listOpenTasks)
   const activity = useLoaded('activity', refresh, listActivity)
   const usage = useUsage(selected === null && !!projects?.length, refresh)
+  const shown = projects?.filter((p) => p.exists && (selected === null || p.id === selected)) ?? []
+  const pulls = usePulls(shown.map((p) => p.id), refresh)
   const [look] = useRefresh(true, AGENTS_MS)
   const sessions = useLoaded('agents', look, listAgents)
   const [local, setLocal] = useState<Record<number, Local[]>>({})
@@ -159,6 +162,7 @@ export function App() {
                   onAgent={openAgent}
                   activity={activity.value}
                   usage={usage}
+                  pulls={pulls}
                   onSelect={select}
                   onTask={openTask}
                 />
@@ -175,6 +179,7 @@ export function App() {
                     browse={settings.browse}
                     onSettings={changeSettings}
                     agents={agents}
+                    pulls={pulls}
                     onLive={countLive}
                     onLocal={tellLocal}
                     onError={setActionError}

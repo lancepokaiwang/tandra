@@ -67,9 +67,12 @@ pub fn usage(program: Program, folder: &Path) -> Result<Vec<Limit>> {
     ask(command, program, LIMIT)
 }
 
-#[cfg(windows)]
 pub(crate) fn tool(program: Program, args: &[&str]) -> Result<Command> {
-    let name = cli_name(program).unwrap_or_default();
+    installed(cli_name(program).unwrap_or_default(), args)
+}
+
+#[cfg(windows)]
+pub(crate) fn installed(name: &'static str, args: &[&str]) -> Result<Command> {
     let path = crate::terminal::search_path();
     let file = crate::find_in(&path, &[&format!("{name}.exe"), &format!("{name}.cmd")])
         .ok_or(Error::NotInstalled(name))?;
@@ -80,8 +83,7 @@ pub(crate) fn tool(program: Program, args: &[&str]) -> Result<Command> {
 
 /// Uses a login shell for the same reason as the terminals do.
 #[cfg(unix)]
-pub(crate) fn tool(program: Program, args: &[&str]) -> Result<Command> {
-    let name = cli_name(program).unwrap_or_default();
+pub(crate) fn installed(name: &'static str, args: &[&str]) -> Result<Command> {
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
     let mut command = Command::new(shell);
     command.args(["-l", "-i", "-c", &format!("exec {name} {}", args.join(" "))]);

@@ -168,6 +168,13 @@ cargo install --locked --path crates/tandra-cli
 
 子代理需要許可時，聊天裡會問你，並標明是哪一個子代理，主對話已經回覆完也一樣。
 
+總覽的**開啟中的 PR** 會列出各專案在 GitHub 上還沒合併的 PR，專案裡的「PR」分頁只列出該專案的。點一下會在瀏覽器開啟。
+
+- 需要安裝 [GitHub CLI](https://cli.github.com)，並用 `gh auth login` 登入。Tandra 只執行 `gh pr list`，不會讀取你的登入資料。
+- 畫面開著時每 5 分鐘更新一次，在專案裡按重新整理會立刻更新。每個專案最多列出 50 個。
+- 如果 `gh` 用的權杖沒有權限讀取檢查結果，仍會列出 PR，只是不顯示檢查是否通過。
+- 不支援 GitLab 等其他服務。
+
 **交接**有兩種方式，都會開啟新的聊天，自動讓下一個 AI 接手：
 
 - 在任務裡按「交接給」：依最新的交接內容接手。
@@ -234,7 +241,7 @@ tandra task update 1 --status waiting   # todo、in_progress、waiting、done
 
 ## 資料存放位置
 
-紀錄存在使用者資料夾的 `tandra.db`（SQLite），不會寫進你的 repo。Tandra 不連網，也不會把登入憑證寫進紀錄。
+紀錄存在使用者資料夾的 `tandra.db`（SQLite），不會寫進你的 repo。Tandra 自己不連網，也不會把登入憑證寫進紀錄；PR、用量和聊天是透過你已安裝的官方工具連線。
 
 | 系統 | 位置 |
 | --- | --- |

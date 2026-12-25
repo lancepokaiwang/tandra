@@ -13,8 +13,9 @@ use tandra_history::{
 };
 use tandra_workspace::{
     Answer, ChatEvent, Chats, ClaudeSession, Diff, Entry, GitStatus, Limit, PastHelper, Preview,
-    Program, TerminalEvent, Terminals, claude_sessions, delete_conversation as delete_with_tool,
-    git_diff, git_status, list_dir, open_in_vscode, preview, show_in_file_manager, usage,
+    Program, Pulls, TerminalEvent, Terminals, claude_sessions,
+    delete_conversation as delete_with_tool, git_diff, git_status, list_dir, open_in_vscode,
+    open_pulls, preview, show_in_file_manager, usage,
 };
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
@@ -454,6 +455,11 @@ pub fn project_file(app: State<App>, project_id: i64, path: String) -> Result<Pr
 #[tauri::command(async)]
 pub fn project_changes(app: State<App>, project_id: i64) -> Result<Option<GitStatus>> {
     Ok(git_status(&app.root(project_id)?)?)
+}
+
+#[tauri::command(async)]
+pub fn project_pulls(app: State<App>, project_id: i64) -> Result<Option<Pulls>> {
+    Ok(open_pulls(&app.root(project_id)?)?)
 }
 
 #[tauri::command(async)]
