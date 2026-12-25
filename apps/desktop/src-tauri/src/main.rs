@@ -3,17 +3,18 @@
 
 mod bundled;
 mod commands;
+mod update;
 
 use commands::App;
 use tandra_core::Store;
 use tauri::webview::PageLoadEvent;
 use tauri::{Manager, RunEvent};
+use update::Updates;
 
 fn main() {
-    if let Some(source) = bundled::source()
-        && let Err(e) = tandra_core::default_data_dir()
-            .map_err(|e| e.to_string())
-            .and_then(|dir| bundled::sync(&source, &dir.join("bin")).map_err(|e| e.to_string()))
+    let data_dir = tandra_core::default_data_dir().ok();
+    if let (Some(source), Some(dir)) = (bundled::source(), &data_dir)
+        && let Err(e) = bundled::sync(&source, &dir.join("bin"))
     {
         eprintln!("tandra and tandra-mcp could not be updated: {e}");
     }
@@ -24,6 +25,8 @@ fn main() {
             // The window decides itself what to do with a link.
             tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build(),
         )
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(Updates::new(data_dir.as_deref()))
         .manage(App::new(Store::open_default().map(|(store, _)| store)))
         // A reloaded page has lost its terminals and chats, so nobody could close them.
         .on_page_load(|webview, page| {
@@ -64,12 +67,17 @@ fn main() {
             commands::terminal_write,
             commands::terminal_resize,
             commands::terminal_close,
+            update::update_status,
+            update::update_check,
+            update::update_auto,
+            update::update_restart,
         ])
         .build(tauri::generate_context!())
         .expect("the window could not be created")
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 app.state::<App>().close_all();
+                app.state::<Updates>().install_on_exit();
             }
         });
 }
