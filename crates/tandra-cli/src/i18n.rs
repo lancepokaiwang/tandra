@@ -1,6 +1,10 @@
 //! Text shown to people. Text for agents lives elsewhere and stays in English.
 
+use std::path::Path;
+
 use tandra_core::{Error, Status};
+
+use crate::setup::SetupError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
@@ -60,6 +64,17 @@ pub enum Msg<'a> {
     HandoffNext(&'a str),
     DecisionReason(&'a str),
     Failed(&'a Error),
+    HelpSetup,
+    HelpSetupProject,
+    SetupChange { path: &'a Path, is_new: bool },
+    SetupConfirm,
+    SetupDone,
+    SetupCancelled,
+    SetupNothing,
+    SetupNoServer(&'a Path),
+    SetupNoHome,
+    SetupEnvIgnored(&'a str),
+    SetupFailed(&'a SetupError),
 }
 
 pub fn t(lang: Lang, msg: Msg) -> String {
@@ -110,6 +125,30 @@ fn en(msg: Msg) -> String {
         Msg::HandoffNext(text) => format!("Next: {text}"),
         Msg::DecisionReason(text) => format!("Reason: {text}"),
         Msg::Failed(e) => format!("Error: {e}"),
+        Msg::HelpSetup => "Connect Claude Code, Codex and Antigravity to Tandra".into(),
+        Msg::HelpSetupProject => "Project folder (default: current folder)".into(),
+        Msg::SetupChange { path, is_new: true } => format!("New file: {}", path.display()),
+        Msg::SetupChange { path, is_new: false } => {
+            format!("Change: {} (backup: *.tandra-bak)", path.display())
+        }
+        Msg::SetupConfirm => "Write these changes? [y/N] ".into(),
+        Msg::SetupDone => "Done. Restart the agents to load the new settings.".into(),
+        Msg::SetupCancelled => "Cancelled. Nothing was written.".into(),
+        Msg::SetupNothing => "Everything is already set up.".into(),
+        Msg::SetupNoServer(path) => format!(
+            "Error: {} not found. Install it with `cargo install --path crates/tandra-mcp`.",
+            path.display()
+        ),
+        Msg::SetupNoHome => "Error: cannot find your home folder.".into(),
+        Msg::SetupEnvIgnored(name) => format!(
+            "Warning: {name} is set, but setup only changes the default location in your home folder."
+        ),
+        Msg::SetupFailed(e) => match e {
+            SetupError::ChangedSincePreview { .. } => {
+                format!("Error: {e}. Nothing was written; run `tandra setup` again.")
+            }
+            _ => format!("Error: {e}"),
+        },
     }
 }
 
@@ -162,6 +201,36 @@ fn zh_tw(msg: Msg) -> String {
             Error::Invalid(detail) => format!("錯誤：輸入無效（{detail}）"),
             Error::Db(e) => format!("錯誤：資料庫錯誤（{e}）"),
             Error::Io(e) => format!("錯誤：檔案錯誤（{e}）"),
+        },
+        Msg::HelpSetup => "讓 Claude Code、Codex、Antigravity 連上 Tandra".into(),
+        Msg::HelpSetupProject => "專案資料夾（預設為目前資料夾）".into(),
+        Msg::SetupChange { path, is_new: true } => format!("新檔案：{}", path.display()),
+        Msg::SetupChange { path, is_new: false } => {
+            format!("修改：{}（備份為 *.tandra-bak）", path.display())
+        }
+        Msg::SetupConfirm => "要寫入這些變更嗎？[y/N] ".into(),
+        Msg::SetupDone => "完成。請重新啟動各個 agent 以載入新設定。".into(),
+        Msg::SetupCancelled => "已取消，沒有寫入任何檔案。".into(),
+        Msg::SetupNothing => "已經設定好了，不需要變更。".into(),
+        Msg::SetupNoServer(path) => format!(
+            "錯誤：找不到 {}。請用 `cargo install --path crates/tandra-mcp` 安裝。",
+            path.display()
+        ),
+        Msg::SetupNoHome => "錯誤：找不到你的使用者資料夾。".into(),
+        Msg::SetupEnvIgnored(name) => {
+            format!("警告：你設定了 {name}，但 setup 只會修改使用者資料夾內的預設位置。")
+        }
+        Msg::SetupFailed(e) => match e {
+            SetupError::Malformed { path, detail } => {
+                format!("錯誤：無法解析 {}（{detail}）", path.display())
+            }
+            SetupError::Io { path, source } => {
+                format!("錯誤：無法存取 {}（{source}）", path.display())
+            }
+            SetupError::ChangedSincePreview { path } => format!(
+                "錯誤：{} 在預覽後被改動。沒有寫入任何檔案，請重新執行 `tandra setup`。",
+                path.display()
+            ),
         },
     }
 }

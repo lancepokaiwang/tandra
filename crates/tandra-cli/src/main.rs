@@ -1,9 +1,11 @@
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use tandra_cli::i18n::{Lang, Msg, detect_lang, t};
+use tandra_cli::setup::{apply, plan_setup, preview};
 use tandra_core::{Context, Error, Project, Status, Store, Task, TaskPatch, default_data_dir};
 
 #[derive(Parser)]
@@ -24,6 +26,9 @@ enum Command {
     },
     #[command(subcommand)]
     Task(TaskCommand),
+    Setup {
+        project: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -85,6 +90,9 @@ fn localized_command(lang: Lang) -> clap::Command {
         .mut_subcommand("context", |c| {
             c.about(h(Msg::HelpContext)).mut_arg("path", |a| a.help(h(Msg::HelpContextPath)))
         })
+        .mut_subcommand("setup", |c| {
+            c.about(h(Msg::HelpSetup)).mut_arg("project", |a| a.help(h(Msg::HelpSetupProject)))
+        })
         .mut_subcommand("task", |c| {
             c.about(h(Msg::HelpTask))
                 .mut_subcommand("add", |c| {
@@ -129,12 +137,16 @@ fn main() -> ExitCode {
 /// Errors come back already translated.
 fn run(command: Command, lang: Lang) -> Result<(), String> {
     let failed = |e: Error| t(lang, Msg::Failed(&e));
+    if let Command::Setup { project } = &command {
+        return setup(project.as_deref().unwrap_or(Path::new(".")), lang);
+    }
     let store = default_data_dir().and_then(|dir| Store::open(&dir)).map_err(failed)?;
     let resolve = |path: &Path| -> Result<Project, Error> {
         store.resolve_project(&absolute(path)?.to_string_lossy())
     };
     let here = || resolve(Path::new("."));
     match command {
+        Command::Setup { .. } => unreachable!("handled above"),
         Command::Project(ProjectCommand::Add { path, name }) => {
             let path = absolute(&path).map_err(failed)?;
             let shown = path.to_string_lossy();
@@ -181,6 +193,49 @@ fn run(command: Command, lang: Lang) -> Result<(), String> {
             println!("{}", t(lang, Msg::TaskUpdated(task.id)));
         }
     }
+    Ok(())
+}
+
+/// Shows every change and writes only after a `y`.
+fn setup(project: &Path, lang: Lang) -> Result<(), String> {
+    let project = absolute(project).map_err(|e| t(lang, Msg::Failed(&e)))?;
+    if !project.is_dir() {
+        return Err(t(lang, Msg::FolderNotFound(&project.to_string_lossy())));
+    }
+    let home = std::env::home_dir().ok_or_else(|| t(lang, Msg::SetupNoHome))?;
+    let server = std::env::current_exe()
+        .map_err(|e| t(lang, Msg::Failed(&e.into())))?
+        .with_file_name(format!("tandra-mcp{}", std::env::consts::EXE_SUFFIX));
+    if !server.is_file() {
+        return Err(t(lang, Msg::SetupNoServer(&server)));
+    }
+    for name in ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
+        if std::env::var_os(name).is_some_and(|v| !v.is_empty()) {
+            eprintln!("{}", t(lang, Msg::SetupEnvIgnored(name)));
+        }
+    }
+    let failed = |e| t(lang, Msg::SetupFailed(&e));
+    let changes = plan_setup(&home, &project, &server).map_err(failed)?;
+    if changes.is_empty() {
+        println!("{}", t(lang, Msg::SetupNothing));
+        return Ok(());
+    }
+    for c in &changes {
+        println!("{}", t(lang, Msg::SetupChange { path: &c.path, is_new: c.before.is_none() }));
+        println!("{}", preview(c));
+    }
+    print!("{}", t(lang, Msg::SetupConfirm));
+    let mut answer = String::new();
+    std::io::stdout()
+        .flush()
+        .and_then(|()| std::io::stdin().read_line(&mut answer))
+        .map_err(|e| t(lang, Msg::Failed(&e.into())))?;
+    if !answer.trim().eq_ignore_ascii_case("y") {
+        println!("{}", t(lang, Msg::SetupCancelled));
+        return Ok(());
+    }
+    apply(&changes).map_err(failed)?;
+    println!("{}", t(lang, Msg::SetupDone));
     Ok(())
 }
 
