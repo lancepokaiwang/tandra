@@ -4,26 +4,31 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::{Conversation, Origin, Tool, open_database, paths, title};
+use crate::paths::Project;
+use crate::{Conversation, Origin, Tool, open_database, title};
 
-pub fn list(home: &Path, project: &Path) -> Result<Vec<Conversation>, String> {
-    match newest_database(home) {
+pub fn list(home: &Path, project: &Project) -> Result<Vec<Conversation>, String> {
+    match newest_database(home).map_err(|e| e.to_string())? {
         Some(path) => read(&path, project).map_err(|e| e.to_string()),
         None => Ok(Vec::new()),
     }
 }
 
-fn newest_database(home: &Path) -> Option<PathBuf> {
-    let files = fs::read_dir(home).ok()?.flatten();
+fn newest_database(home: &Path) -> std::io::Result<Option<PathBuf>> {
+    let files = match fs::read_dir(home) {
+        Ok(files) => files.flatten(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
     let numbered = files.filter_map(|file| {
         let name = file.file_name().into_string().ok()?;
         let number: u32 = name.strip_prefix("state_")?.strip_suffix(".sqlite")?.parse().ok()?;
         Some((number, file.path()))
     });
-    numbered.max().map(|(_, path)| path)
+    Ok(numbered.max().map(|(_, path)| path))
 }
 
-fn read(path: &Path, project: &Path) -> rusqlite::Result<Vec<Conversation>> {
+fn read(path: &Path, project: &Project) -> rusqlite::Result<Vec<Conversation>> {
     let db = open_database(path)?;
     // Most threads were started by Codex itself, for reviews and subtasks.
     let mut query = db.prepare(
@@ -35,7 +40,7 @@ fn read(path: &Path, project: &Path) -> rusqlite::Result<Vec<Conversation>> {
     let mut rows = query.query([])?;
     let mut found = Vec::new();
     while let Some(row) = rows.next()? {
-        if !paths::inside(project, &row.get::<_, String>(1)?) {
+        if !project.holds(&row.get::<_, String>(1)?) {
             continue;
         }
         let text = |i| row.get::<_, Option<String>>(i);

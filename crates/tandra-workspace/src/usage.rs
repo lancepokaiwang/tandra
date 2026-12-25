@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -115,7 +115,11 @@ fn ask(mut command: Command, program: Program, limit: Duration) -> Result<Vec<Li
         }
     };
     let late = Instant::now() >= end;
-    stop(child);
+    let status = stop(child);
+    // What a login shell answers if it does not find the tool.
+    if cfg!(unix) && status.is_some_and(|status| status.code() == Some(127)) {
+        return Err(Error::NotInstalled(cli_name(program).unwrap_or_default()));
+    }
     match limits {
         Some(limits) if !limits.is_empty() => Ok(limits),
         _ if late => Err(Error::Usage("no answer in time".into())),
@@ -142,16 +146,19 @@ fn read_lines(child: &mut Child) -> Receiver<String> {
 
 /// `None` once the output has ended or the time is over.
 fn next_line(lines: &Receiver<String>, end: Instant) -> Option<String> {
-    lines.recv_timeout(end.saturating_duration_since(Instant::now())).ok()
+    // Without this check, lines that keep coming would never let it end.
+    let left = end.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())?;
+    lines.recv_timeout(left).ok()
 }
 
 /// Gives the program a moment to end by itself, then ends it.
-fn stop(mut child: Child) {
+fn stop(mut child: Child) -> Option<ExitStatus> {
     drop(child.stdin.take());
     let end = Instant::now() + Duration::from_secs(2);
     while Instant::now() < end {
-        if !matches!(child.try_wait(), Ok(None)) {
-            return;
+        match child.try_wait() {
+            Ok(None) => {}
+            ended => return ended.ok().flatten(),
         }
         thread::sleep(Duration::from_millis(20));
     }
@@ -168,6 +175,7 @@ fn stop(mut child: Child) {
     }
     let _ = child.kill();
     let _ = child.wait();
+    None
 }
 
 fn text(value: &Value) -> Option<String> {
@@ -395,6 +403,26 @@ mod tests {
             let result = ask(tool(folder.path(), script), program, Duration::from_secs(1));
             assert!(matches!(result, Err(Error::Usage(_))));
             assert!(start.elapsed() < Duration::from_secs(10));
+        }
+    }
+
+    #[test]
+    fn a_tool_that_never_stops_printing_is_stopped() {
+        let (tx, rx) = channel();
+        for _ in 0..3 {
+            tx.send(String::new()).unwrap();
+        }
+        assert_eq!(next_line(&rx, Instant::now()), None);
+    }
+
+    /// The login shell answers this if it does not find the tool.
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_tool_is_reported_as_such() {
+        let folder = tempfile::tempdir().unwrap();
+        for program in [Program::Claude, Program::Codex] {
+            let result = ask(tool(folder.path(), "exit 127"), program, Duration::from_secs(20));
+            assert!(matches!(result, Err(Error::NotInstalled(_))), "{result:?}");
         }
     }
 

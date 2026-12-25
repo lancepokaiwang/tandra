@@ -619,16 +619,24 @@ header h2 {
 }
 .work {
   display: grid;
-  grid-template-columns: 298px minmax(0, 1fr);
+  --shown: min(var(--browse), 60vw);
+  grid-template-columns: var(--shown) 8px minmax(0, 1fr);
   min-height: 0;
   transition: grid-template-columns var(--slow) var(--ease);
 }
 .work.folded {
-  grid-template-columns: 0 minmax(0, 1fr);
+  grid-template-columns: 0 0 minmax(0, 1fr);
+}
+.work.dragged {
+  transition: none;
+  cursor: col-resize;
+}
+.work > .preview {
+  grid-column: 3;
 }
 .browse {
   /* A fixed width, so that the lines do not wrap while the list folds away. */
-  width: 290px;
+  width: var(--shown);
   transition:
     opacity var(--slow),
     translate var(--slow) var(--ease);
@@ -1080,10 +1088,25 @@ header h2 {
     width var(--slow) var(--ease),
     background var(--fast);
 }
+.splitter.upright {
+  cursor: col-resize;
+}
+.splitter.upright::before {
+  width: 3px;
+  height: 40px;
+  transition:
+    height var(--slow) var(--ease),
+    background var(--fast);
+}
 .splitter:hover::before,
 .splitter:active::before {
   width: 90px;
   background: var(--accent);
+}
+.splitter.upright:hover::before,
+.splitter.upright:active::before {
+  width: 3px;
+  height: 90px;
 }
 .terminals {
   display: flex;
@@ -1503,4 +1526,20 @@ header h2 {
 }
 .conversations .antigravity {
   color: var(--blue);
+}
+.order {
+  display: flex;
+  gap: 4px;
+  padding: 2px 2px 6px;
+}
+.order button {
+  padding: 2px 9px;
+  font-size: 12px;
+  color: var(--muted);
+  background: none;
+  border-color: transparent;
+}
+.order button[aria-pressed='true'] {
+  color: var(--text);
+  background: var(--active);
 }

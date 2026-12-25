@@ -204,3 +204,69 @@ fn antigravity_lists_its_app_and_its_command_line_once() {
     assert_eq!((list[1].origin, list[1].resumable), (Origin::Desktop, false));
     assert_eq!((list[0].at, list[1].at), (1_767_315_600_000, 1_767_312_001_000));
 }
+
+#[test]
+fn a_project_reached_through_a_link_has_its_conversations() {
+    let setup = Setup::new();
+    let project = setup.project();
+    fs::create_dir_all(&project).unwrap();
+    // Tools record the folder that the link leads to.
+    let real = fs::canonicalize(&project).unwrap().to_string_lossy().replace(r"\\?\", "");
+    setup.claude("a", Path::new(&real), &[USER]);
+    let link = setup.dir.path().join("link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&project, &link).unwrap();
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/D", "/C", "mklink", "/J"])
+            .args([&link, &project])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(setup.history.list(Tool::Claude, &link).unwrap().len(), 1);
+}
+
+#[test]
+fn a_claude_conversation_that_moved_belongs_to_the_new_folder() {
+    let setup = Setup::new();
+    let (old, new) = (setup.dir.path().join("old"), setup.project());
+    let path = |p: &Path| serde_json::to_string(&p.to_string_lossy()).unwrap();
+    let before = USER.replace("$CWD", &path(&old));
+    let after = format!(r#"{{"type":"assistant","message":{{}},"cwd":{}}}"#, path(&new));
+    setup.claude("continued", &new, &[&before, &after]);
+    setup.claude("just-moved", &new, &[&before]);
+    assert_eq!(setup.list(Tool::Claude).len(), 2);
+    assert_eq!(setup.history.list(Tool::Claude, &old).unwrap(), []);
+}
+
+#[test]
+fn claude_conversations_without_a_title_are_still_listed() {
+    let setup = Setup::new();
+    let command = r#"{"type":"user","cwd":$CWD,"message":{"content":"<command-name>/review</command-name>"}}"#;
+    let html = r#"{"type":"user","cwd":$CWD,"message":{"content":"<div> is not centered"}}"#;
+    let answer = r#"{"type":"assistant","cwd":$CWD,"message":{"role":"assistant"}}"#;
+    setup.claude("command", &setup.project(), &[command, answer]);
+    assert_eq!(titles(&setup.list(Tool::Claude)), [None]);
+    setup.claude("command", &setup.project(), &[html, answer]);
+    assert_eq!(titles(&setup.list(Tool::Claude)), [Some("<div> is not centered")]);
+}
+
+#[test]
+fn reading_a_database_leaves_no_files_behind() {
+    let setup = Setup::new();
+    let db = codex(&setup, "state_5.sqlite");
+    db.pragma_update(None, "journal_mode", "wal").unwrap();
+    let project = setup.project().to_string_lossy().into_owned();
+    let add = "INSERT INTO threads VALUES (?, ?, 'n', 'p', 'cli', 'user', 0, 1)";
+    db.execute(add, params!["a", project]).unwrap();
+    // In use, with the row only in the log.
+    assert_eq!(setup.list(Tool::Codex).len(), 1);
+    db.close().unwrap();
+    let files = || fs::read_dir(setup.dir.path().join("codex")).unwrap().count();
+    assert_eq!(files(), 1);
+    assert_eq!(setup.list(Tool::Codex).len(), 1);
+    assert_eq!(files(), 1);
+}

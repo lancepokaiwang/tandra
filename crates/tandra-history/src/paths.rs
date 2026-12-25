@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A form in which two spellings of the same folder are equal.
 fn plain(path: &str) -> String {
@@ -15,8 +15,33 @@ fn plain(path: &str) -> String {
     path.trim_end_matches('\\').to_owned()
 }
 
-/// Whether `path` is the project's folder or inside it.
-pub fn inside(project: &Path, path: &str) -> bool {
+/// A project's folder as the user named it, and where it really is if a link
+/// leads there. Tools record either of them.
+pub struct Project(Vec<PathBuf>);
+
+impl Project {
+    pub fn new(path: &Path) -> Self {
+        let mut folders = vec![path.to_owned()];
+        if let Ok(real) = path.canonicalize()
+            && plain(&real.to_string_lossy()) != plain(&path.to_string_lossy())
+        {
+            folders.push(real);
+        }
+        Self(folders)
+    }
+
+    /// Whether `path` is the project's folder or inside it.
+    pub fn holds(&self, path: &str) -> bool {
+        self.0.iter().any(|folder| inside(folder, path))
+    }
+
+    /// Each folder in its plain form.
+    pub fn folders(&self) -> impl Iterator<Item = String> {
+        self.0.iter().map(|folder| plain(&folder.to_string_lossy()))
+    }
+}
+
+fn inside(project: &Path, path: &str) -> bool {
     let (project, path) = (plain(&project.to_string_lossy()), plain(path));
     match path.strip_prefix(&project) {
         Some(rest) => rest.is_empty() || rest.starts_with(['/', '\\']),
@@ -40,7 +65,11 @@ pub fn from_uri(uri: &str) -> Option<String> {
     let path = String::from_utf8(bytes).ok()?;
     // "/C:/folder"
     let drive = cfg!(windows) && path.as_bytes().get(2) == Some(&b':');
-    Some(if drive { path[1..].to_owned() } else { path })
+    if drive {
+        return Some(path[1..].to_owned());
+    }
+    // "server/share", a network folder
+    Some(if cfg!(windows) && !path.starts_with('/') { format!("//{path}") } else { path })
 }
 
 #[cfg(test)]
@@ -70,6 +99,9 @@ mod tests {
         assert_eq!(from_uri("file:///a%2").as_deref(), Some("/a%2"));
         assert_eq!(from_uri("https://example.com"), None);
         #[cfg(windows)]
-        assert_eq!(from_uri("file:///C%3A/demo").as_deref(), Some("C:/demo"));
+        {
+            assert_eq!(from_uri("file:///C%3A/demo").as_deref(), Some("C:/demo"));
+            assert_eq!(from_uri("file://server/share").as_deref(), Some("//server/share"));
+        }
     }
 }

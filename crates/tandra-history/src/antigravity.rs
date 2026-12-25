@@ -4,9 +4,10 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::{Conversation, Origin, Tool, open_database, paths, title};
+use crate::paths::{self, Project};
+use crate::{Conversation, Origin, Tool, open_database, title};
 
-pub fn list(home: &Path, project: &Path) -> Result<Vec<Conversation>, String> {
+pub fn list(home: &Path, project: &Project) -> Result<Vec<Conversation>, String> {
     let mut found = HashMap::new();
     for folder in ["antigravity", "antigravity-cli"] {
         let path = home.join(folder).join("conversation_summaries.db");
@@ -23,7 +24,7 @@ pub fn list(home: &Path, project: &Path) -> Result<Vec<Conversation>, String> {
     Ok(found.into_values().collect())
 }
 
-fn read(path: &Path, project: &Path) -> rusqlite::Result<Vec<Conversation>> {
+fn read(path: &Path, project: &Project) -> rusqlite::Result<Vec<Conversation>> {
     let db = open_database(path)?;
     let mut query = db.prepare(
         "SELECT conversation_id, title, preview, workspace_uris, app_data_dir,
@@ -37,7 +38,7 @@ fn read(path: &Path, project: &Path) -> rusqlite::Result<Vec<Conversation>> {
             |i| Ok::<_, rusqlite::Error>(row.get::<_, Option<String>>(i)?.unwrap_or_default());
         let folders: Vec<String> = serde_json::from_str(&text(3)?).unwrap_or_default();
         let mut folders = folders.iter().filter_map(|uri| paths::from_uri(uri));
-        if !folders.any(|folder| paths::inside(project, &folder)) {
+        if !folders.any(|folder| project.holds(&folder)) {
             continue;
         }
         let terminal = text(4)?.trim_end_matches(['/', '\\']).ends_with("antigravity-cli");

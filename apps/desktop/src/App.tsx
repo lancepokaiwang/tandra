@@ -134,7 +134,7 @@ export function App() {
                     active={p.id === selected}
                     target={target?.project === p.id ? target : undefined}
                     browse={settings.browse}
-                    onBrowse={(browse) => changeSettings({ browse })}
+                    onSettings={changeSettings}
                     onLive={countLive}
                     onError={setActionError}
                   />

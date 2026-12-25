@@ -139,25 +139,41 @@ pub struct Conversations {
     error: Option<String>,
 }
 
-#[tauri::command(async)]
-pub fn project_conversations(app: State<App>, project_id: i64) -> Result<Vec<Conversations>> {
-    let root = app.root(project_id)?;
-    let tools = [Tool::Claude, Tool::Codex, Tool::Antigravity];
-    let read = |tool| match app.history.list(tool, &root) {
-        Ok(conversations) => Conversations { tool, conversations, error: None },
-        Err(e) => Conversations { tool, conversations: Vec::new(), error: Some(e) },
-    };
-    Ok(tools.map(read).into())
+#[tauri::command]
+pub async fn project_conversations(
+    handle: AppHandle,
+    project_id: i64,
+) -> Result<Vec<Conversations>> {
+    in_background(move || {
+        let app = handle.state::<App>();
+        let root = app.root(project_id)?;
+        let tools = [Tool::Claude, Tool::Codex, Tool::Antigravity];
+        let read = |tool| match app.history.list(tool, &root) {
+            Ok(conversations) => Conversations { tool, conversations, error: None },
+            Err(e) => Conversations { tool, conversations: Vec::new(), error: Some(e) },
+        };
+        Ok(tools.map(read).into())
+    })
+    .await
+}
+
+/// For work that can take many seconds. The other commands share a few
+/// threads, and would have to wait for it.
+async fn in_background<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let done = tauri::async_runtime::spawn_blocking(work).await;
+    done.unwrap_or_else(|e| Err(CommandError { code: "io", detail: e.to_string() }))
 }
 
 /// How much of a subscription is used.
-#[tauri::command(async)]
-pub fn subscription_usage(handle: AppHandle, program: Program) -> Result<Vec<Limit>> {
+#[tauri::command]
+pub async fn subscription_usage(handle: AppHandle, program: Program) -> Result<Vec<Limit>> {
     let failed = |e: String| CommandError { code: "usage", detail: e };
     let cache = handle.path().app_cache_dir().map_err(|e| failed(e.to_string()))?;
     let folder = cache.join("usage");
     std::fs::create_dir_all(&folder).map_err(|e| failed(e.to_string()))?;
-    Ok(usage(program, &folder)?)
+    in_background(move || Ok(usage(program, &folder)?)).await
 }
 
 #[tauri::command(async)]

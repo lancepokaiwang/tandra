@@ -600,3 +600,69 @@ test('a conversation that has to be imported first says how', async () => {
   expect(await screen.findByText(/輸入 \/resume/)).toBeTruthy()
   expect(screen.queryByRole('button', { name: '在終端機接續' })).toBeNull()
 })
+
+test('the refresh button reads the conversations again at once', async () => {
+  render(<App />)
+  await openProject('one')
+  await click('對話')
+  const count = () => calls.filter(([c]) => c === 'project_conversations').length
+  await waitFor(() => expect(count()).toBe(1))
+  await click('重新整理')
+  await waitFor(() => expect(count()).toBe(2), { timeout: 500 })
+})
+
+test('the width of the file list can be changed, and stays', async () => {
+  const first = render(<App />)
+  await openProject('one')
+  const edge = () => screen.findByRole('separator', { name: '檔案清單的寬度' })
+  const width = async () => Number((await edge()).getAttribute('aria-valuenow'))
+  const before = await width()
+  ;(await edge()).focus()
+  await userEvent.keyboard('{ArrowRight}{ArrowRight}')
+  const after = await width()
+  expect(after).toBeGreaterThan(before)
+  await userEvent.keyboard('{ArrowLeft>40/}')
+  expect(await width()).toBe(200)
+  await userEvent.keyboard('{ArrowRight}')
+  const last = await width()
+  first.unmount()
+  render(<App />)
+  // The same in every project.
+  await openProject('two')
+  expect(await width()).toBe(last)
+  await userEvent.dblClick(await edge())
+  expect(await width()).toBe(before)
+  await click('收合檔案清單')
+  expect(screen.queryByRole('separator', { name: '檔案清單的寬度' })).toBeNull()
+})
+
+test('conversations can be grouped by tool, and stay that way', async () => {
+  answers.project_conversations = () => [
+    {
+      tool: 'claude',
+      conversations: [chat('claude', 'a', 'C1', 3000), chat('claude', 'b', 'C2', 1000)],
+      error: null,
+    },
+    { tool: 'codex', conversations: [chat('codex', 'c', 'X1', 2000)], error: null },
+    { tool: 'antigravity', conversations: [], error: null },
+  ]
+  const names = () =>
+    screen.getAllByRole('button', { name: /[CX]\d/ }).map((b) => b.textContent!.match(/[CX]\d/)![0])
+  const first = render(<App />)
+  await openProject('one')
+  await click('對話')
+  await screen.findByText('C1')
+  expect(names()).toEqual(['C1', 'X1', 'C2'])
+  await click('依平台')
+  expect(names()).toEqual(['C1', 'C2', 'X1'])
+  const list = (name: string) => screen.queryByRole('list', { name })
+  expect([list('Claude Code'), list('Codex')].every(Boolean)).toBe(true)
+  // No heading for a tool without conversations.
+  expect(list('Antigravity')).toBeNull()
+  first.unmount()
+  render(<App />)
+  await openProject('one')
+  await click('對話')
+  await screen.findByText('C1')
+  expect(names()).toEqual(['C1', 'C2', 'X1'])
+})

@@ -1,7 +1,8 @@
-import { type KeyboardEvent, type MouseEvent, type PointerEvent, useCallback, useEffect, useState } from 'react'
+import { type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, useCallback, useEffect, useState } from 'react'
 import { type Conversation, copyText, type FileChange, listTasks, openInVscode, type Project, readChanges } from '../api'
 import { useLoaded, useRefresh, useSlider } from '../hooks'
 import { useTexts } from '../i18n'
+import { BROWSE_WIDTH, type Settings, useSettings } from '../settings'
 import { Changes } from './Changes'
 import { Conversations, ConversationView } from './Conversations'
 import { FileTree } from './FileTree'
@@ -23,7 +24,7 @@ export function ProjectView(props: {
   /** A task to show, chosen outside of this view. */
   target: { task: number } | undefined
   browse: boolean
-  onBrowse: (open: boolean) => void
+  onSettings: (change: Partial<Settings>) => void
   onLive: (id: number, count: number) => void
   onError: (error: unknown) => void
 }) {
@@ -85,6 +86,28 @@ export function ProjectView(props: {
     if (e.key === 'ArrowDown') resize(height - 24)
   }
 
+  const { browseWidth } = useSettings()
+  /** The width while the edge is being dragged. It is saved at the end. */
+  const [dragged, setDragged] = useState<number>()
+  const width = dragged ?? browseWidth
+  const fit = (next: number) =>
+    Math.round(
+      Math.max(BROWSE_WIDTH.min, Math.min(next, BROWSE_WIDTH.max, window.innerWidth * 0.6)),
+    )
+  const dragWidth = (e: PointerEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
+    const { left } = e.currentTarget.parentElement!.getBoundingClientRect()
+    setDragged(fit(e.clientX - left - 4))
+  }
+  const dropWidth = () => {
+    if (dragged !== undefined) props.onSettings({ browseWidth: dragged })
+    setDragged(undefined)
+  }
+  const widthKeys = (e: KeyboardEvent) => {
+    if (e.key === 'ArrowLeft') props.onSettings({ browseWidth: fit(width - 24) })
+    if (e.key === 'ArrowRight') props.onSettings({ browseWidth: fit(width + 24) })
+  }
+
   const toggle = browse ? t.collapseBrowse : t.expandBrowse
 
   return (
@@ -98,7 +121,7 @@ export function ProjectView(props: {
           className="ghost"
           aria-label={toggle}
           title={toggle}
-          onClick={() => props.onBrowse(!browse)}
+          onClick={() => props.onSettings({ browse: !browse })}
         >
           <Icon name="panel" />
         </button>
@@ -117,7 +140,10 @@ export function ProjectView(props: {
           {t.openInVscode}
         </button>
       </header>
-      <div className={browse ? 'work' : 'work folded'}>
+      <div
+        className={`work ${browse ? '' : 'folded'} ${dragged === undefined ? '' : 'dragged'}`}
+        style={{ '--browse': `${width}px` } as CSSProperties}
+      >
         <div className="browse panel" inert={!browse}>
           <div className="tabs slide" ref={slider}>
             <button
@@ -200,12 +226,30 @@ export function ProjectView(props: {
               <Conversations
                 projectId={project.id}
                 refresh={refresh}
+                asked={turns}
+                onOrder={(conversationOrder) => props.onSettings({ conversationOrder })}
                 selected={shown?.type === 'conversation' ? shown.conversation : undefined}
                 onOpen={(conversation) => setShown({ type: 'conversation', conversation })}
               />
             </div>
           )}
         </div>
+        <div
+          className="splitter upright"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t.resizeBrowse}
+          aria-valuemin={BROWSE_WIDTH.min}
+          aria-valuemax={BROWSE_WIDTH.max}
+          aria-valuenow={width}
+          tabIndex={0}
+          hidden={!browse}
+          onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+          onPointerMove={dragWidth}
+          onLostPointerCapture={dropWidth}
+          onDoubleClick={() => props.onSettings({ browseWidth: BROWSE_WIDTH.normal })}
+          onKeyDown={widthKeys}
+        />
         <div className="preview panel" onContextMenu={previewMenu}>
           {!shown && (
             <div className="blank">

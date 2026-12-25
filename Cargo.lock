@@ -3470,6 +3470,7 @@ dependencies = [
 name = "tandra-history"
 version = "0.1.0"
 dependencies = [
+ "memchr",
  "rusqlite",
  "serde",
  "serde_json",

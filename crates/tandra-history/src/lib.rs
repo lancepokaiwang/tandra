@@ -1,6 +1,7 @@
 //! Finds past conversations in the files that each tool keeps on this
 //! computer. None of these formats is documented, so each tool has its own
-//! reader, and one that fails does not affect the others. Nothing is written.
+//! reader, and one that fails does not affect the others. Their data is only
+//! read, never changed.
 
 mod antigravity;
 mod claude;
@@ -79,6 +80,7 @@ impl History {
     /// The conversations held in `project` or a folder inside it, newest first.
     /// A tool that was never used has none.
     pub fn list(&self, tool: Tool, project: &Path) -> Result<Vec<Conversation>, String> {
+        let project = &paths::Project::new(project);
         let mut all = match tool {
             Tool::Claude => claude::list(&self.homes.claude, project, &self.claude),
             Tool::Codex => codex::list(&self.homes.codex, project),
@@ -97,8 +99,25 @@ fn title(text: &str) -> Option<String> {
 
 /// Opens another program's database. It may be in use, so wait a moment.
 fn open_database(path: &Path) -> rusqlite::Result<rusqlite::Connection> {
-    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
-    let db = rusqlite::Connection::open_with_flags(path, flags)?;
+    use rusqlite::OpenFlags;
+    let mut log = path.as_os_str().to_owned();
+    log.push("-wal");
+    let db = if Path::new(&log).exists() {
+        rusqlite::Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?
+    } else {
+        // Nobody has it open. The usual way would leave two new files next to
+        // it, and `immutable` does not.
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+        rusqlite::Connection::open_with_flags(address(path), flags)?
+    };
     db.busy_timeout(std::time::Duration::from_secs(2))?;
     Ok(db)
+}
+
+fn address(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    let path = if cfg!(windows) { path.replace('\\', "/") } else { path.into_owned() };
+    let path = path.replace('%', "%25").replace('?', "%3f").replace('#', "%23");
+    let slash = if path.starts_with('/') { "" } else { "/" };
+    format!("file://{slash}{path}?immutable=1")
 }

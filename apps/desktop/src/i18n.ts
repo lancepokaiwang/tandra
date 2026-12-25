@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react'
 import type { Agent, ChangeKind, Conversation, Limit, Program, Task } from './api'
+import type { ConversationOrder } from './settings'
 
 const en = {
   locale: 'en',
@@ -37,6 +38,8 @@ const en = {
   conversations: 'Chats',
   noConversations: 'No conversations in this folder yet.',
   untitled: 'Untitled',
+  order: 'Order',
+  orders: { time: 'By time', tool: 'By tool' } satisfies Record<ConversationOrder, string>,
   lastActive: (ago: string) => `Last active ${ago}`,
   origins: {
     terminal: 'Terminal',
@@ -119,6 +122,7 @@ const en = {
   truncated: 'Only the first part is shown. Open the project in VS Code to see everything.',
   terminals: 'Terminals',
   resizeTerminals: 'Height of the terminals',
+  resizeBrowse: 'Width of the file list',
   noTerminals: 'Start a tool here. It runs in the folder of this project.',
   closeTerminal: (name: string) => `Close ${name}`,
   terminalEnded: (code: number | null) =>
@@ -184,6 +188,8 @@ const zhTW: Texts = {
   conversations: '對話',
   noConversations: '這個資料夾還沒有對話。',
   untitled: '沒有標題',
+  order: '排序',
+  orders: { time: '依時間', tool: '依平台' },
   lastActive: (ago) => `最後活動 ${ago}`,
   origins: {
     terminal: '終端機',
@@ -253,6 +259,7 @@ const zhTW: Texts = {
   truncated: '只顯示前面的部分。要看完整內容，請用 VS Code 開啟專案。',
   terminals: '終端機',
   resizeTerminals: '終端機的高度',
+  resizeBrowse: '檔案清單的寬度',
   noTerminals: '從這裡啟動工具，它會在這個專案的資料夾裡執行。',
   closeTerminal: (name) => `關閉 ${name}`,
   terminalEnded: (code) => (code === null ? '程式已結束。' : `程式已結束（代碼 ${code}）。`),
