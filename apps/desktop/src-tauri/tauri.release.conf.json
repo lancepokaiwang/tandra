@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["nsis", "app", "dmg", "appimage"],
+    "createUpdaterArtifacts": true,
+    "externalBin": ["binaries/bundled-tandra", "binaries/bundled-tandra-mcp"],
+    "macOS": { "signingIdentity": "-" }
+  }
+}
