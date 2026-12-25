@@ -1,6 +1,7 @@
 // Without this, Windows opens a console next to the window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bundled;
 mod commands;
 
 use commands::App;
@@ -9,6 +10,13 @@ use tauri::webview::PageLoadEvent;
 use tauri::{Manager, RunEvent};
 
 fn main() {
+    if let Some(source) = bundled::source()
+        && let Err(e) = tandra_core::default_data_dir()
+            .map_err(|e| e.to_string())
+            .and_then(|dir| bundled::sync(&source, &dir.join("bin")).map_err(|e| e.to_string()))
+    {
+        eprintln!("tandra and tandra-mcp could not be updated: {e}");
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
