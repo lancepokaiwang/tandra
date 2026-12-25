@@ -18,7 +18,8 @@ export function Conversations(props: {
   refresh: number
   /** Changes when the user asks for a refresh, which happens at once. */
   asked: number
-  selected: Conversation | undefined
+  /** The id of the one that is shown. */
+  selected: string | undefined
   /** The keys of those that were deleted here. */
   gone: string[]
   onOpen: (conversation: Conversation) => void
@@ -49,6 +50,7 @@ export function Conversations(props: {
   const failed = value?.filter((tool) => tool.error !== null) ?? []
   const menu = (e: MouseEvent, c: Conversation) =>
     openMenu(e, [
+      { label: t.openChat, icon: 'chat', run: () => props.onOpen(c) },
       { label: t.resume, icon: c.tool, disabled: !c.resumable, run: () => props.onResume(c) },
       { label: t.copyTitle, icon: 'copy', disabled: !c.title, run: () => copyText(c.title ?? '') },
       {
@@ -60,8 +62,7 @@ export function Conversations(props: {
       { label: t.deleteItem, icon: 'clear', disabled: !c.resumable, run: () => props.onDelete(c) },
     ])
   const row = (c: Conversation) => {
-    const { selected } = props
-    const current = selected?.tool === c.tool && selected.id === c.id
+    const current = props.selected === c.id
     return (
       <li key={`${c.tool} ${c.id}`}>
         <button
@@ -117,12 +118,9 @@ export function Conversations(props: {
   )
 }
 
-export function ConversationView(props: {
-  conversation: Conversation
-  onResume: (conversation: Conversation) => void
-}) {
+/** For a conversation that only its own app can open. */
+export function ImportFirst({ conversation: c }: { conversation: Conversation }) {
   const t = useTexts()
-  const { conversation: c } = props
   return (
     <article className="task-view" tabIndex={0}>
       <h3>{c.title ?? t.untitled}</h3>
@@ -131,14 +129,7 @@ export function ConversationView(props: {
         {t.origins[c.origin] && <span>{t.origins[c.origin]}</span>}
         <span>{t.lastActive(timeAgo(c.at, t))}</span>
       </p>
-      {c.resumable ? (
-        <button onClick={() => props.onResume(c)}>
-          <Icon name={c.tool} />
-          {t.resume}
-        </button>
-      ) : (
-        <p className="prose">{t.importFirst}</p>
-      )}
+      <p className="prose">{t.importFirst}</p>
     </article>
   )
 }

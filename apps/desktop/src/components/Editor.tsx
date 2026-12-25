@@ -1,9 +1,16 @@
 import { type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, useRef, useState } from 'react'
-import { type Conversation, copyText, type Project, type Task } from '../api'
+import {
+  copyText,
+  type Project,
+  type Subscription,
+  type Task,
+} from '../api'
+import type { Chats } from '../chats'
 import { type Texts, useTexts } from '../i18n'
 import * as panes from '../panes'
 import type { Panes, Shown, Tab } from '../panes'
-import { ConversationView } from './Conversations'
+import { ChatView } from './Chat'
+import { ImportFirst } from './Conversations'
 import { fileIcon, Icon, type IconName } from './Icon'
 import { type MenuItem, useMenu, usePathItems } from './Menu'
 import { DiffView, FileView } from './Preview'
@@ -15,8 +22,12 @@ type Props = {
   onChange: (change: (panes: Panes) => Panes) => void
   refresh: number
   tasks: Task[] | undefined
-  onResume: (conversation: Conversation) => void
+  chats: Chats
+  /** Starts a new chat. */
+  onChat: (tool: Subscription) => void
 }
+
+export const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
 
 /** What was opened from the lists: tabs, on one or two sides. */
 export function Editor(props: Props) {
@@ -41,6 +52,21 @@ export function Editor(props: Props) {
           <div className="blank">
             <Icon name="file" size={40} />
             <p>{t.chooseFile}</p>
+            <div className="launchers" role="group" aria-label={t.newChat}>
+              {TOOLS.map((tool) => (
+                <button
+                  key={tool}
+                  className={`launcher ${tool}`}
+                  aria-label={t.newChatWith(t.programs[tool])}
+                  onClick={() => props.onChat(tool)}
+                >
+                  <span className="tool">
+                    <Icon name={tool} size={22} />
+                  </span>
+                  {t.programs[tool]}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </div>
@@ -109,7 +135,7 @@ function Tabs(props: Props & { at: number }) {
       <div className="tabs" role="tablist">
         {group.tabs.map((tab) => {
           const { key, item, kept } = tab
-          const [icon, name, title] = describe(item, props.tasks, t)
+          const [icon, name, title] = describe(item, props.tasks, t, props.chats)
           const current = key === group.current
           return (
             <span
@@ -146,6 +172,22 @@ function Tabs(props: Props & { at: number }) {
       </div>
       <button
         className="ghost"
+        aria-label={t.newChat}
+        title={t.newChat}
+        aria-haspopup="menu"
+        onClick={(e) => {
+          const item = (tool: Subscription): MenuItem => ({
+            label: t.newChatWith(t.programs[tool]),
+            icon: tool,
+            run: () => props.onChat(tool),
+          })
+          openMenu(e, TOOLS.map(item))
+        }}
+      >
+        <Icon name="plus" />
+      </button>
+      <button
+        className="ghost"
         aria-label={t.openBeside}
         title={t.openBeside}
         onClick={() => onChange((p) => panes.split(p, at, group.current))}
@@ -176,6 +218,21 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
     const copy: MenuItem = { label: t.copy, icon: 'copy', disabled: !text, run: () => copyText(text) }
     openMenu(e, [copy, ...itemsOf(project, item, pathItems)])
   }
+  const chat = (tool: Subscription, resume: string | null) => (
+    <ChatView
+      project={project}
+      chats={props.chats}
+      id={props.tab.key}
+      tool={tool}
+      resume={resume}
+      visible={visible}
+      // Next to the chat, which then stays in sight.
+      onOpenFile={(path) =>
+        props.onChange((p) => panes.openBeside(p, props.tab.key, { type: 'file', path, preview: true }))
+      }
+      onUse={() => props.onChange((p) => panes.keep(p, p.focus, props.tab.key))}
+    />
+  )
   let view: ReactNode
   switch (item.type) {
     case 'file':
@@ -203,7 +260,14 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
       break
     }
     case 'conversation':
-      view = <ConversationView conversation={item.conversation} onResume={props.onResume} />
+      view = item.conversation.resumable ? (
+        chat(item.conversation.tool, item.conversation.id)
+      ) : (
+        <ImportFirst conversation={item.conversation} />
+      )
+      break
+    case 'chat':
+      view = chat(item.tool, null)
   }
   return (
     <div className="content" role="tabpanel" hidden={!visible} onContextMenu={menu}>
@@ -220,7 +284,12 @@ function itemsOf(project: Project, item: Shown, pathItems: ReturnType<typeof use
 }
 
 /** Icon, short name and full name. */
-function describe(item: Shown, tasks: Task[] | undefined, t: Texts): [IconName, string, string] {
+function describe(
+  item: Shown,
+  tasks: Task[] | undefined,
+  t: Texts,
+  chats: Chats,
+): [IconName, string, string] {
   const last = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path
   switch (item.type) {
     case 'file':
@@ -234,6 +303,11 @@ function describe(item: Shown, tasks: Task[] | undefined, t: Texts): [IconName, 
     case 'conversation': {
       const title = item.conversation.title ?? t.untitled
       return [item.conversation.tool, title, title]
+    }
+    case 'chat': {
+      const said = chats.state(panes.keyOf(item))?.items.find((i) => i.kind === 'text' && i.role === 'user')
+      const title = said?.kind === 'text' ? said.text.slice(0, 80) : t.newChatWith(t.programs[item.tool])
+      return [item.tool, title, title]
     }
   }
 }

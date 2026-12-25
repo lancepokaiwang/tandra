@@ -1,0 +1,440 @@
+//! Conversations in a chat window. Runs the official tool that the user has
+//! signed in to, in the mode that it offers to other programs. Each tool has a
+//! translator between its messages and the events that the window knows.
+
+mod acp;
+mod claude;
+mod codex;
+
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::terminal::{Program, check_id};
+use crate::{Error, Result};
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ChatEvent {
+    /// The tool is ready, and this is the conversation it uses.
+    Ready { conversation: Option<String>, model: Option<String> },
+    /// Adds to the text with this id, or replaces it.
+    Text { id: String, role: Role, text: String, append: bool },
+    /// Something the agent does. `None` leaves what was there.
+    Tool {
+        id: String,
+        title: Option<String>,
+        detail: Option<String>,
+        output: Option<String>,
+        state: ToolState,
+    },
+    /// What the user can choose for this conversation, all of it.
+    Settings { settings: Vec<Setting> },
+    /// Something did not work, but the conversation goes on.
+    Problem { error: String },
+    /// More output of a tool that is running.
+    Output { id: String, text: String },
+    /// The agent waits until the user answers.
+    Ask {
+        id: String,
+        title: String,
+        detail: String,
+        choices: Vec<Choice>,
+        questions: Vec<Question>,
+    },
+    /// Nobody needs to answer this any more.
+    Answered { id: String },
+    /// The agent has finished and waits for the next message.
+    Idle { error: Option<String> },
+    /// The tool has ended.
+    Closed { error: Option<String> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    User,
+    Agent,
+    Thought,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolState {
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Choice {
+    Allow,
+    /// Also the same kind of thing from now on, as the tool understands it.
+    AllowAlways,
+    Deny,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Setting {
+    pub id: String,
+    pub kind: Kind,
+    pub value: String,
+    pub options: Vec<Named>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Model,
+    Effort,
+    /// What the agent may do without asking.
+    Mode,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Named {
+    pub value: String,
+    pub name: String,
+}
+
+impl Setting {
+    /// `None` if there is nothing to choose. The value it has now can always
+    /// be seen, even if the tool does not list it.
+    fn new(id: &str, kind: Kind, value: Option<String>, mut options: Vec<Named>) -> Option<Self> {
+        let value = value?;
+        if options.is_empty() {
+            return None;
+        }
+        if options.iter().all(|option| option.value != value) {
+            options.insert(0, Named { value: value.clone(), name: value.clone() });
+        }
+        Some(Self { id: id.into(), kind, value, options })
+    }
+}
+
+fn plain(values: &[&str]) -> Vec<Named> {
+    let named = |value: &&str| Named { value: (*value).into(), name: (*value).into() };
+    values.iter().map(named).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Question {
+    pub id: String,
+    pub text: String,
+    pub options: Vec<String>,
+    pub several: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Answer {
+    pub choice: Choice,
+    /// By the id of the question.
+    #[serde(default)]
+    pub answers: HashMap<String, Vec<String>>,
+}
+
+/// What to do after something has happened.
+#[derive(Debug, Default)]
+struct Out {
+    /// Lines for the tool.
+    write: Vec<Value>,
+    events: Vec<ChatEvent>,
+}
+
+/// Knows the messages of one tool. Does not start or read anything itself.
+trait Translator: Send {
+    fn start(&mut self, out: &mut Out);
+    fn line(&mut self, message: &Value, out: &mut Out);
+    fn send(&mut self, text: &str, out: &mut Out);
+    fn answer(&mut self, id: &str, answer: &Answer, out: &mut Out);
+    fn interrupt(&mut self, out: &mut Out);
+    fn set(&mut self, id: &str, value: &str, out: &mut Out);
+}
+
+fn translator(program: Program, root: &Path, resume: Option<&str>) -> Result<Box<dyn Translator>> {
+    let resume = resume.map(str::to_owned);
+    Ok(match program {
+        Program::Claude => Box::new(claude::Claude::default()),
+        Program::Codex => Box::new(codex::Codex::new(root, resume)),
+        Program::Antigravity => Box::new(acp::Acp::new(root, resume)),
+        Program::Shell => return Err(Error::Chat("a shell has no chat".into())),
+    })
+}
+
+fn arguments(program: Program, resume: Option<&str>) -> Vec<&str> {
+    match program {
+        Program::Claude => {
+            let mut args = vec![
+                "-p",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--include-partial-messages",
+                "--permission-prompt-tool",
+                "stdio",
+            ];
+            args.extend(resume.into_iter().flat_map(|id| ["--resume", id]));
+            args
+        }
+        Program::Codex => vec!["app-server"],
+        _ => vec!["acp"],
+    }
+}
+
+type Emit = Arc<dyn Fn(Vec<ChatEvent>) + Send + Sync>;
+
+#[derive(Default)]
+pub struct Chats {
+    all: Mutex<HashMap<u32, Arc<Chat>>>,
+    last_id: Mutex<u32>,
+}
+
+struct Chat {
+    program: Program,
+    root: PathBuf,
+    resume: Option<String>,
+    emit: Emit,
+    state: Mutex<State>,
+}
+
+struct State {
+    translator: Box<dyn Translator>,
+    /// `None` before the start and after the end.
+    process: Option<(Child, Sender<Value>)>,
+    closed: bool,
+}
+
+impl Chats {
+    /// `history` holds the earlier lines of a conversation with Claude Code,
+    /// which does not send them itself. It is started when the user begins to
+    /// write, so that looking at a conversation changes nothing.
+    pub fn open(
+        &self,
+        program: Program,
+        root: &Path,
+        resume: Option<&str>,
+        history: &[Value],
+        emit: impl Fn(Vec<ChatEvent>) + Send + Sync + 'static,
+    ) -> Result<u32> {
+        resume.map_or(Ok(()), check_id)?;
+        let chat = Arc::new(Chat {
+            program,
+            root: root.to_owned(),
+            resume: resume.map(str::to_owned),
+            emit: Arc::new(emit),
+            state: Mutex::new(State {
+                translator: translator(program, root, resume)?,
+                process: None,
+                closed: false,
+            }),
+        });
+        if program == Program::Claude {
+            // Fails now and not after the first message.
+            crate::usage::tool(program, &[])?;
+            let conversation = chat.resume.clone();
+            let mut events = claude::history(history);
+            events.push(ChatEvent::Ready { conversation, model: None });
+            (chat.emit)(events);
+        } else {
+            chat.run(&mut chat.lock())?;
+        }
+        let mut last_id = self.last_id.lock().unwrap_or_else(PoisonError::into_inner);
+        *last_id += 1;
+        self.lock().insert(*last_id, chat);
+        Ok(*last_id)
+    }
+
+    /// Starts the tool, if it does not run yet.
+    pub fn prepare(&self, id: u32) -> Result<()> {
+        let chat = self.get(id)?;
+        let mut state = chat.lock();
+        if state.process.is_none() { chat.run(&mut state) } else { Ok(()) }
+    }
+
+    pub fn set(&self, id: u32, setting: &str, value: &str) -> Result<()> {
+        let chat = self.get(id)?;
+        chat.with(&mut chat.lock(), |translator, out| translator.set(setting, value, out));
+        Ok(())
+    }
+
+    pub fn send(&self, id: u32, text: &str) -> Result<()> {
+        let chat = self.get(id)?;
+        let mut state = chat.lock();
+        if state.process.is_none() {
+            chat.run(&mut state)?;
+        }
+        chat.with(&mut state, |translator, out| translator.send(text, out));
+        Ok(())
+    }
+
+    pub fn answer(&self, id: u32, ask: &str, answer: &Answer) -> Result<()> {
+        let chat = self.get(id)?;
+        chat.with(&mut chat.lock(), |translator, out| translator.answer(ask, answer, out));
+        Ok(())
+    }
+
+    pub fn interrupt(&self, id: u32) -> Result<()> {
+        let chat = self.get(id)?;
+        chat.with(&mut chat.lock(), |translator, out| translator.interrupt(out));
+        Ok(())
+    }
+
+    pub fn close(&self, id: u32) {
+        let chat = self.lock().remove(&id);
+        if let Some(chat) = chat {
+            chat.close();
+        }
+    }
+
+    pub fn close_all(&self) {
+        let all: Vec<_> = self.lock().drain().collect();
+        all.iter().for_each(|(_, chat)| chat.close());
+    }
+
+    fn get(&self, id: u32) -> Result<Arc<Chat>> {
+        self.lock().get(&id).cloned().ok_or_else(|| Error::Chat("this chat is closed".into()))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<u32, Arc<Chat>>> {
+        self.all.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Chat {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lets the translator work, then passes on what it says.
+    fn with(&self, state: &mut State, work: impl FnOnce(&mut dyn Translator, &mut Out)) {
+        let mut out = Out::default();
+        work(state.translator.as_mut(), &mut out);
+        if let Some((_, input)) = &state.process {
+            for line in out.write {
+                let _ = input.send(line);
+            }
+        }
+        if !out.events.is_empty() && !state.closed {
+            (self.emit)(out.events);
+        }
+    }
+
+    fn run(self: &Arc<Self>, state: &mut State) -> Result<()> {
+        let command =
+            crate::usage::tool(self.program, &arguments(self.program, self.resume.as_deref()))?;
+        self.run_command(state, command)
+    }
+
+    fn run_command(
+        self: &Arc<Self>,
+        state: &mut State,
+        mut command: std::process::Command,
+    ) -> Result<()> {
+        if state.closed {
+            return Err(Error::Chat("this chat is closed".into()));
+        }
+        crate::usage::hide_window(&mut command);
+        let mut child = command
+            .current_dir(&self.root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| Error::Chat(e.to_string()))?;
+        let (mut input, output, errors) =
+            match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
+                (Some(input), Some(output), Some(errors)) => (input, output, errors),
+                _ => return Err(Error::Chat("the tool cannot be reached".into())),
+            };
+        // A thread of its own: the tool may not read while it is writing.
+        let (tx, rx) = channel::<Value>();
+        thread::spawn(move || {
+            for line in rx {
+                if writeln!(input, "{line}").and_then(|()| input.flush()).is_err() {
+                    break;
+                }
+            }
+        });
+        let errors = thread::spawn(move || last_lines(errors));
+        state.process = Some((child, tx));
+        self.with(state, |translator, out| translator.start(out));
+        let chat = Arc::clone(self);
+        thread::spawn(move || {
+            let mut output = BufReader::new(output);
+            let mut line = Vec::new();
+            while let Ok(1..) = output.read_until(b'\n', &mut line) {
+                // A login shell may print other things first.
+                if let Ok(message) = serde_json::from_slice::<Value>(&line) {
+                    chat.with(&mut chat.lock(), |translator, out| translator.line(&message, out));
+                }
+                line.clear();
+            }
+            chat.ended(errors.join().unwrap_or_default());
+        });
+        Ok(())
+    }
+
+    fn ended(&self, errors: String) {
+        let mut state = self.lock();
+        let Some((child, _)) = state.process.take() else { return };
+        crate::usage::end(child);
+        if !state.closed {
+            state.closed = true;
+            let error = Some(errors).filter(|errors| !errors.is_empty());
+            (self.emit)(vec![ChatEvent::Closed { error }]);
+        }
+    }
+
+    fn close(&self) {
+        let mut state = self.lock();
+        state.closed = true;
+        if let Some((child, _)) = state.process.take() {
+            crate::usage::end(child);
+        }
+    }
+}
+
+/// Reads all of it, and keeps the end, where the reason is.
+fn last_lines(errors: impl Read) -> String {
+    let mut last = VecDeque::new();
+    let mut errors = BufReader::new(errors);
+    let mut line = Vec::new();
+    while let Ok(1..) = errors.read_until(b'\n', &mut line) {
+        let text = String::from_utf8_lossy(&line).trim().to_owned();
+        if !text.is_empty() {
+            last.push_back(text);
+        }
+        if last.len() > 5 {
+            last.pop_front();
+        }
+        line.clear();
+    }
+    Vec::from(last).join("\n")
+}
+
+/// The text of a field, `None` if it has none.
+fn string(value: &Value) -> Option<String> {
+    value.as_str().filter(|text| !text.is_empty()).map(str::to_owned)
+}
+
+/// For things that can be long: the window does not need more.
+fn shorten(text: String) -> String {
+    const LIMIT: usize = 20_000;
+    match text.char_indices().nth(LIMIT) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
+    }
+}
+
+#[cfg(test)]
+mod tests;

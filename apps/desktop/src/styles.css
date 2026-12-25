@@ -1730,3 +1730,203 @@ header h2 {
   border: 0;
   border-top: 1px solid var(--line);
 }
+
+.chat {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.messages {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.flow {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-sizing: border-box;
+  min-height: 100%;
+  padding: 16px 18px;
+}
+.messages .markdown {
+  overflow: visible;
+  padding: 0;
+}
+.messages .markdown > div > :last-child {
+  margin-bottom: 0;
+}
+.messages :is(.markdown, .said, pre) {
+  user-select: text;
+}
+.messages .said {
+  align-self: flex-end;
+  max-width: 85%;
+  margin: 4px 0;
+  padding: 8px 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--active);
+  border-radius: 13px 13px 4px 13px;
+}
+.messages .earlier {
+  align-self: center;
+}
+.messages pre {
+  max-height: 280px;
+  margin: 6px 0 0;
+  padding: 8px 11px;
+  overflow: auto;
+  font: 12px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.messages .markdown pre {
+  max-height: none;
+}
+.messages .added {
+  color: light-dark(#176b3a, #7fd6a0);
+}
+.messages .removed {
+  color: light-dark(#a3342b, #f0a099);
+}
+.step summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.step summary .name {
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.step summary small {
+  flex: none;
+}
+.step.failed summary {
+  color: light-dark(#a3342b, #f0a099);
+}
+.step.running summary,
+.working {
+  animation: breathe 1.6s ease-in-out infinite alternate;
+}
+.working {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+@keyframes breathe {
+  to {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .step.running summary,
+  .working {
+    animation: none;
+  }
+}
+.ask {
+  padding: 12px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 11px;
+}
+.ask h4 {
+  margin: 0;
+}
+.ask fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 10px 0 0;
+  padding: 0;
+  border: 0;
+}
+.ask legend {
+  margin-bottom: 7px;
+}
+.ask fieldset button[aria-pressed='true'] {
+  background: var(--active);
+  border-color: var(--accent);
+}
+.ask footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.ask input,
+.composer textarea {
+  font: inherit;
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.ask input {
+  flex: 1 1 160px;
+  padding: 5px 10px;
+}
+.ended {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.ended button {
+  flex: none;
+}
+.composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+}
+.composer textarea {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  line-height: 1.5;
+  resize: none;
+}
+.composer button {
+  padding: 9px;
+}
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 0 14px 9px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.choices label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.choices select {
+  max-width: 210px;
+  padding: 2px 4px;
+  font-size: 12px;
+}
+button.primary {
+  color: light-dark(#fff, #10201a);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.launch .more {
+  margin-top: 12px;
+}

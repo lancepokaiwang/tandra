@@ -1,5 +1,22 @@
-import { type CSSProperties, type KeyboardEvent, type PointerEvent, useCallback, useEffect, useState } from 'react'
-import { type Conversation, deleteConversation, listTasks, openInVscode, type Project, readChanges } from '../api'
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  type PointerEvent,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
+import {
+  type Conversation,
+  deleteConversation,
+  listTasks,
+  openInVscode,
+  type Project,
+  readChanges,
+  type Subscription,
+} from '../api'
+import { Chats } from '../chats'
 import { useLoaded, useRefresh, useSlider } from '../hooks'
 import { useTexts } from '../i18n'
 import { EMPTY, forget, keep, keyOf, open, type Panes, type Shown } from '../panes'
@@ -31,6 +48,30 @@ export function ProjectView(props: {
   /** What is in front on the side that is in use. */
   const shown = groups[focus]?.tabs.find((tab) => tab.key === groups[focus]!.current)?.item
   const show = (item: Shown) => setPanes((p) => open(p, item))
+  const [chats] = useState(() => new Chats(project.id))
+  const working = useSyncExternalStore(chats.subscribe, chats.working)
+  const [running, setRunning] = useState(0)
+  const lastChat = useRef(0)
+  const newChat = (tool: Subscription) => {
+    const item: Shown = { type: 'chat', tool, number: ++lastChat.current }
+    setPanes((p) => open(p, item, true))
+  }
+  /** Where the conversation is shown: the tab of a chat that began it, too. */
+  const itemOf = (c: Conversation): Shown => {
+    const key = chats.find(c.tool, c.id)
+    const tabs = groups.flatMap((group) => group.tabs)
+    return tabs.find((tab) => tab.key === key)?.item ?? { type: 'conversation', conversation: c }
+  }
+  const chat = shown?.type === 'chat' || shown?.type === 'conversation' ? keyOf(shown) : ''
+  const conversation = useSyncExternalStore(
+    chats.subscribe,
+    () => chats.state(chat)?.conversation ?? undefined,
+  )
+  useEffect(
+    () => chats.keepOnly(shownIn.groups.flatMap((group) => group.tabs.map((tab) => tab.key))),
+    [chats, shownIn],
+  )
+  useEffect(() => () => chats.keepOnly([]), [chats])
   /** The conversation to go on with. A new object for each click. */
   const [resume, setResume] = useState<{ conversation: Conversation }>()
   /** Counts deletions, after which the list is read again. */
@@ -52,7 +93,8 @@ export function ProjectView(props: {
     setPanes((p) => open(p, { type: 'task', id: target.task }))
   }, [target])
 
-  const live = useCallback((count: number) => onLive(project.id, count), [onLive, project.id])
+  const live = running + working
+  useEffect(() => onLive(project.id, live), [onLive, project.id, live])
 
   const slider = useSlider<HTMLDivElement>()
   const openMenu = useMenu()
@@ -99,13 +141,17 @@ export function ProjectView(props: {
   const [doomed, setDoomed] = useState<Conversation>()
   const remove = async (c: Conversation) => {
     onError(undefined)
+    const item = itemOf(c)
     try {
+      await chats.close(keyOf(item))
       await deleteConversation(project.id, c)
-      const item: Shown = { type: 'conversation', conversation: c }
       setPanes((p) => forget(p, item))
-      setGone((all) => [...all, keyOf(item)])
+      setGone((all) => [...all, keyOf({ type: 'conversation', conversation: c })])
     } catch (error) {
       onError(error)
+      if (groups.some((group) => group.tabs.some((tab) => tab.key === keyOf(item)))) {
+        chats.open(keyOf(item), c.tool, c.id)
+      }
     }
     setRemoved((n) => n + 1)
   }
@@ -248,11 +294,15 @@ export function ProjectView(props: {
                 projectId={project.id}
                 refresh={refresh}
                 asked={turns + removed}
-                onResume={(conversation) => setResume({ conversation })}
+                onResume={(conversation) => {
+                  // Two programs in the same conversation would get in each other's way.
+                  setPanes((p) => forget(p, itemOf(conversation)))
+                  setResume({ conversation })
+                }}
                 onDelete={setDoomed}
                 onOrder={(conversationOrder) => props.onSettings({ conversationOrder })}
-                selected={shown?.type === 'conversation' ? shown.conversation : undefined}
-                onOpen={(conversation) => show({ type: 'conversation', conversation })}
+                selected={conversation}
+                onOpen={(c) => show(itemOf(c))}
               />
             </div>
           )}
@@ -279,7 +329,8 @@ export function ProjectView(props: {
           onChange={setPanes}
           refresh={refresh}
           tasks={tasks.value}
-          onResume={(conversation) => setResume({ conversation })}
+          chats={chats}
+          onChat={newChat}
         />
       </div>
       <div
@@ -293,7 +344,7 @@ export function ProjectView(props: {
         onPointerMove={drag}
         onKeyDown={arrows}
       />
-      <Terminals projectId={project.id} active={active} resume={resume} onLive={live} />
+      <Terminals projectId={project.id} active={active} resume={resume} onLive={setRunning} />
       {doomed && (
         <DeleteDialog
           conversation={doomed}

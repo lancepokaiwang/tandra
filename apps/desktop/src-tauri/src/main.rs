@@ -17,14 +17,21 @@ fn main() {
             tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build(),
         )
         .manage(App::new(Store::open_default().map(|(store, _)| store)))
-        // A reloaded page has lost its terminals, so nobody could close them.
+        // A reloaded page has lost its terminals and chats, so nobody could close them.
         .on_page_load(|webview, page| {
             if page.event() == PageLoadEvent::Started {
-                webview.state::<App>().terminals.close_all();
+                webview.state::<App>().close_all();
             }
         })
         .invoke_handler(tauri::generate_handler![
             commands::projects,
+            commands::chat_open,
+            commands::chat_prepare,
+            commands::chat_send,
+            commands::chat_set,
+            commands::chat_answer,
+            commands::chat_interrupt,
+            commands::chat_close,
             commands::open_tasks,
             commands::project_tasks,
             commands::project_conversations,
@@ -47,7 +54,7 @@ fn main() {
         .expect("the window could not be created")
         .run(|app, event| {
             if let RunEvent::Exit = event {
-                app.state::<App>().terminals.close_all();
+                app.state::<App>().close_all();
             }
         });
 }

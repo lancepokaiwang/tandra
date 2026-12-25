@@ -1,5 +1,6 @@
 //! What the desktop app does inside a project folder, without any UI code.
 
+mod chat;
 mod conversation;
 mod editor;
 mod files;
@@ -7,6 +8,7 @@ mod git;
 mod terminal;
 mod usage;
 
+pub use chat::{Answer, ChatEvent, Chats};
 pub use conversation::delete_conversation;
 #[cfg(windows)]
 use editor::find_in;
@@ -35,6 +37,8 @@ pub enum Error {
     #[error("{0}")]
     Usage(String),
     #[error("{0}")]
+    Chat(String),
+    #[error("{0}")]
     Delete(String),
     #[error("{0}")]
     Io(std::io::Error),
@@ -52,6 +56,7 @@ impl Error {
             Error::FileManager(_) => "file_manager",
             Error::NotInstalled(_) => "not_installed",
             Error::Usage(_) => "usage",
+            Error::Chat(_) => "chat",
             Error::Delete(_) => "delete",
             Error::Io(_) => "io",
         }

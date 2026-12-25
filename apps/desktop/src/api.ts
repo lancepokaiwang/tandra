@@ -154,6 +154,74 @@ export async function setWindowTheme(theme: 'light' | 'dark' | null) {
   await getCurrentWindow().setTheme(theme)
 }
 
+export type ChatText = { id: string; role: 'user' | 'agent' | 'thought'; text: string }
+export type ChatTool = {
+  id: string
+  title: string
+  detail: string | null
+  output: string | null
+  state: 'running' | 'done' | 'failed'
+}
+export type Choice = 'allow' | 'allow_always' | 'deny'
+export type Ask = {
+  id: string
+  title: 'command' | 'change' | 'permissions' | 'tool' | 'question'
+  detail: string
+  choices: Choice[]
+  questions: { id: string; text: string; options: string[]; several: boolean }[]
+}
+export type Setting = {
+  id: string
+  kind: 'model' | 'effort' | 'mode'
+  value: string
+  options: { value: string; name: string }[]
+}
+export type Answer = { choice: Choice; answers: Record<string, string[]> }
+export type ChatEvent =
+  | { type: 'ready'; conversation: string | null; model: string | null }
+  | ({ type: 'text'; append: boolean } & ChatText)
+  | ({ type: 'tool' } & Omit<ChatTool, 'title'> & { title: string | null })
+  | { type: 'output'; id: string; text: string }
+  | { type: 'settings'; settings: Setting[] }
+  | { type: 'problem'; error: string }
+  | ({ type: 'ask' } & Ask)
+  | { type: 'answered'; id: string }
+  | { type: 'idle'; error: string | null }
+  | { type: 'closed'; error: string | null }
+
+export type Chat = {
+  /** Fails if the tool could not be started. */
+  opened: Promise<unknown>
+  /** Starts a tool that waits for the user, so that it can offer its settings. */
+  prepare(): Promise<void>
+  set(setting: string, value: string): Promise<void>
+  send(text: string): Promise<void>
+  answer(ask: string, answer: Answer): Promise<void>
+  interrupt(): Promise<void>
+  close(): Promise<void>
+}
+
+/** Starts the official tool in the mode that it has for other programs. */
+export function openChat(
+  projectId: number,
+  tool: Subscription,
+  resume: string | null,
+  onEvents: (events: ChatEvent[]) => void,
+): Chat {
+  const events = new Channel<ChatEvent[]>(onEvents)
+  const opened = invoke<number>('chat_open', { projectId, tool, resume, events })
+  return {
+    opened,
+    prepare: async () => invoke<void>('chat_prepare', { id: await opened }),
+    set: async (setting, value) => invoke<void>('chat_set', { id: await opened, setting, value }),
+    send: async (text) => invoke<void>('chat_send', { id: await opened, text }),
+    answer: async (ask, answer) => invoke<void>('chat_answer', { id: await opened, ask, answer }),
+    interrupt: async () => invoke<void>('chat_interrupt', { id: await opened }),
+    // One that never opened has nothing to close.
+    close: () => opened.then((id) => invoke<void>('chat_close', { id })).catch(() => {}),
+  }
+}
+
 export type Terminal = {
   /** Fails if the program could not be started. */
   opened: Promise<unknown>

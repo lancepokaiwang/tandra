@@ -64,3 +64,24 @@ export function resolveLink(file: string, link: string): string {
   }
   return parts.join('/')
 }
+
+/**
+ * Agents name files by their full path, and add the line. Gives the path
+ * inside the project, or the link as it was.
+ */
+export function insideProject(root: string, link: string): string {
+  let path = link
+  try {
+    path = decodeURIComponent(link)
+  } catch {
+    // A lone % is part of the name.
+  }
+  const plain = (text: string) => text.replace(/^file:\/\/\/?(?=[a-z]:|\/)/i, '').replaceAll('\\', '/')
+  path = plain(path).replace(/^\/(?=[a-z]:\/)/i, '')
+  const folder = `${plain(root).replace(/\/$/, '')}/`
+  const inside = path.toLowerCase().startsWith(folder.toLowerCase())
+  if (!inside && isExternal(path)) return link
+  const short = (inside ? path.slice(folder.length) : path).replace(/(:\d+){1,2}$/, '')
+  // The rest treats it as a link again.
+  return short.split('/').map(encodeURIComponent).join('/').replaceAll('%23', '#')
+}

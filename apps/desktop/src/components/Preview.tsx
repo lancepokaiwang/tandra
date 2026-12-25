@@ -4,7 +4,7 @@ import { parseDiff } from '../diff'
 import { useLoaded } from '../hooks'
 import { highlight } from '../highlight'
 import { describeError, useTexts } from '../i18n'
-import { isExternal, renderMarkdown, resolveLink } from '../markdown'
+import { insideProject, isExternal, renderMarkdown, resolveLink } from '../markdown'
 import { fileIcon, Icon } from './Icon'
 
 /** More rows than this make the window slow. */
@@ -120,8 +120,27 @@ function Rendered(props: {
       </div>
     )
   }
+  return (
+    <>
+      {props.truncated && <p className="notice">{t.truncated}</p>}
+      <MarkdownPage projectId={projectId} path={path} text={text} onOpen={props.onOpen} />
+    </>
+  )
+}
+
+/** Markdown with links that open files of the project, or the browser. */
+export function MarkdownPage(props: {
+  projectId: number
+  /** The file that the text is from. Links in it start there. */
+  path: string
+  /** The folder of the project, if links may have the full path. */
+  root?: string
+  text: string
+  onOpen: (path: string) => void
+}) {
+  const { projectId, path, root, text } = props
   const follow = (e: MouseEvent) => {
-    const link = (e.target as Element).closest('a')?.getAttribute('href')
+    let link = (e.target as Element).closest('a')?.getAttribute('href')
     if (!link) return
     // The window itself must never leave Tandra.
     e.preventDefault()
@@ -129,16 +148,21 @@ function Rendered(props: {
       const id = decodeURIComponent(link.slice(1))
       const heading = [...e.currentTarget.querySelectorAll('[id]')].find((h) => h.id === id)
       heading?.scrollIntoView({ block: 'start' })
-    } else if (isExternal(link)) openLink(link).catch(() => {})
+      return
+    }
+    if (root !== undefined) link = insideProject(root, link)
+    if (isExternal(link)) openLink(link).catch(() => {})
     else props.onOpen(resolveLink(path, link))
   }
   return (
-    <>
-      {props.truncated && <p className="notice">{t.truncated}</p>}
-      <article className="markdown" tabIndex={0} onClick={follow} onAuxClick={(e) => e.button === 1 && follow(e)}>
-        <Markdown projectId={projectId} path={path} text={text} />
-      </article>
-    </>
+    <article
+      className="markdown"
+      tabIndex={0}
+      onClick={follow}
+      onAuxClick={(e) => e.button === 1 && follow(e)}
+    >
+      <Markdown projectId={projectId} path={path} text={text} />
+    </article>
   )
 }
 

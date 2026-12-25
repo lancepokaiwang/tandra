@@ -9,7 +9,8 @@ import { useDark, useSettings } from '../settings'
 import { Icon } from './Icon'
 import { useMenu } from './Menu'
 
-const PROGRAMS: Program[] = ['claude', 'codex', 'antigravity', 'shell']
+/** They are used in chats, but some things only work in a terminal. */
+const TOOLS: Program[] = ['claude', 'codex', 'antigravity']
 
 type Tab = { key: number; program: Program; resume?: string; ended: boolean }
 
@@ -24,6 +25,7 @@ export function Terminals(props: {
   const { projectId, active, onLive } = props
   const t = useTexts()
   const slider = useSlider<HTMLDivElement>()
+  const openMenu = useMenu()
   const [tabs, setTabs] = useState<Tab[]>([])
   const [current, setCurrent] = useState(0)
   const nextKey = useRef(1)
@@ -67,21 +69,42 @@ export function Terminals(props: {
   const running = tabs.filter((tab) => !tab.ended).length
   useEffect(() => onLive(running), [onLive, running])
 
+  const more = (
+    <button
+      className="more"
+      aria-label={t.toolsInTerminal}
+      title={t.toolsInTerminal}
+      aria-haspopup="menu"
+      onClick={(e) =>
+        openMenu(
+          e,
+          TOOLS.map((program) => ({
+            label: t.inTerminal(t.programs[program]),
+            icon: program,
+            run: () => start(program),
+          })),
+        )
+      }
+    >
+      {tabs.length === 0 && t.toolsInTerminal}
+      <Icon name="down" size={13} />
+    </button>
+  )
+
   return (
     <div className="terminals panel" role="region" aria-label={t.terminals}>
       {tabs.length === 0 ? (
         <div className="launch">
           <p>{t.noTerminals}</p>
           <div className="launchers">
-            {PROGRAMS.map((program) => (
-              <button key={program} className={`launcher ${program}`} onClick={() => start(program)}>
-                <span className="tool">
-                  <Icon name={program} size={22} />
-                </span>
-                {t.programs[program]}
-              </button>
-            ))}
+            <button className="launcher shell" onClick={() => start('shell')}>
+              <span className="tool">
+                <Icon name="shell" size={22} />
+              </span>
+              {t.programs.shell}
+            </button>
           </div>
+          {more}
         </div>
       ) : (
         <div className="terminal-bar">
@@ -107,17 +130,11 @@ export function Terminals(props: {
             ))}
           </div>
           <div className="start" role="group" aria-label={t.startTool}>
-            {PROGRAMS.map((program) => (
-              <button
-                key={program}
-                className={program}
-                title={t.programs[program]}
-                onClick={() => start(program)}
-              >
-                <Icon name="plus" size={12} />
-                <span className="name">{t.programs[program]}</span>
-              </button>
-            ))}
+            <button className="shell" title={t.programs.shell} onClick={() => start('shell')}>
+              <Icon name="plus" size={12} />
+              <span className="name">{t.programs.shell}</span>
+            </button>
+            {more}
           </div>
         </div>
       )}

@@ -1,4 +1,4 @@
-import type { Conversation, FileChange } from './api'
+import type { Conversation, FileChange, Subscription } from './api'
 
 export type Shown =
   /** With `preview`, it starts as a page instead of its text. */
@@ -6,6 +6,8 @@ export type Shown =
   | { type: 'change'; change: FileChange }
   | { type: 'task'; id: number }
   | { type: 'conversation'; conversation: Conversation }
+  /** A new one. The number tells them apart. */
+  | { type: 'chat'; tool: Subscription; number: number }
 
 /** A tab that is not kept gives way to the next one, like in VS Code. */
 export type Tab = { key: string; item: Shown; kept: boolean }
@@ -26,6 +28,8 @@ export function keyOf(item: Shown): string {
       return `task ${item.id}`
     case 'conversation':
       return `conversation ${item.conversation.tool} ${item.conversation.id}`
+    case 'chat':
+      return `chat ${item.number}`
   }
 }
 
@@ -88,6 +92,17 @@ export function split(panes: Panes, at: number, key: string): Panes {
 }
 
 /** Closes what no longer exists. */
+/** On the side where `key` is not, which is made if there is only one. */
+export function openBeside(panes: Panes, key: string, item: Shown): Panes {
+  const at = panes.groups[panes.focus]?.current === key ? panes.focus : 0
+  const other = at === 0 ? 1 : 0
+  const id = panes.groups[at]?.id === 0 ? 1 : 0
+  const groups = panes.groups[other]
+    ? panes.groups
+    : [...panes.groups, { id, tabs: [], current: '' } satisfies Group]
+  return open({ groups, focus: other }, item)
+}
+
 export function forget(panes: Panes, item: Shown): Panes {
   const key = keyOf(item)
   return panes.groups.reduceRight(
