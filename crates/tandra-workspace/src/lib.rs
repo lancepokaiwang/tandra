@@ -1,10 +1,16 @@
 //! What the desktop app does inside a project folder, without any UI code.
 
+mod editor;
 mod files;
 mod git;
+mod terminal;
 
+#[cfg(windows)]
+use editor::find_in_path;
+pub use editor::open_in_vscode;
 pub use files::{Entry, Preview, list_dir, preview, resolve};
 pub use git::{ChangeKind, Diff, FileChange, GitStatus, git_diff, git_status};
+pub use terminal::{Program, TerminalEvent, Terminals};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -14,6 +20,10 @@ pub enum Error {
     NotFound,
     #[error("git: {0}")]
     Git(String),
+    #[error("{0}")]
+    Terminal(String),
+    #[error("{0}")]
+    Editor(String),
     #[error("{0}")]
     Io(std::io::Error),
 }
@@ -25,6 +35,8 @@ impl Error {
             Error::Outside => "outside",
             Error::NotFound => "not_found",
             Error::Git(_) => "git",
+            Error::Terminal(_) => "terminal",
+            Error::Editor(_) => "editor",
             Error::Io(_) => "io",
         }
     }
