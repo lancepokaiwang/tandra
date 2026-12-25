@@ -3457,11 +3457,22 @@ dependencies = [
  "serde",
  "serde_json",
  "tandra-core",
+ "tandra-history",
  "tandra-workspace",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",
  "tauri-plugin-dialog",
+ "tempfile",
+]
+
+[[package]]
+name = "tandra-history"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

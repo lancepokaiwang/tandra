@@ -6,6 +6,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
 use tandra_core::{Activity, Project, Store, TaskWithHandoff};
+use tandra_history::{Conversation, History, Homes, Tool};
 use tandra_workspace::{
     Diff, Entry, GitStatus, Limit, Preview, Program, TerminalEvent, Terminals, git_diff,
     git_status, list_dir, open_in_vscode, preview, show_in_file_manager, usage,
@@ -59,11 +60,16 @@ pub struct App {
     /// A store that cannot be opened is reported in the window.
     store: Result<Mutex<Store>>,
     pub terminals: Terminals,
+    history: History,
 }
 
 impl App {
     pub fn new(store: tandra_core::Result<Store>) -> Self {
-        Self { store: store.map(Mutex::new).map_err(Into::into), terminals: Terminals::default() }
+        Self {
+            store: store.map(Mutex::new).map_err(Into::into),
+            terminals: Terminals::default(),
+            history: History::new(Homes::of_user()),
+        }
     }
 
     fn store(&self) -> Result<MutexGuard<'_, Store>> {
@@ -125,6 +131,25 @@ pub fn recent_activity(app: State<App>) -> Result<Vec<Activity>> {
     Ok(app.store()?.activity(30)?)
 }
 
+/// One tool that cannot be read does not hide the others.
+#[derive(Debug, Serialize)]
+pub struct Conversations {
+    tool: Tool,
+    conversations: Vec<Conversation>,
+    error: Option<String>,
+}
+
+#[tauri::command(async)]
+pub fn project_conversations(app: State<App>, project_id: i64) -> Result<Vec<Conversations>> {
+    let root = app.root(project_id)?;
+    let tools = [Tool::Claude, Tool::Codex, Tool::Antigravity];
+    let read = |tool| match app.history.list(tool, &root) {
+        Ok(conversations) => Conversations { tool, conversations, error: None },
+        Err(e) => Conversations { tool, conversations: Vec::new(), error: Some(e) },
+    };
+    Ok(tools.map(read).into())
+}
+
 /// How much of a subscription is used.
 #[tauri::command(async)]
 pub fn subscription_usage(handle: AppHandle, program: Program) -> Result<Vec<Limit>> {
@@ -182,12 +207,13 @@ pub fn terminal_open(
     app: State<App>,
     project_id: i64,
     program: Program,
+    resume: Option<String>,
     cols: u16,
     rows: u16,
     events: Channel<InvokeResponseBody>,
 ) -> Result<u32> {
     let root = app.root(project_id)?;
-    Ok(app.terminals.open(&root, program, cols, rows, move |event| {
+    Ok(app.terminals.open(&root, program, resume.as_deref(), (cols, rows), move |event| {
         // Sending fails only when the window is gone.
         let _ = events.send(match event {
             TerminalEvent::Output(bytes) => InvokeResponseBody::Raw(bytes),

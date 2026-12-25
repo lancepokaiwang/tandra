@@ -18,7 +18,7 @@ impl<'a> Screen<'a> {
     fn open(terminals: &'a Terminals, root: &Path) -> Self {
         let (tx, events) = channel();
         let id = terminals
-            .open(root, Program::Shell, 250, 30, move |e| {
+            .open(root, Program::Shell, None, (250, 30), move |e| {
                 let _ = tx.send(e);
             })
             .unwrap();
@@ -124,6 +124,6 @@ fn unknown_session_is_an_error() {
 fn a_missing_folder_is_not_found() {
     let dir = tempfile::tempdir().unwrap();
     let opened =
-        Terminals::default().open(&dir.path().join("gone"), Program::Shell, 80, 24, |_| {});
+        Terminals::default().open(&dir.path().join("gone"), Program::Shell, None, (80, 24), |_| {});
     assert_eq!(opened.map_err(|e| e.code()), Err("not_found"));
 }

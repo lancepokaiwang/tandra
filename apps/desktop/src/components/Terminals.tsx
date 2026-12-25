@@ -2,7 +2,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { type ITheme, Terminal as Xterm } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { useEffect, useRef, useState } from 'react'
-import { copyText, openTerminal, pasteText, type Program } from '../api'
+import { type Conversation, copyText, openTerminal, pasteText, type Program } from '../api'
 import { useSlider } from '../hooks'
 import { describeError, useTexts } from '../i18n'
 import { useDark, useSettings } from '../settings'
@@ -11,11 +11,13 @@ import { useMenu } from './Menu'
 
 const PROGRAMS: Program[] = ['claude', 'codex', 'antigravity', 'shell']
 
-type Tab = { key: number; program: Program; ended: boolean }
+type Tab = { key: number; program: Program; resume?: string; ended: boolean }
 
 export function Terminals(props: {
   projectId: number
   active: boolean
+  /** A conversation to go on with, chosen outside of this panel. */
+  resume: { conversation: Conversation } | undefined
   /** Gets the number of programs that run now. */
   onLive: (count: number) => void
 }) {
@@ -26,9 +28,9 @@ export function Terminals(props: {
   const [current, setCurrent] = useState(0)
   const nextKey = useRef(1)
 
-  const start = (program: Program) => {
+  const start = (program: Program, resume?: string) => {
     const key = nextKey.current++
-    setTabs((all) => [...all, { key, program, ended: false }])
+    setTabs((all) => [...all, { key, program, resume, ended: false }])
     setCurrent(key)
   }
   const close = (key: number) => {
@@ -50,6 +52,17 @@ export function Terminals(props: {
     const tab = slider.current?.querySelector('[data-current]')
     tab?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [current, slider])
+
+  const { resume } = props
+  useEffect(() => {
+    if (!resume) return
+    const { tool, id } = resume.conversation
+    // Two programs in the same conversation would get in each other's way.
+    const open = tabs.find((tab) => tab.program === tool && tab.resume === id && !tab.ended)
+    if (open) setCurrent(open.key)
+    else start(tool, id)
+    // Only a new request counts, not a change of the tabs.
+  }, [resume])
 
   const running = tabs.filter((tab) => !tab.ended).length
   useEffect(() => onLive(running), [onLive, running])
@@ -113,6 +126,7 @@ export function Terminals(props: {
           key={tab.key}
           projectId={projectId}
           program={tab.program}
+          resume={tab.resume}
           visible={active && tab.key === current}
           onEnd={() => end(tab.key)}
         />
@@ -124,6 +138,7 @@ export function Terminals(props: {
 function Screen(props: {
   projectId: number
   program: Program
+  resume: string | undefined
   visible: boolean
   onEnd: () => void
 }) {
@@ -159,6 +174,7 @@ function Screen(props: {
     const terminal = openTerminal(
       props.projectId,
       props.program,
+      props.resume,
       { cols: xterm.cols, rows: xterm.rows },
       (bytes) => {
         if (!closed) xterm.write(bytes)
@@ -201,7 +217,7 @@ function Screen(props: {
       xterm.dispose()
     }
     // The other values change a running terminal below, without a new one.
-  }, [props.projectId, props.program])
+  }, [props.projectId, props.program, props.resume])
 
   useEffect(() => {
     const { options } = screen.current!

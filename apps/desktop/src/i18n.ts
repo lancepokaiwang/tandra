@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { Agent, ChangeKind, Limit, Program, Task } from './api'
+import type { Agent, ChangeKind, Conversation, Limit, Program, Task } from './api'
 
 const en = {
   locale: 'en',
@@ -34,6 +34,22 @@ const en = {
     done: 'Finished',
   } satisfies Record<Task['status'], string>,
   decided: 'Decision',
+  conversations: 'Chats',
+  noConversations: 'No conversations in this folder yet.',
+  untitled: 'Untitled',
+  lastActive: (ago: string) => `Last active ${ago}`,
+  origins: {
+    terminal: 'Terminal',
+    vscode: 'VS Code',
+    desktop: 'Desktop app',
+    app_or_editor: 'Desktop app or editor',
+    unknown: '',
+  } satisfies Record<Conversation['origin'], string>,
+  resume: 'Continue in the terminal',
+  importFirst:
+    'This one was started in the Antigravity app. To continue here, start Antigravity, type /resume and look under "Other".',
+  historyFailed: (name: string, detail: string) =>
+    `The conversations of ${name} could not be read. Its format may have changed. (${detail})`,
   usage: 'Usage limits',
   refreshUsage: (name: string) => `Update ${name}`,
   usageOnRequest: 'Updated only when you ask.',
@@ -165,6 +181,21 @@ const zhTW: Texts = {
   created: '新任務',
   statusChanged: { todo: '回到待辦', in_progress: '開始進行', waiting: '等你處理', done: '完成' },
   decided: '決定',
+  conversations: '對話',
+  noConversations: '這個資料夾還沒有對話。',
+  untitled: '沒有標題',
+  lastActive: (ago) => `最後活動 ${ago}`,
+  origins: {
+    terminal: '終端機',
+    vscode: 'VS Code',
+    desktop: '桌面版',
+    app_or_editor: '桌面版或編輯器',
+    unknown: '',
+  },
+  resume: '在終端機接續',
+  importFirst:
+    '這個對話是在 Antigravity 桌面版開始的。要在這裡接續，請啟動 Antigravity，輸入 /resume，再到「Other」分頁選它。',
+  historyFailed: (name, detail) => `無法讀取 ${name} 的對話，可能是紀錄格式改了。（${detail}）`,
   usage: '用量限制',
   refreshUsage: (name) => `更新 ${name}`,
   usageOnRequest: '只在你按更新時查詢。',
@@ -264,8 +295,8 @@ export function detectLanguage(languages: readonly string[]): Language {
 }
 
 /** For example "5 minutes ago". */
-export function timeAgo(at: string, t: Texts): string {
-  const minutes = Math.max(0, Math.round((Date.now() - Date.parse(at)) / 60_000))
+export function timeAgo(at: string | number, t: Texts): string {
+  const minutes = Math.max(0, Math.round((Date.now() - new Date(at).getTime()) / 60_000))
   const format = new Intl.RelativeTimeFormat(t.locale, { numeric: 'auto' })
   if (minutes < 60) return format.format(-minutes, 'minute')
   if (minutes < 60 * 24) return format.format(-Math.round(minutes / 60), 'hour')

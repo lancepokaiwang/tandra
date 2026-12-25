@@ -1,8 +1,9 @@
 import { type KeyboardEvent, type MouseEvent, type PointerEvent, useCallback, useEffect, useState } from 'react'
-import { copyText, type FileChange, listTasks, openInVscode, type Project, readChanges } from '../api'
+import { type Conversation, copyText, type FileChange, listTasks, openInVscode, type Project, readChanges } from '../api'
 import { useLoaded, useRefresh, useSlider } from '../hooks'
 import { useTexts } from '../i18n'
 import { Changes } from './Changes'
+import { Conversations, ConversationView } from './Conversations'
 import { FileTree } from './FileTree'
 import { Icon } from './Icon'
 import { type MenuItem, useMenu, usePathItems } from './Menu'
@@ -14,6 +15,7 @@ type Shown =
   | { type: 'file'; path: string }
   | { type: 'change'; change: FileChange }
   | { type: 'task'; id: number }
+  | { type: 'conversation'; conversation: Conversation }
 
 export function ProjectView(props: {
   project: Project
@@ -27,8 +29,10 @@ export function ProjectView(props: {
 }) {
   const { project, active, target, browse, onLive, onError } = props
   const t = useTexts()
-  const [tab, setTab] = useState<'files' | 'changes' | 'tasks'>('files')
+  const [tab, setTab] = useState<'files' | 'changes' | 'tasks' | 'conversations'>('files')
   const [shown, setShown] = useState<Shown>()
+  /** The conversation to go on with. A new object for each click. */
+  const [resume, setResume] = useState<{ conversation: Conversation }>()
   const [height, setHeight] = useState(300)
   /** The refresh icon turns once for each click. */
   const [turns, setTurns] = useState(0)
@@ -65,7 +69,7 @@ export function ProjectView(props: {
       disabled: !text,
       run: () => copyText(text),
     }
-    if (shown.type === 'task') return openMenu(e, [copy])
+    if (shown.type === 'task' || shown.type === 'conversation') return openMenu(e, [copy])
     const { path } = shown.type === 'file' ? shown : shown.change
     const exists = shown.type === 'file' || shown.change.kind !== 'deleted'
     openMenu(e, [copy, ...pathItems(project, path, exists)])
@@ -148,6 +152,13 @@ export function ProjectView(props: {
               )}
             </button>
             <button
+              aria-pressed={tab === 'conversations'}
+              data-current={tab === 'conversations' ? '' : undefined}
+              onClick={() => setTab('conversations')}
+            >
+              {t.conversations}
+            </button>
+            <button
               className="refresh"
               aria-label={t.refresh}
               title={t.refresh}
@@ -184,6 +195,16 @@ export function ProjectView(props: {
               onOpen={(id) => setShown({ type: 'task', id })}
             />
           </div>
+          {tab === 'conversations' && (
+            <div className="scroll">
+              <Conversations
+                projectId={project.id}
+                refresh={refresh}
+                selected={shown?.type === 'conversation' ? shown.conversation : undefined}
+                onOpen={(conversation) => setShown({ type: 'conversation', conversation })}
+              />
+            </div>
+          )}
         </div>
         <div className="preview panel" onContextMenu={previewMenu}>
           {!shown && (
@@ -193,6 +214,13 @@ export function ProjectView(props: {
             </div>
           )}
           {shownTask && <TaskView key={shownTask.id} task={shownTask} />}
+          {shown?.type === 'conversation' && (
+            <ConversationView
+              key={shown.conversation.id}
+              conversation={shown.conversation}
+              onResume={(conversation) => setResume({ conversation })}
+            />
+          )}
           {shown?.type === 'file' && (
             <FileView key={shown.path} projectId={project.id} path={shown.path} refresh={refresh} />
           )}
@@ -215,7 +243,7 @@ export function ProjectView(props: {
         onPointerMove={drag}
         onKeyDown={arrows}
       />
-      <Terminals projectId={project.id} active={active} onLive={live} />
+      <Terminals projectId={project.id} active={active} resume={resume} onLive={live} />
     </section>
   )
 }

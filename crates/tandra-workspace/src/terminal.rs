@@ -56,15 +56,19 @@ impl Terminals {
         &self,
         root: &Path,
         program: Program,
-        cols: u16,
-        rows: u16,
+        resume: Option<&str>,
+        (cols, rows): (u16, u16),
         on_event: impl Fn(TerminalEvent) + Send + 'static,
     ) -> Result<u32> {
         // Without this check the program would start in the home folder.
         if !root.is_dir() {
             return Err(Error::NotFound);
         }
-        self.start(command(program, root)?, root, cols, rows, on_event)
+        let args = match resume {
+            Some(id) => resume_args(program, id)?,
+            None => Vec::new(),
+        };
+        self.start(command(program, &args, root)?, root, cols, rows, on_event)
     }
 
     fn start(
@@ -227,7 +231,7 @@ pub(crate) fn search_path() -> std::ffi::OsString {
 }
 
 #[cfg(windows)]
-fn command(program: Program, root: &Path) -> Result<CommandBuilder> {
+fn command(program: Program, args: &[&str], root: &Path) -> Result<CommandBuilder> {
     let path = search_path();
     let Some(name) = cli_name(program) else {
         let shell = crate::find_in(&path, &["pwsh.exe"]);
@@ -235,7 +239,9 @@ fn command(program: Program, root: &Path) -> Result<CommandBuilder> {
         command.arg("-NoLogo");
         return Ok(command);
     };
-    cli_command(&path, name, root)
+    let mut command = cli_command(&path, name, root)?;
+    command.args(args);
+    Ok(command)
 }
 
 #[cfg(windows)]
@@ -281,16 +287,32 @@ pub(crate) fn std_command(file: &Path) -> std::process::Command {
 /// A login shell knows the user's PATH even if the app was started from the
 /// Dock or a menu.
 #[cfg(unix)]
-fn command(program: Program, _root: &Path) -> Result<CommandBuilder> {
+fn command(program: Program, args: &[&str], _root: &Path) -> Result<CommandBuilder> {
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
     let mut command = CommandBuilder::new(shell);
     command.args(["-l", "-i"]);
     if let Some(name) = cli_name(program) {
-        command.args(["-c", &format!("exec {name}")]);
+        let line = [&["exec", name], args].concat().join(" ");
+        command.args(["-c", &line]);
     }
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
     Ok(command)
+}
+
+/// How each tool goes on with an earlier conversation. The id reaches a shell,
+/// so it may only hold harmless characters.
+fn resume_args(program: Program, id: &str) -> Result<Vec<&str>> {
+    let harmless = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    if id.is_empty() || id.starts_with('-') || !id.chars().all(harmless) {
+        return Err(Error::Terminal("this conversation has an unknown kind of id".into()));
+    }
+    match program {
+        Program::Claude => Ok(vec!["--resume", id]),
+        Program::Codex => Ok(vec!["resume", id]),
+        Program::Antigravity => Ok(vec!["--conversation", id]),
+        Program::Shell => Err(Error::Terminal("a shell has no conversations".into())),
+    }
 }
 
 fn ended() -> Error {
@@ -308,6 +330,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_id_cannot_add_other_arguments_or_commands() {
+        assert_eq!(resume_args(Program::Codex, "0a-B_1").unwrap(), ["resume", "0a-B_1"]);
+        for id in ["", "-p", "a b", "a&calc", "a;b", "$(x)", "%PATH%", "a\nb", "\"a"] {
+            assert!(resume_args(Program::Claude, id).is_err(), "{id}");
+        }
+        assert!(resume_args(Program::Shell, "a").is_err());
+    }
 
     #[test]
     fn a_job_that_never_stops_printing_cannot_hold_the_end_back() {

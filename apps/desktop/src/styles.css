@@ -1487,3 +1487,20 @@ header h2 {
 .subscription .full b {
   color: var(--red);
 }
+
+.conversations small {
+  margin-left: auto;
+}
+.conversations .by {
+  display: inline-flex;
+  flex: none;
+}
+.conversations .claude {
+  color: light-dark(#b4532a, #e59b78);
+}
+.conversations .codex {
+  color: var(--accent);
+}
+.conversations .antigravity {
+  color: var(--blue);
+}

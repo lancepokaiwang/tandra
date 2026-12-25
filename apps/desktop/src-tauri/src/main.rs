@@ -23,6 +23,7 @@ fn main() {
             commands::projects,
             commands::open_tasks,
             commands::project_tasks,
+            commands::project_conversations,
             commands::recent_activity,
             commands::subscription_usage,
             commands::add_project,

@@ -23,6 +23,11 @@ beforeEach(() => {
       path === '' ? [entry('src', true), entry(`only-in-${projectId}.md`)] : [entry('src/main.rs')],
     open_tasks: () => [],
     project_tasks: () => [],
+    project_conversations: () => [],
+    terminal_open: () => 1,
+    terminal_resize: () => null,
+    terminal_write: () => null,
+    terminal_close: () => null,
     recent_activity: () => [],
     subscription_usage: () => [],
     project_changes: () => ({ branch: 'main', changes: [] }),
@@ -539,4 +544,59 @@ test('an old answer stays on screen when an update fails', async () => {
   await click('更新 Claude Code')
   expect(await card.findByText(/^無法取得用量。.*offline/)).toBeTruthy()
   expect(card.getByText('已用 5%')).toBeTruthy()
+})
+
+const chat = (tool: string, id: string, title: string | null, at: number, more = {}) => ({
+  tool, id, title, at, origin: 'terminal', resumable: true, ...more,
+})
+
+test('a project lists the conversations with all tools, newest first', async () => {
+  answers.project_conversations = () => [
+    { tool: 'claude', conversations: [chat('claude', 'a', 'Older', 1000)], error: null },
+    { tool: 'codex', conversations: [], error: 'no such table' },
+    { tool: 'antigravity', conversations: [chat('antigravity', 'b', null, 2000)], error: null },
+  ]
+  render(<App />)
+  await openProject('one')
+  expect(calls.some(([c]) => c === 'project_conversations')).toBe(false)
+  await click('對話')
+  const list = within(await screen.findByRole('list', { name: '對話' }))
+  const rows = list.getAllByRole('button').map((b) => b.textContent)
+  expect(rows[0]).toContain('沒有標題')
+  expect(rows[1]).toContain('Older')
+  expect(screen.getByRole('alert').textContent).toMatch(/無法讀取 Codex 的對話.*no such table/)
+})
+
+test('a conversation goes on in a terminal, and only once', async () => {
+  answers.project_conversations = () => [
+    { tool: 'codex', conversations: [chat('codex', 'id-1', 'Fix it', 1000)], error: null },
+  ]
+  render(<App />)
+  await openProject('one')
+  await click('對話')
+  await click(/Fix it/)
+  // Only looking at it starts nothing.
+  expect(calls.some(([c]) => c === 'terminal_open')).toBe(false)
+  await click('在終端機接續')
+  const opened = () => calls.filter(([c]) => c === 'terminal_open').map(([, a]) => a)
+  await waitFor(() => expect(opened()).toHaveLength(1))
+  expect(opened()[0]).toMatchObject({ projectId: 1, program: 'codex', resume: 'id-1' })
+  await click('在終端機接續')
+  expect(opened()).toHaveLength(1)
+})
+
+test('a conversation that has to be imported first says how', async () => {
+  answers.project_conversations = () => [
+    {
+      tool: 'antigravity',
+      conversations: [chat('antigravity', 'x', 'App', 1000, { origin: 'desktop', resumable: false })],
+      error: null,
+    },
+  ]
+  render(<App />)
+  await openProject('one')
+  await click('對話')
+  await click(/App/)
+  expect(await screen.findByText(/輸入 \/resume/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '在終端機接續' })).toBeNull()
 })

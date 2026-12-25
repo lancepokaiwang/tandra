@@ -67,6 +67,21 @@ export type Limit = {
   resets_at: number | string | null
 }
 
+export type Conversation = {
+  tool: Subscription
+  id: string
+  title: string | null
+  /** Milliseconds since 1970. */
+  at: number
+  origin: 'terminal' | 'vscode' | 'desktop' | 'app_or_editor' | 'unknown'
+  resumable: boolean
+}
+export type Conversations = {
+  tool: Subscription
+  conversations: Conversation[]
+  error: string | null
+}
+
 export const listProjects = () => invoke<Project[]>('projects')
 
 /** Tasks of all projects that are not done. */
@@ -74,6 +89,10 @@ export const listOpenTasks = () => invoke<Task[]>('open_tasks')
 
 /** Done tasks included. */
 export const listTasks = (projectId: number) => invoke<Task[]>('project_tasks', { projectId })
+
+/** Past conversations with each tool in this project. */
+export const listConversations = (projectId: number) =>
+  invoke<Conversations[]>('project_conversations', { projectId })
 
 export const listActivity = () => invoke<Activity[]>('recent_activity')
 
@@ -129,6 +148,8 @@ export type Terminal = {
 export function openTerminal(
   projectId: number,
   program: Program,
+  /** The id of an earlier conversation to go on with. */
+  resume: string | undefined,
   size: { cols: number; rows: number },
   onOutput: (bytes: Uint8Array) => void,
   onExit: (code: number | null) => void,
@@ -137,7 +158,7 @@ export function openTerminal(
     if (event instanceof ArrayBuffer) onOutput(new Uint8Array(event))
     else onExit(event.exit)
   })
-  const opened = invoke<number>('terminal_open', { projectId, program, ...size, events })
+  const opened = invoke<number>('terminal_open', { projectId, program, resume, ...size, events })
   // Each call waits for the one before, so that keys arrive in order. A
   // terminal that has just ended refuses calls, and that needs no message.
   let last: Promise<unknown> = opened.catch(() => {})
