@@ -2,7 +2,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { type ITheme, Terminal as Xterm } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { useEffect, useRef, useState } from 'react'
-import { openTerminal, type Program, type Terminal } from '../api'
+import { openTerminal, type Program } from '../api'
 import { describeError, useTexts } from '../i18n'
 
 const PROGRAMS: Program[] = ['claude', 'codex', 'antigravity', 'shell']
@@ -112,9 +112,8 @@ function Screen(props: {
     }
     dark.addEventListener('change', recolor)
 
-    let terminal: Terminal | undefined
     let closed = false
-    openTerminal(
+    const terminal = openTerminal(
       props.projectId,
       props.program,
       { cols: xterm.cols, rows: xterm.rows },
@@ -127,21 +126,17 @@ function Screen(props: {
         xterm.write(`\x1b[0m\r\n${latest.current.t.terminalEnded(code)}\r\n`)
         latest.current.onEnd()
       },
-    ).then(
-      (opened) => {
-        if (closed) return opened.close()
-        terminal = opened
-        // The size may have changed while the program started.
-        opened.resize(xterm.cols, xterm.rows)
-      },
-      (e) => {
-        if (closed) return
-        setError(e)
-        latest.current.onEnd()
-      },
     )
-    xterm.onData((data) => terminal?.write(data))
-    xterm.onResize(({ cols, rows }) => terminal?.resize(cols, rows))
+    terminal.opened.catch((e) => {
+      if (closed) return
+      setError(e)
+      latest.current.onEnd()
+    })
+    xterm.onData((data) => terminal.write(data))
+    xterm.onResize(({ cols, rows }) => terminal.resize(cols, rows))
+    // With nothing selected, the next Ctrl+C interrupts the program again.
+    const deselect = () => setTimeout(() => xterm.clearSelection())
+    holder.addEventListener('copy', deselect)
 
     const observer = new ResizeObserver(() => {
       // A hidden terminal has no size, and keeps the one it had.
@@ -152,7 +147,7 @@ function Screen(props: {
       closed = true
       observer.disconnect()
       dark.removeEventListener('change', recolor)
-      terminal?.close()
+      terminal.close()
       xterm.dispose()
     }
   }, [props.projectId, props.program])

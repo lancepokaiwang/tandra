@@ -13,6 +13,7 @@ const en = {
   noRepo: 'This project does not use git.',
   noChanges: 'No changes since the last commit.',
   noBranch: 'no branch',
+  nestedRepo: 'This folder is a git repository of its own. Add it as a project to see its changes.',
   emptyFolder: 'Empty',
   chooseFile: 'Choose a file to see it here.',
   binary: (size: string) => `This is not a text file (${size}).`,
@@ -37,6 +38,7 @@ const en = {
     renamed: 'Renamed',
     untracked: 'New',
     conflicted: 'Conflict',
+    repository: 'Repo',
   } satisfies Record<ChangeKind, string>,
   errors: {
     outside: () => 'This path is outside the project folder.',
@@ -68,6 +70,7 @@ const zhTW: Texts = {
   noRepo: '這個專案沒有使用 git。',
   noChanges: '上次 commit 之後沒有變更。',
   noBranch: '沒有分支',
+  nestedRepo: '這個資料夾有自己的 git repo。要看它的變更，請把它新增為專案。',
   emptyFolder: '空的',
   chooseFile: '選一個檔案，內容會顯示在這裡。',
   binary: (size) => `這不是文字檔（${size}）。`,
@@ -86,6 +89,7 @@ const zhTW: Texts = {
     renamed: '改名',
     untracked: '新檔案',
     conflicted: '衝突',
+    repository: 'Repo',
   },
   errors: {
     outside: () => '這個路徑在專案資料夾之外。',

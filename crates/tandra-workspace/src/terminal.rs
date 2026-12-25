@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::Deserialize;
@@ -64,7 +64,17 @@ impl Terminals {
         if !root.is_dir() {
             return Err(Error::NotFound);
         }
-        let mut command = command(program, root)?;
+        self.start(command(program, root)?, root, cols, rows, on_event)
+    }
+
+    fn start(
+        &self,
+        mut command: CommandBuilder,
+        root: &Path,
+        cols: u16,
+        rows: u16,
+        on_event: impl Fn(TerminalEvent) + Send + 'static,
+    ) -> Result<u32> {
         command.cwd(root);
         let pty = native_pty_system().openpty(size(cols, rows)).map_err(failed)?;
         let child = pty.slave.spawn_command(command).map_err(failed)?;
@@ -88,9 +98,7 @@ impl Terminals {
                 // Windows only ends the output once the terminal is gone.
                 let gone = lock(&master).take();
                 drop(gone);
-                while let Ok(bytes) = output.recv_timeout(DRAIN) {
-                    on_event(TerminalEvent::Output(bytes));
-                }
+                drain(&output, DRAIN, &on_event);
                 on_event(TerminalEvent::Exit(code));
             }
         });
@@ -162,6 +170,18 @@ fn follow(
     }
 }
 
+/// Passes on what is left. A job that outlives the program may keep printing,
+/// so this stops after `limit`.
+fn drain(output: &Receiver<Vec<u8>>, limit: Duration, on_event: &impl Fn(TerminalEvent)) {
+    let end = Instant::now() + limit;
+    while let Ok(bytes) = output.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        on_event(TerminalEvent::Output(bytes));
+        if Instant::now() >= end {
+            break;
+        }
+    }
+}
+
 fn read_all(mut reader: Box<dyn Read + Send>) -> Receiver<Vec<u8>> {
     let (tx, rx) = channel();
     thread::spawn(move || {
@@ -202,21 +222,38 @@ fn cli_name(program: Program) -> Option<&'static str> {
 
 #[cfg(windows)]
 fn command(program: Program, root: &Path) -> Result<CommandBuilder> {
+    // Includes changes to PATH since this app was started.
+    let path = CommandBuilder::new("").get_env("PATH").map(ToOwned::to_owned).unwrap_or_default();
     let Some(name) = cli_name(program) else {
-        let shell = crate::find_in_path("pwsh.exe").unwrap_or_else(|| "powershell.exe".into());
-        let mut command = CommandBuilder::new(shell);
+        let shell = crate::find_in(&path, &["pwsh.exe"]);
+        let mut command = CommandBuilder::new(shell.unwrap_or_else(|| "powershell.exe".into()));
         command.arg("-NoLogo");
         return Ok(command);
     };
+    cli_command(&path, name, root)
+}
+
+#[cfg(windows)]
+fn cli_command(path: &std::ffi::OsStr, name: &str, root: &Path) -> Result<CommandBuilder> {
+    // Starts the full path, so that a program with this name inside the project
+    // is never used. npm installs `.cmd` files.
+    let file = crate::find_in(path, &[&format!("{name}.exe"), &format!("{name}.cmd")])
+        .ok_or_else(|| Error::Terminal(format!("`{name}` was not found in PATH")))?;
+    if file.extension().is_none_or(|e| e != "cmd") {
+        return Ok(CommandBuilder::new(file));
+    }
     // cmd would silently move to the Windows folder.
     if root.as_os_str().to_string_lossy().starts_with(r"\\") {
         return Err(Error::Terminal("network folders are not supported".into()));
     }
-    // cmd finds both `.exe` files and the `.cmd` files that npm installs.
+    // cmd drops quotes from its own command line if the path contains `&` or
+    // brackets, but it keeps those that come from a variable.
+    let mut quoted = std::ffi::OsString::from("\"");
+    quoted.push(file);
+    quoted.push("\"");
     let mut command = CommandBuilder::new("cmd.exe");
-    command.args(["/D", "/C", name]);
-    // Never pick a program with that name from the project itself.
-    command.env("NoDefaultCurrentDirectoryInExePath", "1");
+    command.args(["/D", "/C", "%TANDRA_CLI%"]);
+    command.env("TANDRA_CLI", quoted);
     Ok(command)
 }
 
@@ -245,4 +282,58 @@ fn failed(e: impl std::fmt::Display) -> Error {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_job_that_never_stops_printing_cannot_hold_the_end_back() {
+        let (tx, rx) = channel();
+        thread::spawn(move || {
+            while tx.send(vec![b'x']).is_ok() {
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let start = Instant::now();
+        drain(&rx, Duration::from_millis(100), &|_| {
+            assert!(start.elapsed() < Duration::from_secs(5), "still waiting")
+        });
+        assert!(start.elapsed() >= Duration::from_millis(100));
+    }
+
+    /// Uses a made-up name, because PATH also comes from the registry and a test
+    /// must never start the real tools.
+    #[cfg(windows)]
+    #[test]
+    fn starts_the_installed_script_and_not_one_from_the_project() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let (tools, root) = (dir.path().join("my tools (x) & more"), dir.path().join("project"));
+        fs::create_dir(&tools).unwrap();
+        fs::create_dir(&root).unwrap();
+        fs::write(tools.join("made-up.cmd"), "@echo installed\r\n@call build.bat\r\n").unwrap();
+        fs::write(root.join("made-up.cmd"), "@echo planted\r\n").unwrap();
+        fs::write(root.join("build.bat"), "@echo built\r\n").unwrap();
+
+        let mut command = cli_command(tools.as_os_str(), "made-up", &root).unwrap();
+        // The shell that runs the tests may have set this.
+        command.env_remove("NoDefaultCurrentDirectoryInExePath");
+        let terminals = Terminals::default();
+        let (tx, rx) = channel();
+        let id = terminals.start(command, &root, 200, 30, move |e| drop(tx.send(e))).unwrap();
+        let mut text = String::new();
+        while let TerminalEvent::Output(bytes) =
+            rx.recv_timeout(Duration::from_secs(20)).expect("no end")
+        {
+            text.push_str(&String::from_utf8_lossy(&bytes));
+            let _ = terminals.write(id, b"\x1b[1;1R");
+        }
+        assert!(text.contains("installed") && text.contains("built"), "{text}");
+        assert!(!text.contains("planted"), "{text}");
+
+        let missing = cli_command(tools.as_os_str(), "other", &root);
+        assert_eq!(missing.map(|_| ()).map_err(|e| e.code()), Err("terminal"));
+    }
 }

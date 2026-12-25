@@ -23,7 +23,7 @@ export function Changes(props: {
       {value.changes.map((change) => {
         const slash = change.path.lastIndexOf('/')
         return (
-          <li key={change.path}>
+          <li key={`${change.kind} ${change.path}`}>
             <button
               className="row"
               title={change.old_path ? `${change.old_path} → ${change.path}` : change.path}

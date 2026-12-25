@@ -193,3 +193,41 @@ fn repo_settings_cannot_run_programs() {
     assert!(git_diff(p, "a.txt", None).unwrap().text.contains("+two"));
     assert!(!marker.exists());
 }
+
+/// A partial clone fetches missing objects, with a command from its settings.
+#[test]
+fn missing_objects_are_not_fetched() {
+    let dir = repo();
+    let p = dir.path();
+    fs::write(p.join("a.txt"), "one\n").unwrap();
+    commit_all(p);
+    let out = Command::new("git").current_dir(p).args(["rev-parse", "HEAD:a.txt"]).output();
+    let hash = String::from_utf8(out.unwrap().stdout).unwrap();
+    let object = p.join(".git/objects").join(&hash[..2]).join(hash[2..].trim());
+    // Git makes objects read-only, and Windows does not delete such files.
+    fs::rename(object, p.join(".git/moved-away")).unwrap();
+    fs::write(p.join("a.txt"), "two\n").unwrap();
+    let marker = p.join("marker");
+    let script = format!("touch '{}' #", marker.to_str().unwrap().replace('\\', "/"));
+    git(p, &["config", "core.repositoryFormatVersion", "1"]);
+    git(p, &["config", "extensions.partialClone", "origin"]);
+    git(p, &["config", "remote.origin.url", "ssh://example.invalid/x"]);
+    git(p, &["config", "remote.origin.promisor", "true"]);
+    git(p, &["config", "core.sshCommand", &script]);
+    git_status(p).unwrap();
+    assert_eq!(git_diff(p, "a.txt", None).map_err(|e| e.code()), Err("git"));
+    assert!(!marker.exists());
+}
+
+#[test]
+fn a_nested_repo_is_not_a_changed_file() {
+    let dir = repo();
+    let nested = dir.path().join("trees").join("foo");
+    fs::create_dir_all(&nested).unwrap();
+    git(&nested, &["init", "-q"]);
+    fs::write(nested.join("a.txt"), "a\n").unwrap();
+    commit_all(&nested);
+    let changes = git_status(dir.path()).unwrap().unwrap().changes;
+    assert_eq!(changes, vec![change("trees/foo", ChangeKind::Repository)]);
+    assert_eq!(git_diff(dir.path(), "trees/foo", None).map_err(|e| e.code()), Err("git"));
+}

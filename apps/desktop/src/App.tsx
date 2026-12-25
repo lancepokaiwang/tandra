@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { addProject, listProjects, type Project } from './api'
 import { ProjectList } from './components/ProjectList'
 import { ProjectView } from './components/ProjectView'
@@ -17,7 +17,10 @@ export function App() {
   const [selected, setSelected] = useState<number>()
   // Projects that were opened once stay mounted, so their terminals go on.
   const [visited, setVisited] = useState<number[]>([])
-  const [error, setError] = useState<unknown>()
+  const [listError, setListError] = useState<unknown>()
+  const [addError, setAddError] = useState<unknown>()
+  // An answer counts only if nothing newer has happened since the question.
+  const version = useRef(0)
   const t = texts[language]
 
   useEffect(() => {
@@ -30,26 +33,37 @@ export function App() {
   }
 
   useEffect(() => {
-    const load = () => listProjects().then(setProjects, setError)
-    listProjects().then((list) => {
-      setProjects(list)
-      const first = list.find((p) => p.exists)
-      if (first) select(first.id)
-    }, setError)
+    let started = false
+    const load = async () => {
+      const asked = ++version.current
+      try {
+        const list = await listProjects()
+        if (asked !== version.current) return
+        setProjects(list)
+        setListError(undefined)
+        const first = list.find((p) => p.exists)
+        if (first && !started) select(first.id)
+        started = true
+      } catch (e) {
+        if (asked === version.current) setListError(e)
+      }
+    }
+    load()
     // Projects can also be added on the command line.
     window.addEventListener('focus', load)
     return () => window.removeEventListener('focus', load)
   }, [])
 
   const add = async () => {
-    setError(undefined)
+    setAddError(undefined)
     try {
       const project = await addProject()
       if (!project) return
+      version.current++
       setProjects((list = []) => [...list.filter((p) => p.id !== project.id), project])
       select(project.id)
     } catch (e) {
-      setError(e)
+      setAddError(e)
     }
   }
 
@@ -70,10 +84,13 @@ export function App() {
           onLanguage={changeLanguage}
         />
         <main>
-          {error !== undefined && (
-            <p role="alert" className="error">
-              {describeError(error, t)}
-            </p>
+          {[listError, addError].map(
+            (error, i) =>
+              error !== undefined && (
+                <p key={i} role="alert" className="error">
+                  {describeError(error, t)}
+                </p>
+              ),
           )}
           {projects?.length === 0 && <p className="hint">{t.noProjects}</p>}
           {projects

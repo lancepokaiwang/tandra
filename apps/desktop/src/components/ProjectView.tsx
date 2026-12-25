@@ -85,7 +85,10 @@ export function ProjectView({ project, active }: { project: Project; active: boo
           {shown?.type === 'file' && (
             <FileView projectId={project.id} path={shown.path} refresh={refresh} />
           )}
-          {shown?.type === 'change' && (
+          {shown?.type === 'change' && shown.change.kind === 'repository' && (
+            <p className="hint">{t.nestedRepo}</p>
+          )}
+          {shown?.type === 'change' && shown.change.kind !== 'repository' && (
             <DiffView projectId={project.id} change={shown.change} refresh={refresh} />
           )}
         </div>

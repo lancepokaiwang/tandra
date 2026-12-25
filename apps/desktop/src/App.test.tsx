@@ -124,3 +124,56 @@ test('without projects the window says how to start', async () => {
   render(<App />)
   expect(await screen.findByText(/還沒有專案/)).toBeTruthy()
 })
+
+test('an old project list does not remove a project that was just added', async () => {
+  render(<App />)
+  await screen.findByText('only-in-1.md')
+  let answerOld = () => {}
+  const old = answers.projects!({})
+  answers.projects = () => new Promise((resolve) => (answerOld = () => resolve(old)))
+  window.dispatchEvent(new Event('focus'))
+  answers['plugin:dialog|open'] = () => 'C:\\four'
+  answers.add_project = () => ({ id: 4, name: 'four', path: 'C:\\four', exists: true })
+  await click('新增專案')
+  await screen.findByText('only-in-4.md')
+  answerOld()
+  await new Promise((r) => setTimeout(r, 20))
+  expect(screen.getByText('only-in-4.md')).toBeTruthy()
+})
+
+test('an error of the project list goes away when it works again', async () => {
+  const works = answers.projects!
+  answers.projects = () => {
+    throw { code: 'store', detail: 'locked' }
+  }
+  render(<App />)
+  await screen.findByRole('alert')
+  answers.projects = works
+  window.dispatchEvent(new Event('focus'))
+  await screen.findByRole('button', { name: /^one/ })
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('a nested repository says why it has no diff', async () => {
+  answers.project_changes = () => ({
+    branch: 'main',
+    changes: [{ path: 'trees/foo', old_path: null, kind: 'repository' }],
+  })
+  render(<App />)
+  await click(/^變更/)
+  await click(/foo/)
+  expect(await screen.findByText(/自己的 git repo/)).toBeTruthy()
+  expect(calls.some(([c]) => c === 'project_diff')).toBe(false)
+})
+
+test('one path with two changes leaves no row behind', async () => {
+  const row = (kind: string) => ({ path: 'f.txt', old_path: null, kind })
+  const other = { path: 'a.md', old_path: null, kind: 'added' }
+  answers.project_changes = () => ({ branch: 'main', changes: [other, row('deleted'), row('untracked')] })
+  render(<App />)
+  await click(/^變更/)
+  expect((await screen.findAllByRole('button', { name: /f\.txt/ })).length).toBe(2)
+  answers.project_changes = () => ({ branch: 'main', changes: [row('untracked')] })
+  window.dispatchEvent(new Event('focus'))
+  await waitFor(() => expect(screen.getAllByRole('button', { name: /f\.txt/ }).length).toBe(1))
+})

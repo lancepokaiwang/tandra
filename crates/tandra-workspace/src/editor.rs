@@ -28,7 +28,7 @@ pub fn open_in_vscode(root: &Path) -> Result<()> {
 /// interpret special characters in the folder's name.
 #[cfg(windows)]
 fn command() -> Option<Command> {
-    let script = crate::find_in_path("code.cmd")?;
+    let script = find_in(&std::env::var_os("PATH")?, &["code.cmd"])?;
     let program = script.parent()?.parent()?.join("Code.exe");
     program.is_file().then(|| Command::new(program))
 }
@@ -45,12 +45,12 @@ fn command() -> Option<Command> {
     Some(Command::new("code"))
 }
 
+/// The first of `names` in the folders of `path`, which has the form of PATH.
 #[cfg(windows)]
-pub(crate) fn find_in_path(name: &str) -> Option<std::path::PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
+pub(crate) fn find_in(path: &std::ffi::OsStr, names: &[&str]) -> Option<std::path::PathBuf> {
+    std::env::split_paths(path)
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(name))
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
         // Programs from the Microsoft Store are links that cannot be followed.
         .find(|file| file.symlink_metadata().is_ok())
 }

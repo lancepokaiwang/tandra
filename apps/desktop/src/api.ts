@@ -16,6 +16,8 @@ export type ChangeKind =
   | 'renamed'
   | 'untracked'
   | 'conflicted'
+  /** A repository of its own inside the project. */
+  | 'repository'
 export type FileChange = { path: string; old_path: string | null; kind: ChangeKind }
 export type GitStatus = { branch: string | null; changes: FileChange[] }
 export type Diff = { text: string; truncated: boolean }
@@ -44,30 +46,37 @@ export const readDiff = (projectId: number, change: FileChange) =>
 export const openInVscode = (projectId: number) => invoke<void>('project_in_vscode', { projectId })
 
 export type Terminal = {
+  /** Fails if the program could not be started. */
+  opened: Promise<unknown>
   write(data: string): void
   resize(cols: number, rows: number): void
   close(): void
 }
 
-export async function openTerminal(
+/**
+ * Input is accepted at once and sent when the terminal is ready. On Windows the
+ * terminal asks a question first, and stays empty if the answer gets lost.
+ */
+export function openTerminal(
   projectId: number,
   program: Program,
   size: { cols: number; rows: number },
   onOutput: (bytes: Uint8Array) => void,
   onExit: (code: number | null) => void,
-): Promise<Terminal> {
+): Terminal {
   const events = new Channel<ArrayBuffer | { exit: number | null }>((event) => {
     if (event instanceof ArrayBuffer) onOutput(new Uint8Array(event))
     else onExit(event.exit)
   })
-  const id = await invoke<number>('terminal_open', { projectId, program, ...size, events })
+  const opened = invoke<number>('terminal_open', { projectId, program, ...size, events })
   // Each call waits for the one before, so that keys arrive in order. A
   // terminal that has just ended refuses calls, and that needs no message.
-  let last: Promise<unknown> = Promise.resolve()
+  let last: Promise<unknown> = opened.catch(() => {})
   const send = (command: string, args: object) => {
-    last = last.then(() => invoke(command, { id, ...args })).catch(() => {})
+    last = last.then(async () => invoke(command, { id: await opened, ...args })).catch(() => {})
   }
   return {
+    opened,
     write: (data) => send('terminal_write', { data }),
     resize: (cols, rows) => send('terminal_resize', { cols, rows }),
     close: () => send('terminal_close', {}),

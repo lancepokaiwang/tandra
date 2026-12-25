@@ -19,6 +19,8 @@ pub enum ChangeKind {
     Renamed,
     Untracked,
     Conflicted,
+    /// A repository or worktree of its own that lies inside this one.
+    Repository,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -67,7 +69,7 @@ pub fn git_status(root: &Path) -> Result<Option<GitStatus>> {
 /// Entries are `XY path`, and a rename is followed by its old path. Paths start
 /// at the top of the repository.
 fn parse_status(list: &str, prefix: &str) -> Vec<FileChange> {
-    let inside = |path: &str| path.strip_prefix(prefix).map(str::to_owned);
+    let inside = |path: &str| path.strip_prefix(prefix).map(|p| p.trim_end_matches('/').to_owned());
     let mut changes = Vec::new();
     let mut fields = list.split('\0');
     while let Some(entry) = fields.next() {
@@ -75,6 +77,8 @@ fn parse_status(list: &str, prefix: &str) -> Vec<FileChange> {
         let code = &code[..2];
         let old = if code.contains(['R', 'C']) { fields.next() } else { None };
         let kind = match code {
+            // Files are listed one by one, except in another repository.
+            "??" if path.ends_with('/') => ChangeKind::Repository,
             "??" => ChangeKind::Untracked,
             "DD" | "AA" => ChangeKind::Conflicted,
             c if c.contains('U') => ChangeKind::Conflicted,
@@ -123,8 +127,8 @@ pub fn git_diff(root: &Path, path: &str, old_path: Option<&str>) -> Result<Diff>
     } else {
         args.extend(["--no-index", "--", "/dev/null", path]);
         let out = run(root, &args)?;
-        // Here 1 only means that there are differences.
-        if out.status.code() == Some(1) { text(&out) } else { ok(out)? }
+        // Here 1 means differences, but also a path that cannot be read.
+        if out.status.code() == Some(1) && !out.stdout.is_empty() { text(&out) } else { ok(out)? }
     };
     Ok(cut(out))
 }
@@ -149,6 +153,10 @@ fn run(root: &Path, args: &[&str]) -> Result<Output> {
         .args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"])
         .args(args)
         .env("LC_ALL", "C")
+        // A partial clone would fetch missing objects, through a command from
+        // its settings. Older versions of git only know the second variable.
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "none")
         .stdin(Stdio::null());
     #[cfg(windows)]
     {
