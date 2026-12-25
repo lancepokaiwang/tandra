@@ -86,7 +86,8 @@ impl Terminals {
                 let code = follow(child, &closing, &output, &on_event);
                 lock(&all).open.remove(&id);
                 // Windows only ends the output once the terminal is gone.
-                drop(lock(&master).take());
+                let gone = lock(&master).take();
+                drop(gone);
                 while let Ok(bytes) = output.recv_timeout(DRAIN) {
                     on_event(TerminalEvent::Output(bytes));
                 }
