@@ -1,0 +1,228 @@
+//! What the window may ask for. It names projects by id and files by their path
+//! inside the project, never by a full path.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use serde::Serialize;
+use tandra_core::{Project, Store};
+use tandra_workspace::{
+    Diff, Entry, GitStatus, Preview, Program, TerminalEvent, Terminals, git_diff, git_status,
+    list_dir, open_in_vscode, preview,
+};
+use tauri::State;
+use tauri::ipc::{Channel, InvokeResponseBody};
+
+/// The UI translates `code`; `detail` is the original message.
+#[derive(Debug, Clone, Serialize)]
+pub struct CommandError {
+    pub code: &'static str,
+    pub detail: String,
+}
+
+impl From<tandra_core::Error> for CommandError {
+    fn from(e: tandra_core::Error) -> Self {
+        use tandra_core::Error;
+        let code = match &e {
+            Error::UnknownProject(_) => "unknown_project",
+            Error::DuplicateProject(_) => "duplicate_project",
+            _ => "store",
+        };
+        Self { code, detail: e.to_string() }
+    }
+}
+
+impl From<tandra_workspace::Error> for CommandError {
+    fn from(e: tandra_workspace::Error) -> Self {
+        Self { code: e.code(), detail: e.to_string() }
+    }
+}
+
+type Result<T> = std::result::Result<T, CommandError>;
+
+#[derive(Debug, Serialize)]
+pub struct ProjectView {
+    id: i64,
+    name: String,
+    path: String,
+    exists: bool,
+}
+
+impl From<Project> for ProjectView {
+    fn from(p: Project) -> Self {
+        let exists = Path::new(&p.path).is_dir();
+        Self { id: p.id, name: p.name, path: p.path, exists }
+    }
+}
+
+pub struct App {
+    /// A store that cannot be opened is reported in the window.
+    store: Result<Mutex<Store>>,
+    pub terminals: Terminals,
+}
+
+impl App {
+    pub fn new(store: tandra_core::Result<Store>) -> Self {
+        Self { store: store.map(Mutex::new).map_err(Into::into), terminals: Terminals::default() }
+    }
+
+    fn store(&self) -> Result<MutexGuard<'_, Store>> {
+        let store = self.store.as_ref().map_err(Clone::clone)?;
+        Ok(store.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn projects(&self) -> Result<Vec<ProjectView>> {
+        // The folders are checked without holding the lock: a network folder
+        // can take long to answer.
+        let projects = self.store()?.list_projects()?;
+        Ok(projects.into_iter().map(Into::into).collect())
+    }
+
+    fn add_project(&self, path: &str) -> Result<ProjectView> {
+        let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned());
+        Ok(self.store()?.add_project(name.as_deref().unwrap_or(path), path)?.into())
+    }
+
+    fn root(&self, project_id: i64) -> Result<PathBuf> {
+        let projects = self.store()?.list_projects()?;
+        let project = projects.into_iter().find(|p| p.id == project_id);
+        project
+            .map(|p| p.path.into())
+            .ok_or_else(|| tandra_core::Error::UnknownProject(format!("#{project_id}")).into())
+    }
+}
+
+// `async` keeps slow disks and git away from the thread that draws the window.
+
+#[tauri::command(async)]
+pub fn projects(app: State<App>) -> Result<Vec<ProjectView>> {
+    app.projects()
+}
+
+#[tauri::command(async)]
+pub fn add_project(app: State<App>, path: String) -> Result<ProjectView> {
+    app.add_project(&path)
+}
+
+#[tauri::command(async)]
+pub fn project_dir(app: State<App>, project_id: i64, path: String) -> Result<Vec<Entry>> {
+    Ok(list_dir(&app.root(project_id)?, &path)?)
+}
+
+#[tauri::command(async)]
+pub fn project_file(app: State<App>, project_id: i64, path: String) -> Result<Preview> {
+    Ok(preview(&app.root(project_id)?, &path)?)
+}
+
+#[tauri::command(async)]
+pub fn project_changes(app: State<App>, project_id: i64) -> Result<Option<GitStatus>> {
+    Ok(git_status(&app.root(project_id)?)?)
+}
+
+#[tauri::command(async)]
+pub fn project_diff(
+    app: State<App>,
+    project_id: i64,
+    path: String,
+    old_path: Option<String>,
+) -> Result<Diff> {
+    Ok(git_diff(&app.root(project_id)?, &path, old_path.as_deref())?)
+}
+
+#[tauri::command(async)]
+pub fn project_in_vscode(app: State<App>, project_id: i64) -> Result<()> {
+    Ok(open_in_vscode(&app.root(project_id)?)?)
+}
+
+/// `events` carries the output as raw bytes, and at the end `{ "exit": code }`.
+/// One channel for both keeps them in order.
+#[tauri::command(async)]
+pub fn terminal_open(
+    app: State<App>,
+    project_id: i64,
+    program: Program,
+    cols: u16,
+    rows: u16,
+    events: Channel<InvokeResponseBody>,
+) -> Result<u32> {
+    let root = app.root(project_id)?;
+    Ok(app.terminals.open(&root, program, cols, rows, move |event| {
+        // Sending fails only when the window is gone.
+        let _ = events.send(match event {
+            TerminalEvent::Output(bytes) => InvokeResponseBody::Raw(bytes),
+            TerminalEvent::Exit(code) => {
+                InvokeResponseBody::Json(serde_json::json!({ "exit": code }).to_string())
+            }
+        });
+    })?)
+}
+
+// These return at once, and running them in order keeps the keys in order.
+
+#[tauri::command]
+pub fn terminal_write(app: State<App>, id: u32, data: String) -> Result<()> {
+    Ok(app.terminals.write(id, data.as_bytes())?)
+}
+
+#[tauri::command]
+pub fn terminal_resize(app: State<App>, id: u32, cols: u16, rows: u16) -> Result<()> {
+    Ok(app.terminals.resize(id, cols, rows)?)
+}
+
+#[tauri::command]
+pub fn terminal_close(app: State<App>, id: u32) {
+    app.terminals.close(id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(dir: &tempfile::TempDir) -> App {
+        App::new(Store::open(&dir.path().join("data")))
+    }
+
+    #[test]
+    fn projects_report_missing_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let (here, gone) = (dir.path().join("here"), dir.path().join("gone"));
+        std::fs::create_dir(&here).unwrap();
+        std::fs::create_dir(&gone).unwrap();
+        let app = app(&dir);
+        assert_eq!(app.add_project(here.to_str().unwrap()).unwrap().name, "here");
+        app.add_project(gone.to_str().unwrap()).unwrap();
+        std::fs::remove_dir(&gone).unwrap();
+        let list = app.projects().unwrap();
+        let found: Vec<_> = list.iter().map(|p| (p.name.as_str(), p.exists)).collect();
+        assert_eq!(found, [("here", true), ("gone", false)]);
+    }
+
+    #[test]
+    fn unknown_project_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(app(&dir).root(7).unwrap_err().code, "unknown_project");
+    }
+
+    #[test]
+    fn adding_a_project_twice_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(&dir);
+        app.add_project(dir.path().to_str().unwrap()).unwrap();
+        let again = app.add_project(dir.path().to_str().unwrap());
+        assert_eq!(again.unwrap_err().code, "duplicate_project");
+    }
+
+    #[test]
+    fn a_broken_store_is_reported_by_every_command() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("data"), "a file, not a folder").unwrap();
+        assert_eq!(app(&dir).projects().unwrap_err().code, "store");
+    }
+
+    #[test]
+    fn errors_serialize_with_code_and_detail() {
+        let error = CommandError::from(tandra_workspace::Error::Git("bad".into()));
+        let json = serde_json::to_value(error).unwrap();
+        assert_eq!(json, serde_json::json!({ "code": "git", "detail": "git: bad" }));
+    }
+}

@@ -4,7 +4,7 @@
 
 *Tandra is a local tool that lets Claude Code, Codex and Antigravity share tasks and handoffs through MCP. The command line supports Traditional Chinese and English.*
 
-目前完成的是第一階段（共用紀錄）：指令列與 MCP server。桌面介面在後續階段。整體設計見[設計規格](docs/superpowers/specs/2026-12-25-tandra-design.md)。
+目前有共用紀錄（指令列與 MCP server）和[桌面介面](#桌面介面)的第一版。整體設計見[設計規格](docs/superpowers/specs/2026-12-25-tandra-design.md)。
 
 ## 安裝
 
@@ -131,6 +131,39 @@ cargo install --locked --path crates/tandra-cli
 | agent 回報專案不存在 | 在專案資料夾執行 `tandra project add .` |
 | `setup` 警告 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME` | 你改過設定檔位置，需要把同樣的內容手動加到該位置 |
 
+## 桌面介面
+
+一個視窗切換多個專案：看檔案、看 git 變更、開 Claude Code、Codex、Antigravity 或一般終端機。切換專案時，其他專案的終端機會繼續跑。檔案只能看，要修改請按「用 VS Code 開啟」。
+
+專案清單與 `tandra project list` 相同。介面有繁體中文與英文，在左下角切換。
+
+除了[前置需求](#1-前置需求)，還需要：
+
+| 需要 | 用途 | 安裝連結 |
+| --- | --- | --- |
+| Node.js 24 以上 | 編譯介面 | [nodejs.org](https://nodejs.org/) |
+| `claude`、`codex`、`agy` 指令 | 只需要你會用到的 | [Claude Code](https://code.claude.com/docs)、[Codex](https://learn.chatgpt.com/docs)、[Antigravity](https://antigravity.google/download) |
+| VS Code | 選用，修改檔案 | [code.visualstudio.com](https://code.visualstudio.com/) |
+
+- **Windows**：需要 WebView2，Windows 11 已內建。
+- **Linux（Debian、Ubuntu）**：
+
+  ```sh
+  sudo apt install libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+  ```
+
+在 `tandra` 資料夾裡編譯：
+
+```sh
+cd apps/desktop
+npm ci
+npm run tauri build -- --no-bundle
+```
+
+第一次需要幾分鐘。完成後，執行檔在 `tandra` 資料夾的 `target/release/tandra-desktop`（Windows 是 `target\release\tandra-desktop.exe`），可以直接執行或建立捷徑。
+
+關閉終端機分頁或整個視窗，會結束裡面的程式。
+
 ## 指令
 
 ```sh
@@ -160,8 +193,18 @@ Windows 版不放在 AppData，因為 Windows 會替 Claude 桌面 app 這類封
 ## 開發
 
 ```sh
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+cargo test
+cargo clippy --all-targets -- -D warnings
+```
+
+桌面介面（需要先執行 `npm ci`）：
+
+```sh
+cd apps/desktop
+npm test
+npm run tauri dev                # 開發模式
+npm run build                    # 編譯下面的 Rust 程式前需要
+cargo test -p tandra-desktop
 ```
 
 ## 授權

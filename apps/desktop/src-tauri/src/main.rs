@@ -1,0 +1,41 @@
+// Without this, Windows opens a console next to the window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod commands;
+
+use commands::App;
+use tandra_core::Store;
+use tauri::webview::PageLoadEvent;
+use tauri::{Manager, RunEvent};
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(App::new(Store::open_default().map(|(store, _)| store)))
+        // A reloaded page has lost its terminals, so nobody could close them.
+        .on_page_load(|webview, page| {
+            if page.event() == PageLoadEvent::Started {
+                webview.state::<App>().terminals.close_all();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::projects,
+            commands::add_project,
+            commands::project_dir,
+            commands::project_file,
+            commands::project_changes,
+            commands::project_diff,
+            commands::project_in_vscode,
+            commands::terminal_open,
+            commands::terminal_write,
+            commands::terminal_resize,
+            commands::terminal_close,
+        ])
+        .build(tauri::generate_context!())
+        .expect("the window could not be created")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                app.state::<App>().terminals.close_all();
+            }
+        });
+}
