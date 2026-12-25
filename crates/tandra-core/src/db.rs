@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
@@ -68,6 +68,17 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// The per-user data folder, or `TANDRA_DATA_DIR` when it is set.
+pub fn default_data_dir() -> Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("TANDRA_DATA_DIR").filter(|d| !d.is_empty()) {
+        return Ok(dir.into());
+    }
+    let dirs = directories::ProjectDirs::from("", "", "tandra").ok_or_else(|| {
+        Error::Invalid("no home folder found; set TANDRA_DATA_DIR to choose a data folder".into())
+    })?;
+    Ok(dirs.data_dir().to_owned())
+}
 
 /// A connection to the shared database. Each process opens its own.
 pub struct Store {

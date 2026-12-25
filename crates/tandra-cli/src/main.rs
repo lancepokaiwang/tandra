@@ -1,0 +1,241 @@
+use std::path::{Component, Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::builder::{PossibleValuesParser, TypedValueParser};
+use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use tandra_cli::i18n::{Lang, Msg, detect_lang, t};
+use tandra_core::{Context, Error, Project, Status, Store, Task, TaskPatch, default_data_dir};
+
+#[derive(Parser)]
+#[command(name = "tandra", version)]
+struct Cli {
+    #[arg(long, global = true)]
+    lang: Option<String>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    #[command(subcommand)]
+    Project(ProjectCommand),
+    Context {
+        path: Option<PathBuf>,
+    },
+    #[command(subcommand)]
+    Task(TaskCommand),
+}
+
+#[derive(Subcommand)]
+enum ProjectCommand {
+    Add {
+        path: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    List,
+}
+
+#[derive(Subcommand)]
+enum TaskCommand {
+    Add {
+        title: String,
+        #[arg(long, default_value = "", hide_default_value = true)]
+        desc: String,
+    },
+    List {
+        #[arg(long)]
+        all: bool,
+    },
+    Update(UpdateArgs),
+}
+
+#[derive(Args)]
+#[command(group(ArgGroup::new("change").required(true).multiple(true).args(["status", "title", "desc"])))]
+struct UpdateArgs {
+    id: i64,
+    #[arg(long, value_parser = status_parser())]
+    status: Option<Status>,
+    #[arg(long)]
+    title: Option<String>,
+    #[arg(long)]
+    desc: Option<String>,
+}
+
+fn status_parser() -> impl TypedValueParser<Value = Status> {
+    PossibleValuesParser::new(Status::ALL.iter().map(|s| s.as_str()))
+        .try_map(|s| s.parse::<Status>())
+}
+
+/// Adds help text at run time, because it depends on the language.
+fn localized_command(lang: Lang) -> clap::Command {
+    let h = |msg| t(lang, msg);
+    Cli::command()
+        .about(h(Msg::HelpApp))
+        .mut_arg("lang", |a| a.help(h(Msg::HelpLang)))
+        .mut_subcommand("project", |c| {
+            c.about(h(Msg::HelpProject))
+                .mut_subcommand("add", |c| {
+                    c.about(h(Msg::HelpProjectAdd))
+                        .mut_arg("path", |a| a.help(h(Msg::HelpProjectPath)))
+                        .mut_arg("name", |a| a.help(h(Msg::HelpProjectName)))
+                })
+                .mut_subcommand("list", |c| c.about(h(Msg::HelpProjectList)))
+        })
+        .mut_subcommand("context", |c| {
+            c.about(h(Msg::HelpContext)).mut_arg("path", |a| a.help(h(Msg::HelpContextPath)))
+        })
+        .mut_subcommand("task", |c| {
+            c.about(h(Msg::HelpTask))
+                .mut_subcommand("add", |c| {
+                    c.about(h(Msg::HelpTaskAdd))
+                        .mut_arg("title", |a| a.help(h(Msg::HelpTaskTitle)))
+                        .mut_arg("desc", |a| a.help(h(Msg::HelpTaskDesc)))
+                })
+                .mut_subcommand("list", |c| {
+                    c.about(h(Msg::HelpTaskList)).mut_arg("all", |a| a.help(h(Msg::HelpTaskAll)))
+                })
+                .mut_subcommand("update", |c| {
+                    c.about(h(Msg::HelpTaskUpdate))
+                        .mut_arg("id", |a| a.help(h(Msg::HelpTaskId)))
+                        .mut_arg("status", |a| a.help(h(Msg::HelpTaskStatus)))
+                        .mut_arg("title", |a| a.help(h(Msg::HelpTaskTitle)))
+                        .mut_arg("desc", |a| a.help(h(Msg::HelpTaskDesc)))
+                })
+        })
+}
+
+/// Reads `--lang` before the real parse, since help text already needs it.
+fn lang_flag(args: &[String]) -> Option<&str> {
+    let i = args.iter().position(|a| a == "--lang" || a.starts_with("--lang="))?;
+    args[i].strip_prefix("--lang=").or_else(|| args.get(i + 1).map(String::as_str))
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
+    let env = std::env::var("TANDRA_LANG").ok();
+    let lang = detect_lang(lang_flag(&args), env.as_deref(), sys_locale::get_locale().as_deref());
+    let matches = localized_command(lang).get_matches();
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    match run(cli.command, lang) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Errors come back already translated.
+fn run(command: Command, lang: Lang) -> Result<(), String> {
+    let failed = |e: Error| t(lang, Msg::Failed(&e));
+    let store = default_data_dir().and_then(|dir| Store::open(&dir)).map_err(failed)?;
+    let resolve = |path: &Path| -> Result<Project, Error> {
+        store.resolve_project(&absolute(path)?.to_string_lossy())
+    };
+    let here = || resolve(Path::new("."));
+    match command {
+        Command::Project(ProjectCommand::Add { path, name }) => {
+            let path = absolute(&path).map_err(failed)?;
+            let shown = path.to_string_lossy();
+            if !path.is_dir() {
+                return Err(t(lang, Msg::FolderNotFound(&shown)));
+            }
+            let name = name
+                .or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .ok_or_else(|| t(lang, Msg::NameNeeded))?;
+            let p = store.add_project(&name, &shown).map_err(failed)?;
+            println!("{}", t(lang, Msg::ProjectAdded { name: &p.name, path: &p.path }));
+        }
+        Command::Project(ProjectCommand::List) => {
+            let projects = store.list_projects().map_err(failed)?;
+            if projects.is_empty() {
+                println!("{}", t(lang, Msg::NoProjects));
+            }
+            for p in projects {
+                println!("{}  {}", p.name, p.path);
+            }
+        }
+        Command::Context { path } => {
+            let project = resolve(path.as_deref().unwrap_or(Path::new("."))).map_err(failed)?;
+            print_context(&store.context(project.id).map_err(failed)?, lang);
+        }
+        Command::Task(TaskCommand::Add { title, desc }) => {
+            let task = here()
+                .and_then(|p| store.create_task(p.id, &title, &desc, None))
+                .map_err(failed)?;
+            println!("{}", t(lang, Msg::TaskAdded(task.id)));
+        }
+        Command::Task(TaskCommand::List { all }) => {
+            let tasks = here().and_then(|p| store.list_tasks(p.id, all)).map_err(failed)?;
+            if tasks.is_empty() {
+                println!("{}", t(lang, Msg::NoTasks));
+            }
+            for task in &tasks {
+                println!("{}", task_line(task, lang));
+            }
+        }
+        Command::Task(TaskCommand::Update(UpdateArgs { id, status, title, desc })) => {
+            let patch = TaskPatch { title, description: desc, status, assignee: None };
+            let task = here().and_then(|p| store.update_task(p.id, id, patch)).map_err(failed)?;
+            println!("{}", t(lang, Msg::TaskUpdated(task.id)));
+        }
+    }
+    Ok(())
+}
+
+/// Makes a path absolute and removes `..`, which `std::path::absolute` keeps
+/// on Unix. Symbolic links stay as they are.
+fn absolute(path: &Path) -> Result<PathBuf, Error> {
+    let mut out = PathBuf::new();
+    for part in std::path::absolute(path)?.components() {
+        if part == Component::ParentDir {
+            out.pop();
+        } else {
+            out.push(part);
+        }
+    }
+    Ok(out)
+}
+
+fn task_line(task: &Task, lang: Lang) -> String {
+    let status = t(lang, Msg::StatusName(task.status));
+    let assignee = task.assignee.map(|a| format!("  @{}", a.as_str())).unwrap_or_default();
+    format!("#{} [{status}] {}{assignee}", task.id, task.title)
+}
+
+fn print_context(c: &Context, lang: Lang) {
+    let heading = |msg, empty: bool| {
+        println!("\n{}", t(lang, msg));
+        if empty {
+            println!("  {}", t(lang, Msg::Nothing));
+        }
+    };
+    println!("{}  {}", c.project.name, c.project.path);
+    heading(Msg::HeadingTasks, c.tasks.is_empty());
+    for task in &c.tasks {
+        println!("  {}", task_line(task, lang));
+        if !task.description.is_empty() {
+            println!("    {}", indent(&task.description));
+        }
+    }
+    heading(Msg::HeadingHandoffs, c.handoffs.is_empty());
+    for h in &c.handoffs {
+        let to = h.to.map(|a| format!(" -> {}", a.as_str())).unwrap_or_default();
+        println!("  #{} {}{to}  {}", h.task_id, h.from.as_str(), h.at);
+        println!("    {}", indent(&t(lang, Msg::HandoffDone(&h.done))));
+        println!("    {}", indent(&t(lang, Msg::HandoffNext(&h.next))));
+    }
+    heading(Msg::HeadingDecisions, c.decisions.is_empty());
+    for d in &c.decisions {
+        println!("  {}  {}", indent(&d.content), d.at);
+        if !d.reason.is_empty() {
+            println!("    {}", indent(&t(lang, Msg::DecisionReason(&d.reason))));
+        }
+    }
+}
+
+/// Keeps the later lines of multi-line text under the first one.
+fn indent(text: &str) -> String {
+    text.trim_end().replace('\n', "\n    ")
+}
