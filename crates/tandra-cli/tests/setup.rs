@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 
 use tandra_cli::setup::{Change, apply, plan_setup, preview, reformats};
 use tempfile::TempDir;
@@ -158,6 +158,21 @@ fn preview_shows_only_changed_lines() {
     assert!(!text.contains("secret"), "{text}");
 }
 
+/// On Linux, a file that was just written cannot run while another test's
+/// starting process still holds a copy of the write handle. That clears by
+/// itself within moments.
+fn spawn_fresh_copy(command: &mut Command) -> Child {
+    for _ in 0..100 {
+        match command.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return result.unwrap(),
+        }
+    }
+    panic!("the copied program stayed busy");
+}
+
 /// Runs the real command from a folder that also holds a stand-in server
 /// binary, with the home folder pointed at a temp folder.
 fn run_setup(e: &Env, answer: &str) -> Output {
@@ -166,7 +181,8 @@ fn run_setup(e: &Env, answer: &str) -> Output {
     let exe = bin.path().join(format!("tandra{suffix}"));
     fs::copy(env!("CARGO_BIN_EXE_tandra"), &exe).unwrap();
     fs::write(bin.path().join(format!("tandra-mcp{suffix}")), "").unwrap();
-    let mut child = Command::new(exe)
+    let mut command = Command::new(exe);
+    command
         .arg("setup")
         .arg(e.project.path())
         .env("HOME", e.home.path())
@@ -177,9 +193,8 @@ fn run_setup(e: &Env, answer: &str) -> Output {
         .env("CODEX_HOME", "elsewhere")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    let mut child = spawn_fresh_copy(&mut command);
     child.stdin.take().unwrap().write_all(answer.as_bytes()).unwrap();
     child.wait_with_output().unwrap()
 }
