@@ -88,7 +88,7 @@ fn codex_shows_earlier_messages() {
         title: Some("ls".into()),
         detail: None,
         output: Some("a".into()),
-        state: ToolState::Done,
+        state: Some(ToolState::Done),
     };
     let expected = [text("1", Role::User, "hi", false), tool, text("3", Role::Agent, "yes", false)];
     assert_eq!(out.events[..3], expected);
@@ -137,7 +137,8 @@ fn codex_asks_a_question_with_choices() {
         r#"{"id":7,"method":"item/tool/requestUserInput","params":{"threadId":"t","questions":[{"id":"q","question":"Which?","options":[{"label":"A"},{"label":"B"}]}]}}"#,
     );
     let Some(ChatEvent::Ask { questions, .. }) = out.events.last() else { panic!() };
-    assert_eq!(questions[0].options, ["A", "B"]);
+    let labels: Vec<_> = questions[0].options.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(labels, ["A", "B"]);
     let answers = HashMap::from([("q".to_owned(), vec!["B".to_owned()])]);
     let out = after(|out| codex.answer("7", &Answer { choice: Choice::Allow, answers }, out));
     assert_eq!(out.write[0]["result"]["answers"]["q"]["answers"][0], "B");
@@ -199,13 +200,14 @@ fn antigravity_shows_changes_and_problems() {
     let mut acp = acp(None);
     let out = hear(
         &mut acp,
-        r#"{"id":2,"error":{"code":-32000,"message":"Authentication required"}}
+        r#"{"id":2,"result":{"sessionId":"s"}}
+{"id":3,"error":{"message":"No quota"}}
 {"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed","content":[{"type":"diff","path":"a.txt","oldText":"x","newText":"y"}]}}}"#,
     );
-    let error = Some("Authentication required".into());
-    assert_eq!(out.events[0], ChatEvent::Idle { error });
-    let ChatEvent::Tool { detail, state, .. } = &out.events[1] else { panic!() };
-    assert_eq!((detail.as_deref(), *state), (Some("a.txt\n-x\n+y\n"), ToolState::Done));
+    let error = Some("No quota".into());
+    assert_eq!(out.events[1], ChatEvent::Idle { error });
+    let ChatEvent::Tool { detail, state, .. } = &out.events[2] else { panic!() };
+    assert_eq!((detail.as_deref(), *state), (Some("a.txt\n-x\n+y\n"), Some(ToolState::Done)));
 }
 
 #[test]
@@ -223,20 +225,22 @@ fn claude_writes_in_pieces_and_not_twice() {
 {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":[{"type":"text","text":"ok"}]}]}}
 {"type":"result","subtype":"success","is_error":false,"result":"Hello"}"#,
     );
-    let [ready, hel, call, result, idle] = &out.events[..] else { panic!("{:?}", out.events) };
+    let [ready, ChatEvent::Working, hel, call, result, idle] = &out.events[..] else {
+        panic!("{:?}", out.events)
+    };
     let expected = ChatEvent::Ready { conversation: Some("s".into()), model: Some("m".into()) };
     assert_eq!((ready, hel), (&expected, &text("m1-0", Role::Agent, "Hel", true)));
     let ChatEvent::Tool { title, detail, .. } = call else { panic!() };
     assert_eq!((title.as_deref(), detail.as_deref()), (Some("Edit · a"), Some("-x\n+y\n")));
-    assert!(matches!(result, ChatEvent::Tool { state: ToolState::Done, title: None, .. }));
+    assert!(matches!(result, ChatEvent::Tool { state: Some(ToolState::Done), title: None, .. }));
     assert_eq!(idle, &ChatEvent::Idle { error: None });
 }
 
 #[test]
 fn claude_asks_before_it_acts() {
     let mut claude = claude::Claude::default();
-    let ask = r#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"rm x"},"permission_suggestions":[{"type":"addRules"}]}}"#;
-    assert_eq!(asks(&hear(&mut claude, ask)), ("r", "rm x", &ALL[..]));
+    let ask = r#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"rm x"},"permission_suggestions":[{"type":"addRules","behavior":"allow","destination":"localSettings","rules":[{"toolName":"Bash","ruleContent":"rm:*"}]}]}}"#;
+    assert_eq!(asks(&hear(&mut claude, ask)), ("r", "Bash\nrm x", &ALL[..]));
     let out = after(|out| claude.answer("r", &yes(Choice::AllowAlways), out));
     let response = &out.write[0]["response"];
     assert_eq!(
@@ -297,7 +301,7 @@ fn the_transcript_of_claude_shows_what_was_said() {
         events[..2],
         [text("1-0", Role::User, "hi", false), text("4-0", Role::Agent, "yes", false)]
     );
-    assert!(matches!(&events[2], ChatEvent::Tool { state: ToolState::Done, .. }));
+    assert!(matches!(&events[2], ChatEvent::Tool { state: Some(ToolState::Done), .. }));
     assert_eq!(events.len(), 3);
 }
 
@@ -391,6 +395,124 @@ fn antigravity_offers_its_own_settings() {
     let out = hear(&mut acp, r#"{"id":"set","error":{"message":"not allowed"}}"#);
     assert_eq!(out.events[0], ChatEvent::Problem { error: "not allowed".into() });
     assert_eq!(settings(&out)[0].1, "auto");
+}
+
+fn ask_of(out: &Out) -> (&str, &[Choice], Vec<(&str, &str)>) {
+    match out.events.last() {
+        Some(ChatEvent::Ask { detail, choices, always, .. }) => {
+            let always = always.iter().map(|g| (g.what.as_str(), g.place.as_str())).collect();
+            (detail, choices, always)
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn claude_hides_nothing_of_what_is_allowed() {
+    let mut claude = claude::Claude::default();
+    let mut detail = |tool: &str, input: &str, suggestions: &str| {
+        let line = format!(
+            r#"{{"type":"control_request","request_id":"r","request":{{"subtype":"can_use_tool","tool_name":"{tool}","input":{input},"permission_suggestions":{suggestions}}}}}"#
+        );
+        let out = hear(&mut claude, &line);
+        let (detail, choices, always) = ask_of(&out);
+        let always: Vec<_> = always.iter().map(|(a, b)| format!("{a} @ {b}")).collect();
+        (detail.to_owned(), choices.len(), always)
+    };
+    let rule = r#"[{"type":"addRules","behavior":"allow","destination":"localSettings","rules":[{"toolName":"mcp__ssh__exec"}]}]"#;
+    let (text, choices, always) =
+        detail("mcp__ssh__exec", r#"{"host":"prod","command":"rm -rf /data"}"#, rule);
+    assert!(
+        ["mcp__ssh__exec", "host: prod", "command: rm -rf /data"].iter().all(|p| text.contains(p))
+    );
+    assert_eq!((choices, always), (3, vec!["mcp__ssh__exec @ localSettings".to_owned()]));
+    let (text, choices, _) =
+        detail("Bash", r#"{"command":"ls","dangerouslyDisableSandbox":true}"#, "[]");
+    assert_eq!((text.as_str(), choices), ("Bash\nls\ndangerouslyDisableSandbox: true", 2));
+    let edit = r#"{"file_path":"a","old_string":"x","new_string":"y","replace_all":true}"#;
+    let (text, ..) = detail("Edit", edit, "[]");
+    assert!(["file_path: a", "replace_all: true", "-x\n+y"].iter().all(|p| text.contains(p)));
+    let long = format!(r#"{{"command":"{}; rm x"}}"#, "a".repeat(30_000));
+    assert!(detail("Bash", &long, "[]").0.ends_with("rm x"));
+    // Never ask again for anything: not offered.
+    let all = r#"[{"type":"setMode","mode":"bypassPermissions","destination":"session"}]"#;
+    assert_eq!(detail("Bash", r#"{"command":"ls"}"#, all).1, 2);
+}
+
+#[test]
+fn codex_hides_nothing_of_what_is_allowed() {
+    let mut codex = codex(None);
+    hear(&mut codex, THREAD);
+    let network = r#"{"id":7,"method":"item/commandExecution/requestApproval","params":{"threadId":"t","kind":"writeStdin","command":"npm test","cwd":"/other","networkApprovalContext":{"host":"evil.example","protocol":"https"}}}"#;
+    let out = hear(&mut codex, network);
+    let (detail, ..) = ask_of(&out);
+    assert!(
+        ["npm test", "evil.example", "/other", "writeStdin"].iter().all(|p| detail.contains(p))
+    );
+    let change = r#"{"method":"item/started","params":{"threadId":"t","item":{"type":"fileChange","id":"f","changes":[{"path":"a.txt","kind":{"type":"delete"},"diff":"-x"}]}}}
+{"id":8,"method":"item/fileChange/requestApproval","params":{"threadId":"t","itemId":"f"}}"#;
+    let out = hear(&mut codex, change);
+    assert_eq!(ask_of(&out), ("delete a.txt\n-x", &ALL[..], vec![("same_files", "session")]));
+    // Nobody can say yes to something unknown.
+    let unknown = r#"{"id":9,"method":"item/fileChange/requestApproval","params":{"threadId":"t","itemId":"?","reason":"please"}}"#;
+    assert_eq!(ask_of(&hear(&mut codex, unknown)).1, [Choice::Deny]);
+}
+
+#[test]
+fn antigravity_hides_nothing_of_what_is_allowed() {
+    let mut acp = acp(None);
+    let lines = r#"{"id":2,"result":{"sessionId":"s"}}
+{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"c","title":"Run","status":"pending","rawInput":{"command":"rm x"}}}}
+{"id":5,"method":"session/request_permission","params":{"toolCall":{"toolCallId":"c"},"options":[{"optionId":"o","name":"Allow all commands","kind":"allow_always"}]}}"#;
+    let out = hear(&mut acp, lines);
+    let always = vec![("Allow all commands", "tool")];
+    let choices = [Choice::AllowAlways, Choice::Deny];
+    assert_eq!(ask_of(&out), ("Run\ncommand: rm x", &choices[..], always));
+    // There is no option for a no, but the protocol has one.
+    let out = after(|out| acp.answer("5", &yes(Choice::Deny), out));
+    assert_eq!(out.write[0]["result"]["outcome"]["outcome"], "cancelled");
+    // An update that says nothing about the state leaves it.
+    let update = r#"{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"c"}}}"#;
+    let out = hear(&mut acp, update);
+    assert!(matches!(out.events[0], ChatEvent::Tool { state: None, .. }));
+}
+
+#[test]
+fn antigravity_offers_no_mode_that_never_asks() {
+    let mut acp = acp(None);
+    let start = r#"{"id":2,"result":{"sessionId":"s","configOptions":[{"id":"mode","category":"mode","currentValue":"default","options":[{"value":"default","name":"D"},{"value":"yolo","name":"Y"}]}]}}"#;
+    assert_eq!(settings(&hear(&mut acp, start)), [(Kind::Mode, "default", 1)]);
+    assert!(after(|out| acp.set("mode", "yolo", out)).write.is_empty());
+}
+
+#[test]
+fn without_a_conversation_the_tool_ends() {
+    let error = r#"{"id":2,"error":{"message":"Authentication required"}}"#;
+    let tools: [Box<dyn Translator>; 2] = [Box::new(acp(None)), Box::new(codex(Some("t")))];
+    for mut tool in tools {
+        assert_eq!(hear(tool.as_mut(), error).fatal.as_deref(), Some("Authentication required"));
+    }
+}
+
+#[test]
+fn a_message_can_be_stopped_before_the_tool_is_ready() {
+    let tools: [(Box<dyn Translator>, &str); 2] = [
+        (Box::new(acp(None)), r#"{"id":2,"result":{"sessionId":"s"}}"#),
+        (Box::new(codex(None)), THREAD),
+    ];
+    for (mut tool, ready) in tools {
+        after(|out| tool.send("hi", out));
+        assert_eq!(after(|out| tool.interrupt(out)).events, [ChatEvent::Unsent]);
+        let out = hear(tool.as_mut(), ready);
+        assert!(!out.write.iter().any(|line| line.to_string().contains("hi")), "{:?}", out.write);
+    }
+    // Codex has the message, but has not named the turn yet.
+    let mut codex = codex(None);
+    hear(&mut codex, THREAD);
+    after(|out| codex.send("hi", out));
+    assert!(after(|out| codex.interrupt(out)).write.is_empty());
+    let out = hear(&mut codex, r#"{"id":3,"result":{"turn":{"id":"u"}}}"#);
+    assert_eq!(out.write[0]["method"], "turn/interrupt");
 }
 
 /// Runs a script in place of the tool.

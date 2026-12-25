@@ -7,8 +7,8 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, ChatEvent, Choice, Kind, Named, Out, Question, Role, Setting, ToolState, Translator,
-    plain, shorten, string,
+    Answer, ChatEvent, Choice, Grant, Kind, Named, Out, Question, Role, Setting, ToolState,
+    Translator, ask, fields, join, plain, proposals, shorten, string,
 };
 
 const INITIALIZE: u64 = 1;
@@ -29,6 +29,10 @@ pub struct Codex {
     last_id: u64,
     /// Questions to the user, by the id that the window gets.
     asked: HashMap<String, Value>,
+    /// Changes of files that may still be asked about, by the id of the item.
+    changed: HashMap<String, String>,
+    /// The user has stopped a turn that has no id yet.
+    stop: bool,
     models: Vec<Value>,
     model: Option<String>,
     effort: Option<String>,
@@ -47,6 +51,8 @@ impl Codex {
             waiting: Vec::new(),
             last_id: THREAD,
             asked: HashMap::new(),
+            changed: HashMap::new(),
+            stop: false,
             models: Vec::new(),
             model: None,
             effort: None,
@@ -57,6 +63,7 @@ impl Codex {
 
     fn start_turn(&mut self, thread: &str, text: &str, out: &mut Out) {
         self.last_id += 1;
+        self.stop = false;
         let input = json!([{"type": "text", "text": text, "text_elements": []}]);
         let mut params = std::mem::take(&mut self.changes);
         params.insert("threadId".into(), json!(thread));
@@ -82,6 +89,13 @@ impl Codex {
         ChatEvent::Settings { settings: settings.into_iter().flatten().collect() }
     }
 
+    fn begin(&mut self, turn: Option<String>, out: &mut Out) {
+        self.turn = turn.or(self.turn.take());
+        if self.turn.is_some() && std::mem::take(&mut self.stop) {
+            self.interrupt(out);
+        }
+    }
+
     fn default_effort(&self) -> Option<String> {
         let model = self.models.iter().find(|m| m["model"].as_str() == self.model.as_deref())?;
         string(&model["defaultReasoningEffort"])
@@ -89,7 +103,12 @@ impl Codex {
 
     fn response(&mut self, id: u64, message: &Value, out: &mut Out) {
         if let Some(error) = message["error"]["message"].as_str() {
-            out.events.push(ChatEvent::Idle { error: Some(error.into()) });
+            // Without a conversation, nothing can be done here.
+            if id <= THREAD {
+                out.fatal = Some(error.into());
+            } else {
+                out.events.push(ChatEvent::Idle { error: Some(error.into()) });
+            }
             return;
         }
         let result = &message["result"];
@@ -124,7 +143,10 @@ impl Codex {
                     self.start_turn(&thread, &text, out);
                 }
             }
-            _ => self.turn = string(&result["turn"]["id"]).or(self.turn.take()),
+            _ => {
+                let turn = string(&result["turn"]["id"]);
+                self.begin(turn, out);
+            }
         }
     }
 
@@ -134,38 +156,56 @@ impl Codex {
         let id = message["id"].to_string();
         let every = vec![Choice::Allow, Choice::AllowAlways, Choice::Deny];
         let once = vec![Choice::Allow, Choice::Deny];
-        let ask = |title: &str, detail: String, choices, questions| ChatEvent::Ask {
-            id: id.clone(),
-            title: title.into(),
-            detail,
-            choices,
-            questions,
+        // Codex says only that it lasts as long as the conversation is open.
+        let session = |what: &str| vec![Grant { what: what.into(), place: "session".into() }];
+        let named = |name: &str, value: &Value| {
+            string(value).map(|value| format!("{name}: {value}")).unwrap_or_default()
         };
         let event = match method {
             "item/commandExecution/requestApproval" => {
-                let command = string(&params["command"]);
-                let host = string(&params["networkApprovalContext"]["host"]);
-                let what = command.or(host).unwrap_or_default();
-                ask("command", join(&[what, reason]), every, Vec::new())
+                let kind = Some(&params["kind"]).filter(|kind| **kind != "command");
+                let detail = [
+                    string(&params["command"]).unwrap_or_default(),
+                    named("kind", kind.unwrap_or(&Value::Null)),
+                    fields(&params["networkApprovalContext"], &[]),
+                    named("cwd", &params["cwd"]),
+                    reason,
+                ];
+                // For the reason alone, nobody can decide.
+                let known = detail[..3].iter().any(|part| !part.is_empty());
+                let detail = if known { join(&detail) } else { String::new() };
+                ask(id.clone(), "command", detail, every, session("same_command"))
             }
-            // The change itself is shown as something that the agent does.
             "item/fileChange/requestApproval" => {
-                let folder = string(&params["grantRoot"]).unwrap_or_default();
-                ask("change", join(&[folder, reason]), every, Vec::new())
+                let item = string(&params["itemId"]).unwrap_or_default();
+                let change = self.changed.get(&item).cloned().unwrap_or_default();
+                let folder = named("folder", &params["grantRoot"]);
+                let known = !change.is_empty() || !folder.is_empty();
+                let detail = if known { join(&[folder, reason, change]) } else { String::new() };
+                ask(id.clone(), "change", detail, every, session("same_files"))
             }
             "item/permissions/requestApproval" => {
-                let more = shorten(format!("{:#}", params["permissions"]));
-                ask("permissions", join(&[reason, more]), every, Vec::new())
+                let more = fields(&params["permissions"], &[]);
+                let detail = join(&[more, named("cwd", &params["cwd"]), reason]);
+                ask(id.clone(), "permissions", detail, every, session("same_permissions"))
             }
             "item/tool/requestUserInput" => {
                 let questions = params["questions"].as_array().into_iter().flatten();
                 let questions = questions.map(|q| Question {
                     id: string(&q["id"]).unwrap_or_default(),
                     text: string(&q["question"]).unwrap_or_default(),
-                    options: labels(&q["options"]),
+                    options: proposals(&q["options"]),
                     several: false,
+                    secret: q["isSecret"] == true,
                 });
-                ask("question", String::new(), once, questions.collect())
+                ChatEvent::Ask {
+                    id: id.clone(),
+                    title: "question".into(),
+                    detail: String::new(),
+                    choices: once,
+                    always: Vec::new(),
+                    questions: questions.collect(),
+                }
             }
             "mcpServer/elicitation/request" => {
                 let text = string(&params["message"]).unwrap_or_default();
@@ -175,7 +215,8 @@ impl Codex {
                 let form = needs.as_array().is_some_and(|fields| !fields.is_empty());
                 let simple = !form && params["mode"] != "url";
                 let choices = if simple { once } else { vec![Choice::Deny] };
-                ask("tool", join(&[server, text]), choices, Vec::new())
+                let more = fields(&params["_meta"], &[]);
+                ask(id.clone(), "tool", join(&[server, text, more]), choices, Vec::new())
             }
             _ => {
                 let error = json!({"code": -32601, "message": "not supported by Tandra"});
@@ -201,10 +242,21 @@ impl Codex {
             append: true,
         };
         match method {
-            "turn/started" => self.turn = string(&params["turn"]["id"]),
+            "turn/started" => {
+                out.events.push(ChatEvent::Working);
+                self.begin(string(&params["turn"]["id"]), out);
+            }
             // The window shows what the user sends by itself.
             _ if params["item"]["type"] == "userMessage" => {}
-            "item/started" => out.events.extend(event(&params["item"], false)),
+            "item/started" => {
+                let item = &params["item"];
+                if let (Some(id), "fileChange") =
+                    (string(&item["id"]), item["type"].as_str().unwrap_or(""))
+                {
+                    self.changed.insert(id, changes(item));
+                }
+                out.events.extend(event(item, false));
+            }
             "item/completed" => out.events.extend(event(&params["item"], true)),
             "item/agentMessage/delta" => out.events.push(delta(Role::Agent)),
             "item/reasoning/summaryTextDelta" => out.events.push(delta(Role::Thought)),
@@ -220,6 +272,8 @@ impl Codex {
             }
             "turn/completed" => {
                 self.turn = None;
+                self.stop = false;
+                self.changed.clear();
                 let error = string(&params["turn"]["error"]["message"]);
                 out.events.push(ChatEvent::Idle { error });
             }
@@ -342,14 +396,21 @@ impl Translator for Codex {
     }
 
     fn interrupt(&mut self, out: &mut Out) {
-        if let (Some(thread), Some(turn)) = (&self.thread, &self.turn) {
-            // The answer to this says nothing: the turn ends as always.
-            out.write.push(json!({
-                "id": "interrupt",
-                "method": "turn/interrupt",
-                "params": {"threadId": thread, "turnId": turn},
-            }));
+        if !self.waiting.is_empty() {
+            self.waiting.clear();
+            out.events.push(ChatEvent::Unsent);
+            return;
         }
+        let (Some(thread), Some(turn)) = (&self.thread, &self.turn) else {
+            self.stop = self.thread.is_some();
+            return;
+        };
+        // The answer to this says nothing: the turn ends as always.
+        out.write.push(json!({
+            "id": "interrupt",
+            "method": "turn/interrupt",
+            "params": {"threadId": thread, "turnId": turn},
+        }));
     }
 }
 
@@ -362,11 +423,6 @@ fn mode(thread: &Value) -> &'static str {
         // What the user has set up for Codex.
         _ => "own",
     }
-}
-
-fn join(parts: &[String]) -> String {
-    let parts: Vec<_> = parts.iter().filter(|part| !part.is_empty()).map(String::as_str).collect();
-    parts.join("\n")
 }
 
 /// Codex names the shell and its options before each command. A question to the
@@ -383,9 +439,16 @@ fn without_shell(command: &str) -> String {
     }
 }
 
-fn labels(options: &Value) -> Vec<String> {
-    let options = options.as_array().into_iter().flatten();
-    options.filter_map(|option| string(&option["label"])).collect()
+/// Every file with what happens to it, for a question about it.
+fn changes(item: &Value) -> String {
+    let changes = item["changes"].as_array().into_iter().flatten();
+    let one = |change: &Value| {
+        let text = |field: &str| string(&change[field]).unwrap_or_default();
+        let kind = string(&change["kind"]["type"]).unwrap_or_default();
+        let moved = string(&change["kind"]["move_path"]).map(|to| format!(" → {to}"));
+        join(&[format!("{kind} {}{}", text("path"), moved.unwrap_or_default()), text("diff")])
+    };
+    changes.map(one).collect::<Vec<_>>().join("\n")
 }
 
 fn event(item: &Value, finished: bool) -> Option<ChatEvent> {
@@ -410,7 +473,7 @@ fn event(item: &Value, finished: bool) -> Option<ChatEvent> {
             title: Some(title),
             detail: detail.map(shorten),
             output: output.map(shorten),
-            state,
+            state: Some(state),
         })
     };
     match item["type"].as_str()? {

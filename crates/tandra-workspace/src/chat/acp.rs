@@ -6,12 +6,16 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, ChatEvent, Choice, Kind, Named, Out, Role, Setting, ToolState, Translator, shorten,
-    string,
+    Answer, ChatEvent, Choice, Grant, Kind, Named, Out, Role, Setting, ToolState, Translator, ask,
+    fields, join, shorten, string,
 };
 
 const INITIALIZE: u64 = 1;
 const SESSION: u64 = 2;
+
+/// Those that still ask before something dangerous. Others are not offered:
+/// <https://antigravity.google/docs/ide/extensions/acp/>
+const MODES: [&str; 4] = ["default", "accept-edits", "auto", "plan"];
 
 pub struct Acp {
     root: String,
@@ -24,6 +28,9 @@ pub struct Acp {
     role: Option<Role>,
     asked: HashMap<String, Value>,
     settings: Vec<Setting>,
+    earlier: Vec<ChatEvent>,
+    /// What the tool is doing, by the id of the call.
+    calls: HashMap<String, Value>,
 }
 
 impl Acp {
@@ -38,6 +45,8 @@ impl Acp {
             role: None,
             asked: HashMap::new(),
             settings: Vec::new(),
+            earlier: Vec::new(),
+            calls: HashMap::new(),
         }
     }
 
@@ -54,7 +63,12 @@ impl Acp {
     fn response(&mut self, id: u64, message: &Value, out: &mut Out) {
         self.role = None;
         if let Some(error) = message["error"]["message"].as_str() {
-            out.events.push(ChatEvent::Idle { error: Some(error.into()) });
+            // Without a conversation, nothing can be done here.
+            if id <= SESSION {
+                out.fatal = Some(error.into());
+            } else {
+                out.events.push(ChatEvent::Idle { error: Some(error.into()) });
+            }
             return;
         }
         let result = &message["result"];
@@ -76,6 +90,7 @@ impl Acp {
                     return;
                 };
                 self.session = Some(session.clone());
+                out.events.append(&mut self.earlier);
                 let conversation = Some(session.clone());
                 out.events.push(ChatEvent::Ready { conversation, model: None });
                 self.settings(&result["configOptions"], out);
@@ -104,7 +119,8 @@ impl Acp {
             }
             "tool_call" | "tool_call_update" => {
                 self.role = None;
-                out.events.extend(tool(update));
+                self.remember(update);
+                self.show(tool(update), out);
                 return;
             }
             _ => return,
@@ -119,13 +135,32 @@ impl Acp {
             return;
         }
         let id = format!("text-{}", self.texts);
-        out.events.push(ChatEvent::Text { id, role, text, append: true });
+        self.show(Some(ChatEvent::Text { id, role, text, append: true }), out);
     }
 
     fn settings(&mut self, options: &Value, out: &mut Out) {
         let Some(options) = options.as_array() else { return };
         self.settings = options.iter().filter_map(setting).collect();
         out.events.push(ChatEvent::Settings { settings: self.settings.clone() });
+    }
+
+    /// Earlier messages come one by one, and are shown together at the end.
+    fn show(&mut self, event: Option<ChatEvent>, out: &mut Out) {
+        let list = if self.session.is_some() { &mut out.events } else { &mut self.earlier };
+        list.extend(event);
+    }
+
+    /// Updates only hold what is new.
+    fn remember(&mut self, call: &Value) {
+        let (Some(id), Some(new)) = (string(&call["toolCallId"]), call.as_object()) else { return };
+        if matches!(call["status"].as_str(), Some("completed" | "failed")) {
+            self.calls.remove(&id);
+            return;
+        }
+        let known = self.calls.entry(id).or_insert_with(|| json!({}));
+        for (field, value) in new.iter().filter(|(_, value)| !value.is_null()) {
+            known[field] = value.clone();
+        }
     }
 
     fn cancel_questions(&mut self, out: &mut Out) {
@@ -162,16 +197,21 @@ impl Translator for Acp {
                 let call = &message["params"]["toolCall"];
                 // It may not have been announced before.
                 out.events.extend(tool(call));
-                let title = string(&call["title"]).unwrap_or_default();
-                let choices = [Choice::Allow, Choice::AllowAlways, Choice::Deny];
-                let offered = |choice: &Choice| option(message, *choice).is_some();
-                out.events.push(ChatEvent::Ask {
-                    id: id.clone(),
-                    title: "tool".into(),
-                    detail: title,
-                    choices: choices.into_iter().filter(offered).collect(),
-                    questions: Vec::new(),
-                });
+                self.remember(call);
+                let known = call["toolCallId"].as_str().and_then(|id| self.calls.get(id));
+                let detail = whole(known.unwrap_or(call));
+                // The user can always say no, whatever the tool offers.
+                let mut choices = vec![Choice::Deny];
+                if option(message, Choice::Allow).is_some() {
+                    choices.insert(0, Choice::Allow);
+                }
+                let mut always = Vec::new();
+                if let Some(option) = option(message, Choice::AllowAlways) {
+                    choices.insert(choices.len() - 1, Choice::AllowAlways);
+                    let what = string(&option["name"]).unwrap_or("?".into());
+                    always.push(Grant { what, place: "tool".into() });
+                }
+                out.events.push(ask(id.clone(), "tool", detail, choices, always));
                 self.asked.insert(id, message.clone());
             }
             (Some(_), Some(id)) => {
@@ -205,7 +245,7 @@ impl Translator for Acp {
     fn answer(&mut self, id: &str, answer: &Answer, out: &mut Out) {
         let Some(message) = self.asked.remove(id) else { return };
         let outcome = match option(&message, answer.choice) {
-            Some(option) => json!({"outcome": "selected", "optionId": option}),
+            Some(option) => json!({"outcome": "selected", "optionId": option["optionId"]}),
             None => json!({"outcome": "cancelled"}),
         };
         let result = json!({"outcome": outcome});
@@ -214,6 +254,10 @@ impl Translator for Acp {
     }
 
     fn interrupt(&mut self, out: &mut Out) {
+        if !self.waiting.is_empty() {
+            self.waiting.clear();
+            out.events.push(ChatEvent::Unsent);
+        }
         if let Some(session) = &self.session {
             let params = json!({"sessionId": session});
             out.write.push(json!({"jsonrpc": "2.0", "method": "session/cancel", "params": params}));
@@ -222,6 +266,10 @@ impl Translator for Acp {
     }
 
     fn set(&mut self, id: &str, value: &str, out: &mut Out) {
+        let known = self.settings.iter().find(|setting| setting.id == id);
+        if !known.is_some_and(|s| s.options.iter().any(|option| option.value == value)) {
+            return;
+        }
         let params = json!({"sessionId": self.session, "configId": id, "value": value});
         out.write.push(json!({
             "jsonrpc": "2.0",
@@ -252,10 +300,13 @@ fn setting(option: &Value) -> Option<Setting> {
             Some(Named { name: string(&option["name"]).unwrap_or(value.clone()), value })
         }));
     }
+    if kind == Kind::Mode {
+        options.retain(|option| MODES.contains(&option.value.as_str()));
+    }
     Setting::new(option["id"].as_str()?, kind, string(&option["currentValue"]), options)
 }
 
-fn option(message: &Value, choice: Choice) -> Option<Value> {
+fn option(message: &Value, choice: Choice) -> Option<&Value> {
     let kinds: &[&str] = match choice {
         Choice::Allow => &["allow_once"],
         Choice::AllowAlways => &["allow_always"],
@@ -263,10 +314,24 @@ fn option(message: &Value, choice: Choice) -> Option<Value> {
     };
     let options = message["params"]["options"].as_array()?;
     let of = |kind: &&str| options.iter().find(|option| option["kind"] == **kind);
-    kinds.iter().find_map(of).map(|option| option["optionId"].clone())
+    kinds.iter().find_map(of)
 }
 
-fn tool(call: &Value) -> Option<ChatEvent> {
+/// All that a yes would allow.
+fn whole(call: &Value) -> String {
+    let places = call["locations"].as_array().into_iter().flatten();
+    let places: Vec<_> = places.filter_map(|place| string(&place["path"])).collect();
+    let (texts, diffs) = content(call);
+    let title = string(&call["title"]).unwrap_or_default();
+    let input = match call["rawInput"].as_object() {
+        Some(_) => fields(&call["rawInput"], &[]),
+        None => string(&call["rawInput"]).unwrap_or_default(),
+    };
+    join(&[title, input, places.join("\n"), texts.join("\n"), diffs.join("\n")])
+}
+
+/// Texts and changes of files.
+fn content(call: &Value) -> (Vec<String>, Vec<String>) {
     let mut texts = Vec::new();
     let mut diffs = Vec::new();
     for part in call["content"].as_array().into_iter().flatten() {
@@ -282,6 +347,11 @@ fn tool(call: &Value) -> Option<ChatEvent> {
             texts.push(text);
         }
     }
+    (texts, diffs)
+}
+
+fn tool(call: &Value) -> Option<ChatEvent> {
+    let (texts, diffs) = content(call);
     let some = |parts: Vec<String>| (!parts.is_empty()).then(|| shorten(parts.join("\n")));
     let input = || {
         let input = call["rawInput"].as_object().filter(|input| !input.is_empty());
@@ -293,9 +363,10 @@ fn tool(call: &Value) -> Option<ChatEvent> {
         detail: some(diffs).or_else(input),
         output: some(texts),
         state: match call["status"].as_str() {
-            Some("completed") => ToolState::Done,
-            Some("failed") => ToolState::Failed,
-            _ => ToolState::Running,
+            Some("completed") => Some(ToolState::Done),
+            Some("failed") => Some(ToolState::Failed),
+            Some(_) => Some(ToolState::Running),
+            None => None,
         },
     })
 }

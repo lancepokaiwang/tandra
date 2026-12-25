@@ -33,7 +33,7 @@ pub enum ChatEvent {
         title: Option<String>,
         detail: Option<String>,
         output: Option<String>,
-        state: ToolState,
+        state: Option<ToolState>,
     },
     /// What the user can choose for this conversation, all of it.
     Settings { settings: Vec<Setting> },
@@ -41,16 +41,22 @@ pub enum ChatEvent {
     Problem { error: String },
     /// More output of a tool that is running.
     Output { id: String, text: String },
-    /// The agent waits until the user answers.
+    /// The agent waits until the user answers. `detail` is everything that a
+    /// yes allows, and `always` what more it allows from then on.
     Ask {
         id: String,
         title: String,
         detail: String,
         choices: Vec<Choice>,
+        always: Vec<Grant>,
         questions: Vec<Question>,
     },
     /// Nobody needs to answer this any more.
     Answered { id: String },
+    /// The agent works, also if nobody has written to it.
+    Working,
+    /// The last message was stopped before the tool has got it.
+    Unsent,
     /// The agent has finished and waits for the next message.
     Idle { error: Option<String> },
     /// The tool has ended.
@@ -125,12 +131,70 @@ fn plain(values: &[&str]) -> Vec<Named> {
     values.iter().map(named).collect()
 }
 
+/// Something that the tool will not ask about again.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Grant {
+    pub what: String,
+    /// Where the tool keeps it, in its own words. `session` ends with the chat.
+    pub place: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Question {
     pub id: String,
     pub text: String,
-    pub options: Vec<String>,
+    pub options: Vec<Proposal>,
     pub several: bool,
+    /// Nobody else should see the answer on the screen.
+    pub secret: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Proposal {
+    pub label: String,
+    pub description: Option<String>,
+}
+
+fn proposals(options: &Value) -> Vec<Proposal> {
+    let options = options.as_array().into_iter().flatten();
+    let proposal = |option: &Value| {
+        let description = string(&option["description"]);
+        Some(Proposal { label: string(&option["label"])?, description })
+    };
+    options.filter_map(proposal).collect()
+}
+
+/// A question for a permission. What cannot be described cannot be allowed.
+fn ask(
+    id: String,
+    title: &str,
+    detail: String,
+    mut choices: Vec<Choice>,
+    always: Vec<Grant>,
+) -> ChatEvent {
+    if detail.trim().is_empty() {
+        choices.retain(|choice| *choice == Choice::Deny);
+    }
+    if always.is_empty() {
+        choices.retain(|choice| *choice != Choice::AllowAlways);
+    }
+    ChatEvent::Ask { id, title: title.into(), detail, choices, always, questions: Vec::new() }
+}
+
+/// Every field, so that nothing of what is allowed stays hidden.
+fn fields(value: &Value, except: &[&str]) -> String {
+    let fields = value.as_object().into_iter().flatten();
+    let shown = fields.filter(|(name, value)| !except.contains(&name.as_str()) && !value.is_null());
+    let line = |(name, value): (&String, &Value)| match value.as_str() {
+        Some(text) => format!("{name}: {text}"),
+        None => format!("{name}: {value:#}"),
+    };
+    shown.map(line).collect::<Vec<_>>().join("\n")
+}
+
+fn join(parts: &[String]) -> String {
+    let parts: Vec<_> = parts.iter().filter(|part| !part.is_empty()).map(String::as_str).collect();
+    parts.join("\n")
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -147,6 +211,8 @@ struct Out {
     /// Lines for the tool.
     write: Vec<Value>,
     events: Vec<ChatEvent>,
+    /// Why the tool is of no use, and has to end.
+    fatal: Option<String>,
 }
 
 /// Knows the messages of one tool. Does not start or read anything itself.
@@ -238,20 +304,27 @@ impl Chats {
                 closed: false,
             }),
         });
-        if program == Program::Claude {
-            // Fails now and not after the first message.
-            crate::usage::tool(program, &[])?;
-            let conversation = chat.resume.clone();
-            let mut events = claude::history(history);
-            events.push(ChatEvent::Ready { conversation, model: None });
-            (chat.emit)(events);
-        } else {
-            chat.run(&mut chat.lock())?;
-        }
+        // Known before it starts, so that nothing can miss its process.
         let mut last_id = self.last_id.lock().unwrap_or_else(PoisonError::into_inner);
         *last_id += 1;
-        self.lock().insert(*last_id, chat);
-        Ok(*last_id)
+        let id = *last_id;
+        drop(last_id);
+        self.lock().insert(id, Arc::clone(&chat));
+        let started = if program == Program::Claude {
+            // Fails now and not after the first message.
+            crate::usage::tool(program, &[]).map(|_| {
+                let conversation = chat.resume.clone();
+                let mut events = claude::history(history);
+                events.push(ChatEvent::Ready { conversation, model: None });
+                (chat.emit)(events);
+            })
+        } else {
+            chat.run(&mut chat.lock())
+        };
+        if started.is_err() {
+            self.lock().remove(&id);
+        }
+        started.map(|()| id)
     }
 
     /// Starts the tool, if it does not run yet.
@@ -324,8 +397,18 @@ impl Chat {
                 let _ = input.send(line);
             }
         }
+        if let Some(error) = out.fatal {
+            out.events.push(ChatEvent::Closed { error: Some(error) });
+        }
         if !out.events.is_empty() && !state.closed {
+            let closed = matches!(out.events.last(), Some(ChatEvent::Closed { .. }));
             (self.emit)(out.events);
+            if closed {
+                state.closed = true;
+                if let Some((child, _)) = state.process.take() {
+                    crate::usage::end(child);
+                }
+            }
         }
     }
 

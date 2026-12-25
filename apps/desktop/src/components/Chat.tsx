@@ -25,14 +25,14 @@ export function ChatView(props: {
   resume: string | null
   visible: boolean
   onOpenFile: (path: string) => void
-  /** A message was sent, so the tab must not make room for another one. */
+  /** Something was written, so the tab must not make room for another one. */
   onUse: () => void
 }) {
   const { chats, id, tool, resume } = props
   const t = useTexts()
   const chat = useSyncExternalStore(chats.subscribe, () => chats.state(id)) ?? START
   const [count, setCount] = useState(STEP)
-  const [text, setText] = useState('')
+  const text = chat.draft
   const list = useRef<HTMLDivElement>(null)
   const flow = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -58,8 +58,6 @@ export function ChatView(props: {
     if (!text.trim() || chat.busy || chat.closed) return
     atEnd.current = true
     chats.send(id, text)
-    setText('')
-    props.onUse()
   }
   const keys = (e: KeyboardEvent) => {
     // Enter also accepts a word of an input method, and must not send then.
@@ -133,7 +131,10 @@ export function ChatView(props: {
           value={text}
           disabled={chat.closed}
           onFocus={() => chats.prepare(id)}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            chats.write(id, e.target.value)
+            props.onUse()
+          }}
           onKeyDown={keys}
         />
         {chat.busy ? (
@@ -241,19 +242,23 @@ function Question(props: { ask: Ask; onAnswer: (answer: Answer) => void }) {
     <div className="ask" role="group" aria-label={t.askTitles[ask.title]}>
       <h4>{t.askTitles[ask.title]}</h4>
       {ask.detail && <Changes text={ask.detail} />}
-      {ask.questions.map(({ id, text, options, several }) => (
+      {ask.questions.map(({ id, text, options, several, secret }) => (
         <fieldset key={id}>
           <legend>{text}</legend>
-          {options.map((option) => (
+          {options.map(({ label, description }) => (
             <button
-              key={option}
-              aria-pressed={!!chosen[id]?.includes(option)}
-              onClick={() => toggle(id, option, several)}
+              key={label}
+              title={description ?? undefined}
+              aria-pressed={!!chosen[id]?.includes(label)}
+              onClick={() => toggle(id, label, several)}
             >
-              {option}
+              {label}
+              {description && <small>{description}</small>}
             </button>
           ))}
           <input
+            type={secret ? 'password' : 'text'}
+            autoComplete="off"
             aria-label={t.ownAnswer}
             placeholder={t.ownAnswer}
             value={own[id] ?? ''}
@@ -261,6 +266,18 @@ function Question(props: { ask: Ask; onAnswer: (answer: Answer) => void }) {
           />
         </fieldset>
       ))}
+      {ask.choices.includes('allow_always') && (
+        <div className="always">
+          {t.alwaysMeans}
+          <ul>
+            {ask.always.map(({ what, place }, i) => (
+              <li key={i}>
+                <code>{t.grants[what] ?? what}</code> {t.places[place] ?? place}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <footer>
         {ask.questions.length > 0 ? (
           <>

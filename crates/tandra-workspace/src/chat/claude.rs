@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 
 use super::{
-    Answer, ChatEvent, Choice, Kind, Named, Out, Question, Role, Setting, ToolState, Translator,
-    plain, shorten, string,
+    Answer, ChatEvent, Choice, Grant, Kind, Named, Out, Question, Role, Setting, ToolState,
+    Translator, ask, fields, join, plain, proposals, shorten, string,
 };
 
 #[derive(Default)]
@@ -93,6 +93,7 @@ impl Claude {
             Some("message_start") => {
                 self.message = string(&event["message"]["id"]).unwrap_or_default();
                 self.streamed.insert(self.message.clone());
+                out.events.push(ChatEvent::Working);
             }
             Some("content_block_delta") => {
                 let delta = &event["delta"];
@@ -120,21 +121,19 @@ impl Claude {
         }
         let name = string(&request["tool_name"]).unwrap_or_default();
         let questions = if name == "AskUserQuestion" { questions(request) } else { Vec::new() };
-        let mut choices = vec![Choice::Allow, Choice::Deny];
-        if questions.is_empty() && suggestions(request).is_some() {
-            choices.insert(1, Choice::AllowAlways);
-        }
-        let (title, detail) = describe(&name, &request["input"]);
-        out.events.push(ChatEvent::Ask {
-            id: id.clone(),
-            title: if questions.is_empty() { "tool" } else { "question" }.into(),
-            detail: match detail {
-                _ if !questions.is_empty() => String::new(),
-                Some(detail) if detail != title => format!("{title}\n{detail}"),
-                _ => title,
-            },
-            choices,
-            questions,
+        let choices = vec![Choice::Allow, Choice::AllowAlways, Choice::Deny];
+        out.events.push(if questions.is_empty() {
+            let detail = whole(&name, &request["input"]);
+            ask(id.clone(), "tool", detail, choices, grants(request))
+        } else {
+            ChatEvent::Ask {
+                id: id.clone(),
+                title: "question".into(),
+                detail: String::new(),
+                choices: vec![Choice::Allow, Choice::Deny],
+                always: Vec::new(),
+                questions,
+            }
         });
         self.asked.insert(id, request.clone());
     }
@@ -262,6 +261,33 @@ impl Translator for Claude {
     }
 }
 
+/// What `suggestions` would allow from then on. Empty if that is not to be
+/// offered.
+fn grants(request: &Value) -> Vec<Grant> {
+    let Some(suggestions) = suggestions(request) else { return Vec::new() };
+    let mut grants = Vec::new();
+    for update in suggestions.as_array().into_iter().flatten() {
+        if update["mode"] == "bypassPermissions" {
+            return Vec::new();
+        }
+        let place = string(&update["destination"]).unwrap_or("session".into());
+        let mut add = |what: String| grants.push(Grant { what, place: place.clone() });
+        match update["type"].as_str() {
+            Some("addRules") if update["behavior"] == "allow" => {
+                for rule in update["rules"].as_array().into_iter().flatten() {
+                    let tool = string(&rule["toolName"]).unwrap_or("?".into());
+                    add(match string(&rule["ruleContent"]) {
+                        Some(content) => format!("{tool}({content})"),
+                        None => tool,
+                    });
+                }
+            }
+            _ => add(fields(update, &["destination"])),
+        }
+    }
+    grants
+}
+
 fn suggestions(request: &Value) -> Option<&Value> {
     let rules = &request["permission_suggestions"];
     rules.as_array().is_some_and(|rules| !rules.is_empty()).then_some(rules)
@@ -272,34 +298,22 @@ fn questions(request: &Value) -> Vec<Question> {
     let questions = request["input"]["questions"].as_array().into_iter().flatten();
     let question = |q: &Value| {
         let text = string(&q["question"])?;
-        let options = q["options"].as_array().into_iter().flatten();
         Some(Question {
             id: text.clone(),
             text,
-            options: options.filter_map(|option| string(&option["label"])).collect(),
+            options: proposals(&q["options"]),
             several: q["multiSelect"] == true,
+            secret: false,
         })
     };
     questions.filter_map(question).collect()
 }
 
-/// A line that says what a tool does, and the rest of it.
-fn describe(name: &str, input: &Value) -> (String, Option<String>) {
-    let all = || {
-        let some = input.as_object().is_some_and(|input| !input.is_empty());
-        some.then(|| shorten(format!("{input:#}")))
-    };
-    if let Some(command) = string(&input["command"]) {
-        return (command, None);
-    }
-    if let Some(plan) = string(&input["plan"]) {
-        return (name.into(), Some(shorten(plan)));
-    }
-    let Some(path) = string(&input["file_path"]) else {
-        let what = ["pattern", "url", "query", "description"];
-        let what = what.iter().find_map(|field| string(&input[field]));
-        return (what.map_or(name.into(), |what| format!("{name} · {what}")), all());
-    };
+/// Tools whose `command` says what they do.
+const SHELLS: [&str; 2] = ["Bash", "PowerShell"];
+
+/// The change in a file, as lines with `-` and `+`.
+fn change(input: &Value) -> String {
     let lines = |text: &str, sign: &str| {
         text.lines().map(|line| format!("{sign}{line}\n")).collect::<String>()
     };
@@ -308,11 +322,45 @@ fn describe(name: &str, input: &Value) -> (String, Option<String>) {
         let new = edit["new_string"].as_str().or(edit["content"].as_str()).unwrap_or("");
         lines(old, "-") + &lines(new, "+")
     };
-    let change = match input["edits"].as_array() {
+    match input["edits"].as_array() {
         Some(edits) => edits.iter().map(one).collect(),
         None => one(input),
+    }
+}
+
+/// A line that says what a tool does, and the rest of it.
+fn describe(name: &str, input: &Value) -> (String, Option<String>) {
+    let some = |text: String| (!text.is_empty()).then(|| shorten(text));
+    if SHELLS.contains(&name)
+        && let Some(command) = string(&input["command"])
+    {
+        return (command, None);
+    }
+    if let Some(plan) = string(&input["plan"]) {
+        return (name.into(), Some(shorten(plan)));
+    }
+    if let Some(path) = string(&input["file_path"]) {
+        return (format!("{name} · {path}"), some(change(input)));
+    }
+    let what = ["pattern", "url", "query", "description"];
+    let what = what.iter().find_map(|field| string(&input[field]));
+    let title = what.map_or(name.into(), |what| format!("{name} · {what}"));
+    (title, some(fields(input, &[])))
+}
+
+/// All that a yes would allow. Nothing is shortened here.
+fn whole(name: &str, input: &Value) -> String {
+    let command = string(&input["command"]).filter(|_| SHELLS.contains(&name));
+    let shown: &[&str] = if command.is_some() {
+        &["command"]
+    } else if matches!(name, "Edit" | "Write" | "MultiEdit") {
+        // `change` has the texts. Fields of an edit in a list are kept.
+        &["old_string", "new_string", "content"]
+    } else {
+        &[]
     };
-    (format!("{name} · {path}"), (!change.is_empty()).then(|| shorten(change)))
+    let change = if shown.len() == 3 { change(input) } else { String::new() };
+    join(&[name.into(), command.unwrap_or_default(), fields(input, shown), change])
 }
 
 /// Of a whole message, as it is sent and as it is kept in the transcript.
@@ -338,7 +386,7 @@ fn events(message: &Value) -> Vec<ChatEvent> {
                     title: Some(title),
                     detail,
                     output: None,
-                    state: ToolState::Running,
+                    state: Some(ToolState::Running),
                 })
             }
             "tool_result" => {
@@ -350,11 +398,11 @@ fn events(message: &Value) -> Vec<ChatEvent> {
                     title: None,
                     detail: None,
                     output: output.map(shorten),
-                    state: if block["is_error"] == true {
+                    state: Some(if block["is_error"] == true {
                         ToolState::Failed
                     } else {
                         ToolState::Done
-                    },
+                    }),
                 })
             }
             _ => None,
@@ -378,7 +426,7 @@ pub fn history(lines: &[Value]) -> Vec<ChatEvent> {
         .collect();
     // Nothing runs any more, even if there is no result.
     for event in &mut all {
-        if let ChatEvent::Tool { state: state @ ToolState::Running, .. } = event {
+        if let ChatEvent::Tool { state: Some(state @ ToolState::Running), .. } = event {
             *state = ToolState::Done;
         }
     }

@@ -51,6 +51,8 @@ export function ProjectView(props: {
   const [chats] = useState(() => new Chats(project.id))
   const working = useSyncExternalStore(chats.subscribe, chats.working)
   const [running, setRunning] = useState(0)
+  /** Conversations that go on in a terminal: the tool and the id. */
+  const [inTerminals, setInTerminals] = useState<string[]>([])
   const lastChat = useRef(0)
   const newChat = (tool: Subscription) => {
     const item: Shown = { type: 'chat', tool, number: ++lastChat.current }
@@ -296,13 +298,18 @@ export function ProjectView(props: {
                 asked={turns + removed}
                 onResume={(conversation) => {
                   // Two programs in the same conversation would get in each other's way.
-                  setPanes((p) => forget(p, itemOf(conversation)))
-                  setResume({ conversation })
+                  const item = itemOf(conversation)
+                  chats.close(keyOf(item)).then(() => setResume({ conversation }))
+                  setPanes((p) => forget(p, item))
                 }}
                 onDelete={setDoomed}
                 onOrder={(conversationOrder) => props.onSettings({ conversationOrder })}
                 selected={conversation}
-                onOpen={(c) => show(itemOf(c))}
+                onOpen={(c) => {
+                  // It comes to the front there instead.
+                  if (inTerminals.includes(`${c.tool} ${c.id}`)) setResume({ conversation: c })
+                  else show(itemOf(c))
+                }}
               />
             </div>
           )}
@@ -344,7 +351,7 @@ export function ProjectView(props: {
         onPointerMove={drag}
         onKeyDown={arrows}
       />
-      <Terminals projectId={project.id} active={active} resume={resume} onLive={setRunning} />
+      <Terminals projectId={project.id} active={active} resume={resume} onLive={setRunning} onConversations={setInTerminals} />
       {doomed && (
         <DeleteDialog
           conversation={doomed}

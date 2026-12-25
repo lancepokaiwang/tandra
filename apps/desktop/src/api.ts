@@ -162,13 +162,22 @@ export type ChatTool = {
   output: string | null
   state: 'running' | 'done' | 'failed'
 }
+/** What the tool will not ask about again, and where it keeps that. */
+export type Grant = { what: string; place: string }
 export type Choice = 'allow' | 'allow_always' | 'deny'
 export type Ask = {
   id: string
   title: 'command' | 'change' | 'permissions' | 'tool' | 'question'
   detail: string
   choices: Choice[]
-  questions: { id: string; text: string; options: string[]; several: boolean }[]
+  always: Grant[]
+  questions: {
+    id: string
+    text: string
+    options: { label: string; description: string | null }[]
+    several: boolean
+    secret: boolean
+  }[]
 }
 export type Setting = {
   id: string
@@ -180,7 +189,12 @@ export type Answer = { choice: Choice; answers: Record<string, string[]> }
 export type ChatEvent =
   | { type: 'ready'; conversation: string | null; model: string | null }
   | ({ type: 'text'; append: boolean } & ChatText)
-  | ({ type: 'tool' } & Omit<ChatTool, 'title'> & { title: string | null })
+  | ({ type: 'tool' } & Omit<ChatTool, 'title' | 'state'> & {
+        title: string | null
+        state: ChatTool['state'] | null
+      })
+  | { type: 'working' }
+  | { type: 'unsent' }
   | { type: 'output'; id: string; text: string }
   | { type: 'settings'; settings: Setting[] }
   | { type: 'problem'; error: string }

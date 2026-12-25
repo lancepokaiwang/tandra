@@ -23,6 +23,8 @@ export type ChatState = {
   error: unknown
   conversation: string | null
   settings: Setting[]
+  /** What the user has written but not sent. */
+  draft: string
 }
 
 export const START: ChatState = {
@@ -34,74 +36,103 @@ export const START: ChatState = {
   error: undefined,
   conversation: null,
   settings: [],
+  draft: '',
 }
 
-/** Puts it in the place of the item with the same id, or at the end. */
-function put(items: Item[], id: string, next: (old: Item | undefined) => Item): Item[] {
-  const at = items.findLastIndex((item) => item.id === id)
-  return at < 0 ? [...items, next(undefined)] : items.with(at, next(items[at]))
-}
+/** Begins the ids of messages from the user in this window. */
+const SENT = 'sent-'
 
-export function reduce(state: ChatState, event: ChatEvent): ChatState {
-  switch (event.type) {
-    case 'ready':
-      return {
-        ...state,
-        ready: true,
-        conversation: event.conversation ?? state.conversation,
+/** All that has happened at once, which can be a whole conversation. */
+export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
+  const state = { ...before, items: [...before.items] }
+  const { items } = state
+  const places = new Map(items.map((item, i) => [item.id, i]))
+  const put = (item: Item) => {
+    const at = places.get(item.id) ?? items.length
+    places.set(item.id, at)
+    items[at] = item
+  }
+  const get = (id: string) => items[places.get(id) ?? -1]
+  /** Nothing runs and nothing is asked any more. */
+  const rest = () => {
+    state.busy = false
+    state.asks = []
+    items.forEach((item, i) => {
+      if (item.kind === 'tool' && item.state === 'running') items[i] = { ...item, state: 'done' }
+    })
+  }
+  /** Gives the last message back if the tool has not reacted to it. */
+  const takeBack = () => {
+    const last = items.at(-1)
+    if (last?.kind !== 'text' || !last.id.startsWith(SENT)) return
+    items.pop()
+    places.delete(last.id)
+    state.draft = [last.text, state.draft].filter(Boolean).join('\n')
+  }
+  for (const event of events) {
+    switch (event.type) {
+      case 'ready':
+        state.ready = true
+        state.conversation = event.conversation ?? state.conversation
+        break
+      case 'working':
+        state.busy = true
+        break
+      case 'text': {
+        const { id, role, append } = event
+        const old = get(id)
+        const start = append && old?.kind === 'text' ? old.text : ''
+        put({ kind: 'text', id, role, text: start + event.text })
+        break
       }
-    case 'text': {
-      const { id, role, append } = event
-      const items = put(state.items, id, (old) => {
-        const before = append && old?.kind === 'text' ? old.text : ''
-        return { kind: 'text', id, role, text: before + event.text }
-      })
-      return { ...state, items }
-    }
-    case 'tool': {
-      const items = put(state.items, event.id, (item) => {
+      case 'tool': {
+        const item = get(event.id)
         const old = item?.kind === 'tool' ? item : undefined
-        return {
+        put({
           kind: 'tool',
           id: event.id,
           title: event.title ?? old?.title ?? '',
           detail: event.detail ?? old?.detail ?? null,
           output: event.output ?? old?.output ?? null,
-          state: event.state,
-        }
-      })
-      return { ...state, items }
+          state: event.state ?? old?.state ?? 'running',
+        })
+        break
+      }
+      case 'output': {
+        const old = get(event.id)
+        // A program can print without end, and only the last part matters then.
+        if (old?.kind === 'tool') put({ ...old, output: ((old.output ?? '') + event.text).slice(-20_000) })
+        break
+      }
+      case 'settings':
+        state.settings = event.settings
+        break
+      case 'problem':
+        state.error = event.error
+        break
+      case 'ask':
+        state.asks = [...state.asks, event]
+        break
+      case 'answered':
+        state.asks = state.asks.filter((ask) => ask.id !== event.id)
+        break
+      case 'unsent':
+        rest()
+        takeBack()
+        break
+      case 'idle':
+        rest()
+        state.error = event.error ?? undefined
+        break
+      case 'closed':
+        if (state.busy) takeBack()
+        rest()
+        state.closed = true
+        state.error = event.error ?? undefined
     }
-    case 'output': {
-      const old = state.items.find((item) => item.id === event.id)
-      if (old?.kind !== 'tool') return state
-      // A program can print without end, and only the last part matters then.
-      const output = ((old.output ?? '') + event.text).slice(-20_000)
-      return { ...state, items: put(state.items, event.id, () => ({ ...old, output })) }
-    }
-    case 'settings':
-      return { ...state, settings: event.settings }
-    case 'problem':
-      return { ...state, error: event.error }
-    case 'ask':
-      return { ...state, asks: [...state.asks, event] }
-    case 'answered':
-      return { ...state, asks: state.asks.filter((ask) => ask.id !== event.id) }
-    case 'idle':
-      return { ...state, ...quiet(state), error: event.error ?? undefined }
-    case 'closed':
-      return { ...state, ...quiet(state), closed: true, error: event.error ?? undefined }
   }
+  return state
 }
-
-/** Nothing runs and nothing is asked any more. */
-const quiet = ({ items }: ChatState) => ({
-  busy: false,
-  asks: [],
-  items: items.map((item) =>
-    item.kind === 'tool' && item.state === 'running' ? { ...item, state: 'done' as const } : item,
-  ),
-})
 
 type Entry = { tool: Subscription; state: ChatState; chat: Chat }
 
@@ -127,7 +158,7 @@ export class Chats {
   open(key: string, tool: Subscription, resume: string | null) {
     if (this.all.has(key)) return
     const chat = openChat(this.projectId, tool, resume, (events) => {
-      if (this.all.get(key)?.chat === chat) this.change(key, (state) => events.reduce(reduce, state))
+      if (this.all.get(key)?.chat === chat) this.change(key, (state) => reduce(state, events))
     })
     this.all.set(key, { tool, chat, state: { ...START, conversation: resume } })
     this.tell()
@@ -140,19 +171,25 @@ export class Chats {
     if (!entry) return
     this.close(key)
     this.open(key, entry.tool, entry.state.conversation)
+    this.write(key, entry.state.draft)
   }
 
   send(key: string, text: string) {
     const entry = this.all.get(key)
     if (!entry) return
-    const id = `sent-${++this.sent}`
+    const id = `${SENT}${++this.sent}`
     this.change(key, (state) => ({
       ...state,
       busy: true,
+      draft: '',
       error: undefined,
       items: [...state.items, { kind: 'text', id, role: 'user', text }],
     }))
     entry.chat.send(text).catch((error) => this.fail(key, entry.chat, error))
+  }
+
+  write(key: string, draft: string) {
+    this.change(key, (state) => ({ ...state, draft }))
   }
 
   prepare(key: string) {

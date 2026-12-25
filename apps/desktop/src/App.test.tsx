@@ -939,9 +939,12 @@ test('the agent acts only after a yes', async () => {
   render(<App />)
   await newChat()
   const choices = ['allow', 'allow_always', 'deny']
-  await say(READY, { type: 'ask', id: 'q', title: 'command', detail: 'rm x', choices, questions: [] })
+  const always = [{ what: 'Bash(rm:*)', place: 'localSettings' }]
+  await say(READY, { type: 'ask', id: 'q', title: 'command', detail: 'rm x', choices, always, questions: [] })
   const ask = within(await screen.findByRole('group', { name: '要執行這個指令嗎？' }))
   expect(ask.getByText('rm x')).toBeTruthy()
+  // It says how far the second button goes.
+  expect(ask.getByText('Bash(rm:*)').parentElement!.textContent).toContain('以後在這個專案都允許')
   await userEvent.click(ask.getByRole('button', { name: '拒絕' }))
   expect(sent('chat_answer')).toEqual([{ id: 1, ask: 'q', answer: { choice: 'deny', answers: {} } }])
   await say({ type: 'answered', id: 'q' })
@@ -951,8 +954,8 @@ test('the agent acts only after a yes', async () => {
 test('a question of the agent can be answered', async () => {
   render(<App />)
   await newChat()
-  const questions = [{ id: 'q1', text: 'Which?', options: ['A', 'B'], several: false }]
-  await say(READY, { type: 'ask', id: 'q', title: 'question', detail: '', choices: ['allow', 'deny'], questions })
+  const questions = [{ id: 'q1', text: 'Which?', options: [{ label: 'A', description: null }, { label: 'B', description: null }], several: false, secret: false }]
+  await say(READY, { type: 'ask', id: 'q', title: 'question', detail: '', choices: ['allow', 'deny'], always: [], questions })
   expect((await screen.findByRole<HTMLButtonElement>('button', { name: '回答' })).disabled).toBe(true)
   await click('A')
   await click('B')
@@ -1037,4 +1040,38 @@ test('the colors can be chosen, and stay that way', async () => {
   delete document.documentElement.dataset.palette
   render(<App />)
   await waitFor(() => expect(document.documentElement.dataset.palette).toBe('steel'))
+})
+
+test('what was typed stays when another conversation is opened', async () => {
+  answers.project_conversations = () => [
+    { tool: 'claude', conversations: [chat('claude', 'a', 'First', 1), chat('claude', 'b', 'Second', 2)], error: null },
+  ]
+  render(<App />)
+  await openProject('one')
+  await click('對話')
+  await click(/First/)
+  await userEvent.type(await composer(), 'draft')
+  await click(/Second/)
+  await userEvent.click(await screen.findByRole('tab', { name: 'First' }))
+  expect((await composer()).value).toBe('draft')
+})
+
+test('a conversation runs in a terminal or in a chat, not in both', async () => {
+  answers.project_conversations = oneChat('codex')
+  const order: string[] = []
+  answers.chat_close = () => order.push('close')
+  answers.terminal_open = () => order.push('terminal')
+  render(<App />)
+  await openProject('one')
+  await click('對話')
+  await click(/Fix it/)
+  await say(READY)
+  const row = await within(document.querySelector<HTMLElement>('.browse')!).findByRole('button', { name: /Fix it/ })
+  await userEvent.pointer({ keys: '[MouseRight]', target: row })
+  await userEvent.click(await screen.findByRole('menuitem', { name: '在終端機接續' }))
+  await waitFor(() => expect(order).toEqual(['close', 'terminal']))
+  expect(screen.queryByRole('log')).toBeNull()
+  await userEvent.click(row)
+  expect(screen.queryByRole('log')).toBeNull()
+  expect(sent('chat_open')).toHaveLength(1)
 })

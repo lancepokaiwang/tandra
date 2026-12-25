@@ -21,6 +21,8 @@ export function Terminals(props: {
   resume: { conversation: Conversation } | undefined
   /** Gets the number of programs that run now. */
   onLive: (count: number) => void
+  /** Gets the conversations that go on here: the tool and the id. */
+  onConversations: (keys: string[]) => void
 }) {
   const { projectId, active, onLive } = props
   const t = useTexts()
@@ -68,6 +70,11 @@ export function Terminals(props: {
 
   const running = tabs.filter((tab) => !tab.ended).length
   useEffect(() => onLive(running), [onLive, running])
+  const { onConversations } = props
+  useEffect(() => {
+    const open = tabs.filter((tab) => tab.resume && !tab.ended)
+    onConversations(open.map((tab) => `${tab.program} ${tab.resume}`))
+  }, [onConversations, tabs])
 
   const more = (
     <button
