@@ -43,11 +43,15 @@ impl App {
     }
 
     fn heartbeat(&self) {
+        self.beat_and_sweep(STALE_SECONDS);
+    }
+
+    fn beat_and_sweep(&self, stale_seconds: i64) {
         // A failure only skips this turn: the next one tries again.
         let Ok(store) = self.store() else { return };
         // The beat comes first, or a computer that wakes up from sleep would
         // interrupt its own runs.
-        let _ = store.beat(&self.runner).and_then(|()| store.interrupt_stale(STALE_SECONDS));
+        let _ = store.beat(&self.runner).and_then(|()| store.interrupt_stale(stale_seconds));
     }
 
     /// Ends the runs of this window, whose chats are about to be lost.
@@ -102,6 +106,8 @@ pub fn set_auto_dispatch(app: State<App>, project_id: i64, on: bool) -> Result<(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use tandra_core::{Agent, DispatchStatus, NewDispatch, Store};
 
     use crate::commands::App;
@@ -112,17 +118,23 @@ mod tests {
 
     /// Lets the runner of `app` claim a new dispatch, and returns its project.
     fn claim(app: &App) -> i64 {
+        claim_as(app, &app.runner, Agent::Codex)
+    }
+
+    /// The same for any runner, in a project of its own for each agent.
+    fn claim_as(app: &App, runner: &str, to: Agent) -> i64 {
         let store = app.store().unwrap();
-        let project_id = store.add_project("p", "/w/p").unwrap().id;
+        let path = format!("/w/{to:?}");
+        let project_id = store.add_project("p", &path).unwrap().id;
         let new = NewDispatch {
             task_id: store.create_task(project_id, "t", "", None).unwrap().id,
             from: Agent::ClaudeCode,
-            to: Agent::Codex,
+            to,
             depends_on: Vec::new(),
         };
         let id = store.dispatch_task(project_id, new).unwrap().id;
         store.allow_dispatch(project_id, id).unwrap();
-        store.claim_dispatch(&app.runner).unwrap().unwrap();
+        store.claim_dispatch(runner).unwrap().unwrap();
         project_id
     }
 
@@ -163,12 +175,16 @@ mod tests {
     }
 
     #[test]
-    fn heartbeat_keeps_own_runs() {
+    fn heartbeat_keeps_own_runs_and_ends_stale_ones() {
         let dir = tempfile::tempdir().unwrap();
         let app = app(&dir);
-        let project_id = claim(&app);
-        app.heartbeat();
-        assert_eq!(status(&app, project_id), DispatchStatus::Running);
+        let own = claim(&app);
+        let other = claim_as(&app, "another", Agent::Antigravity);
+        // Both runs get older than the limit.
+        std::thread::sleep(Duration::from_millis(1200));
+        app.beat_and_sweep(1);
+        assert_eq!(status(&app, own), DispatchStatus::Running);
+        assert_eq!(status(&app, other), DispatchStatus::Interrupted);
     }
 
     #[test]
