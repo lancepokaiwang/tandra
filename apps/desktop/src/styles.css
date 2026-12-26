@@ -2533,6 +2533,16 @@ header h2 {
   margin-top: 8px;
   color: var(--muted);
 }
+.confirm .all-that-goes {
+  max-height: 40vh;
+  margin: 12px 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.confirm .all-that-goes .what-goes {
+  margin: 6px 0;
+}
 .confirm .what-goes {
   display: flex;
   align-items: center;

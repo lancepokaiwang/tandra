@@ -40,7 +40,7 @@ import { needOf } from '../tasks'
 import { guessLink } from '../tree'
 import { BROWSE_WIDTH, PREVIEW_MIN, type Settings, useSettings, withMode } from '../settings'
 import { Changes } from './Changes'
-import { Conversations, DeleteDialog } from './Conversations'
+import { Conversations, DeleteDialog, type Doomed } from './Conversations'
 import { AutoDispatchSwitch, type DispatchAct, isActive, isUnstarted } from './Dispatch'
 import { Editor } from './Editor'
 import { FileTree } from './FileTree'
@@ -502,9 +502,17 @@ export function ProjectView(props: {
     if (e.key === 'ArrowRight') saveWidth(fit(width + 24))
   }
 
-  /** The conversation that the user may want to delete. */
-  const [doomed, setDoomed] = useState<Conversation>()
-  const remove = async (c: Conversation) => {
+  /** The conversations that the user may want to delete. */
+  const [doomed, setDoomed] = useState<{ all: Doomed[]; kept: number }>()
+  const removeAll = async (all: Doomed[]) => {
+    // One after the other: after a failure, the rest still stands below its dispatcher.
+    for (const { conversation } of all) {
+      if (!(await remove(conversation))) break
+    }
+    setRemoved((n) => n + 1)
+  }
+  /** Whether it is gone. */
+  const remove = async (c: Conversation): Promise<boolean> => {
     onError(undefined)
     const item = itemOf(c)
     try {
@@ -512,13 +520,14 @@ export function ProjectView(props: {
       await deleteConversation(project.id, c)
       setPanes((p) => forget(p, item))
       setGone((all) => [...all, keyOf({ type: 'conversation', conversation: c })])
+      return true
     } catch (error) {
       onError(error)
       if (groups.some((group) => group.tabs.some((tab) => tab.key === keyOf(item)))) {
         chats.open(keyOf(item), c.tool, c.id)
       }
+      return false
     }
-    setRemoved((n) => n + 1)
   }
 
   const toggle = browse ? t.collapseBrowse : t.expandBrowse
@@ -719,7 +728,7 @@ export function ProjectView(props: {
                   chats.close(keyOf(item)).then(() => setResume({ conversation }))
                   setPanes((p) => forget(p, item))
                 }}
-                onDelete={setDoomed}
+                onDelete={(all, kept) => setDoomed({ all, kept })}
                 onOrder={(conversationOrder) => props.onSettings({ conversationOrder })}
                 selected={conversation}
                 onOpen={(c) => {
@@ -791,8 +800,9 @@ export function ProjectView(props: {
         resume={resume} onLive={setRunning} onConversations={setInTerminals} onBlocked={tellBlocked} />
       {doomed && (
         <DeleteDialog
-          conversation={doomed}
-          onDelete={() => remove(doomed)}
+          doomed={doomed.all}
+          kept={doomed.kept}
+          onDelete={() => removeAll(doomed.all)}
           onClose={() => setDoomed(undefined)}
         />
       )}
