@@ -2334,3 +2334,77 @@ test('an attempt that waits for the old tool can be stopped, but has no chat to 
   expect(dispatchPart().getByRole('button', { name: '停止' })).toBeTruthy()
   expect(dispatchPart().queryByRole('button', { name: '開啟對話' })).toBeNull()
 })
+
+const TAKEN = '已有人在處理這項任務，所以不會啟動。'
+
+test.each(['pending', 'queued'])('a %s dispatch of a task that somebody works on says so', (status) => {
+  for (const task of ['in_progress', 'waiting']) {
+    const view = showDispatch(taskWith(dispatched({ status }), { status: task }))
+    expect(screen.getByText(TAKEN)).toBeTruthy()
+    view.unmount()
+  }
+  showDispatch(taskWith(dispatched({ status }), { status: 'in_progress' }), { language: 'en' })
+  expect(screen.getByText('Somebody already works on this task, so it does not start.')).toBeTruthy()
+})
+
+test.each([
+  ['a task that is to do', dispatched(), 'todo'],
+  ['a review', review(), 'in_progress'],
+  ['a dispatch that runs', dispatched({ status: 'running' }), 'in_progress'],
+])('nobody is said to be in the way of %s', (_, latest, status) => {
+  showDispatch(taskWith(latest, { status }))
+  expect(screen.queryByText(TAKEN)).toBeNull()
+})
+
+/** The two ways in which a chat can fail to get the instruction that it was started with. */
+const lost = {
+  'cannot be opened': () => {
+    const opened = answers.chat_open!
+    answers.chat_open = () => {
+      answers.chat_open = opened
+      throw { code: 'not_installed', detail: 'codex is not installed' }
+    }
+  },
+  'ends before the instruction arrives': () => {},
+}
+const loseIt = async (how: keyof typeof lost) => {
+  if (how === 'ends before the instruction arrives') await say({ type: 'closed', error: 'exit code 1' })
+  await settle()
+}
+const offered = () => screen.queryByRole('button', { name: '送出接手指示' })
+
+test.each(Object.keys(lost) as (keyof typeof lost)[])(
+  'the chat of a run that %s never offers to send its instruction',
+  async (how) => {
+    const add = queue()
+    lost[how]()
+    add(claimed())
+    render(<App />)
+    await round()
+    await openProject('one')
+    await userEvent.click(screen.getByRole('tab', { name: /Codex|Take over/ }))
+    await loseIt(how)
+    expect(offered()).toBeNull()
+    await click('重新連線')
+    await settle()
+    expect(offered()).toBeNull()
+  },
+)
+
+test.each(Object.keys(lost) as (keyof typeof lost)[])(
+  'the chat of a manual handover that %s still offers to send the instruction',
+  async (how) => {
+    answers.project_tasks = () => [taskWith(null)]
+    lost[how]()
+    render(<App />)
+    await openProject('one')
+    await click(/^任務/)
+    await click(/Fix it/)
+    await userEvent.click(handOverButton())
+    await loseIt(how)
+    expect(offered()).toBeTruthy()
+    await click('重新連線')
+    await settle()
+    expect(offered()).toBeTruthy()
+  },
+)

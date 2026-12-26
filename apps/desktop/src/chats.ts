@@ -44,10 +44,12 @@ export type ChatState = {
 }
 
 /**
- * `start` is what Tandra tells an agent that takes over a task, and `tandra`
- * what it asks of an agent in between.
+ * `start` is what Tandra tells an agent that takes over a task, `run` the same
+ * in the chat of a dispatch, and `tandra` what it asks of an agent in between.
+ * One of a `run` that the tool never got is not offered again: that would start
+ * work outside of the dispatch, which has its own retry.
  */
-export type Author = 'user' | 'start' | 'tandra'
+export type Author = 'user' | 'start' | 'run' | 'tandra'
 
 export type Offer = { to: Subscription; tasks: Task[] }
 

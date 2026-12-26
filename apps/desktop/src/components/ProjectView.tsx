@@ -236,7 +236,7 @@ export function ProjectView(props: {
         const item: Shown = { type: 'chat', tool, number: ++lastChat.current, quiet: true }
         const key = keyOf(item)
         chats.open(key, tool, null)
-        chats.send(key, startRun(run, t.languageName), 'start')
+        chats.send(key, startRun(run, t.languageName), 'run')
         setPanes((p) => openBehind(p, item))
         return { chats, key }
       })

@@ -56,6 +56,7 @@ const en = {
   autoDispatch: 'Automatic dispatch',
   autoDispatchHint: 'New dispatches start without asking you.',
   dispatchBusy: 'A dispatch of this task is running, so no other AI can take it over now.',
+  dispatchTaken: 'Somebody already works on this task, so it does not start.',
   noHandoff: (from: string, to: string) =>
     `${from} did not write a handoff, so ${to} was not started. Is Tandra set up for ${from}?`,
   whichTask: (to: string) => `Which task should ${to} take over?`,
@@ -426,6 +427,7 @@ const zhTW: Texts = {
   autoDispatch: '自動派工',
   autoDispatchHint: '開啟後，新的派工不用你允許就會開始。',
   dispatchBusy: '這個任務的派工正在執行，現在不能交接給其他 AI。',
+  dispatchTaken: '已有人在處理這項任務，所以不會啟動。',
   noHandoff: (from, to) => `${from} 沒有寫下交接，所以沒有啟動 ${to}。請確認 ${from} 已經設定 Tandra。`,
   whichTask: (to) => `要交接哪個任務給 ${to}？`,
   whichTaskHint: 'Tandra 無法確認這些交接是不是由這個對話寫下。你選擇之前不會啟動任何 AI。',

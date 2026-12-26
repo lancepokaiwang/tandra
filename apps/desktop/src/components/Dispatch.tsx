@@ -82,6 +82,8 @@ export function DispatchView(props: {
         ? t.returned
         : canAccept(task, d) && t.notReviewed
   const acts = actsFor(task, d, props.here, props.hasChat)
+  // The core leaves it in the queue until the task is to do again.
+  const taken = !review && isUnstarted(d) && (task.status === 'in_progress' || task.status === 'waiting')
   return (
     <section aria-label={t.dispatch}>
       <h4>
@@ -126,6 +128,7 @@ export function DispatchView(props: {
           </>
         )}
       </dl>
+      {taken && <p>{t.dispatchTaken}</p>}
       {acts.length > 0 && (
         <div className="dispatch-acts">
           {acts.map((act) => (
