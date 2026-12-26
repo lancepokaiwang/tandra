@@ -89,18 +89,24 @@ Answer in ${language}.`
 export const askReview = (run: Claimed, language: string) =>
   `Review the finished work on ${nameOf(run.task_id, run.title)} of this project. You dispatched it to ${run.from}. This is a review: do not go on with the work, and do not change any files.
 
-1. Call get_project_context and list_tasks of the tandra MCP server with this folder as project_path, and read the description of the task and its latest handoff.
-2. Check the files themselves and run the tests that cover the work. Do not rely on what the handoff says.
-3. Call review_dispatch with dispatch_id ${run.id}, from "${run.to}" and accept true or false. If you return the work, write in note what has to change.
+1. Call list_tasks of the tandra MCP server with this folder as project_path and include_done true, because the task is done. Read its description, with what the work has to meet, and its latest handoff.
+2. Call get_project_context for the decisions of the project, which the work has to follow, too.
+3. Check the files themselves and run the tests that cover the work. Do not rely on what the handoff says.
+4. Call review_dispatch with dispatch_id ${run.id}, from "${run.to}" and accept true or false. If you return the work, write in note what has to change.
+
+Do not change the status of the task, and do not write a handoff, even if the instructions of the tandra server ask for it: review_dispatch does what is needed.
 
 Answer in ${language}.`
 
+/** What the agent that does dispatched work is told. Its review comes by itself, but only when the task is done. */
+const doWork = (run: Claimed, language: string) =>
+  `${takeOver({ id: run.task_id, title: run.title }, TOOL_OF[run.to], language)}
+
+When the work is finished, set the task to done, and do not hand it over to anybody: Tandra asks for the review itself. If you write a handoff, leave out \`to\`.`
+
 /** What an agent is told that starts on a claimed dispatch. */
 export function startRun(run: Claimed, language: string): string {
-  const message =
-    run.kind === 'review'
-      ? askReview(run, language)
-      : takeOver({ id: run.task_id, title: run.title }, TOOL_OF[run.to], language)
+  const message = run.kind === 'review' ? askReview(run, language) : doWork(run, language)
   if (run.attempts === 1) return message
   return `${message}
 

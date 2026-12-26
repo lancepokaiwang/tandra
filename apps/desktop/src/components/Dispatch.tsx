@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { useEffect, useId, useRef } from 'react'
 import type { Agent, Dispatch, Project, Task } from '../api'
 import { type Texts, useTexts } from '../i18n'
 
@@ -25,6 +25,10 @@ const canAccept = (task: Task, d: Dispatch) =>
   d.accepted !== true &&
   (d.kind === 'review' || (d.attempts > 0 && !isUnstarted(d) && !isActive(d)))
 
+/** Another agent works on it, or waits for the user, and a retry would take it away. */
+const hasOther = (task: Task, d: Dispatch) =>
+  (task.status === 'in_progress' || task.status === 'waiting') && task.assignee !== null && task.assignee !== d.to
+
 function actsFor(task: Task, d: Dispatch, here: boolean, hasChat: boolean): DispatchAct[] {
   const acts: DispatchAct[] = []
   if (d.status === 'pending') acts.push('allow', 'cancel')
@@ -33,7 +37,7 @@ function actsFor(task: Task, d: Dispatch, here: boolean, hasChat: boolean): Disp
   if (isActive(d) && here && hasChat) acts.push('open')
   if (d.status === 'failed' || d.status === 'interrupted') {
     // Work that is done cannot run again.
-    if (d.kind === 'review' || task.status !== 'done') acts.push('retry')
+    if (d.kind === 'review' || (task.status !== 'done' && !hasOther(task, d))) acts.push('retry')
     acts.push('cancel')
   }
   if (canAccept(task, d)) acts.push('accept')
@@ -50,6 +54,32 @@ function reasonText(reason: string, t: Texts): string {
   return Object.hasOwn(t.agents, to) ? t.handedTo(t.agents[to as Agent]) : reason
 }
 
+/**
+ * Gives the focus to the part when the button that was used is gone, unless
+ * the user has moved on. It waits for the new status, which is read out then:
+ * a button of a run can go before the tasks are loaded again.
+ */
+function useFocusAfterAct(d: Dispatch | null) {
+  const part = useRef<HTMLElement>(null)
+  const used = useRef<{ button: HTMLElement; before: Dispatch | null }>(undefined)
+  useEffect(() => {
+    if (!used.current || used.current.button.isConnected) return
+    const { before } = used.current
+    if (d?.id === before?.id && d?.status === before?.status && d?.accepted === before?.accepted) return
+    used.current = undefined
+    if (document.activeElement === document.body) part.current?.focus()
+  })
+  return {
+    part,
+    onUse: (button: HTMLElement) => (used.current = { button, before: d }),
+    // The button still has the focus in the page when only the window loses it.
+    // React does not report the blur of a button that it removes.
+    onLeave: (button: HTMLElement) => {
+      if (document.activeElement !== button) used.current = undefined
+    },
+  }
+}
+
 export function DispatchView(props: {
   task: Task
   /** All of the project, to name the dependencies. */
@@ -62,7 +92,9 @@ export function DispatchView(props: {
 }) {
   const { task, tasks } = props
   const t = useTexts()
+  const statusId = useId()
   const d = task.latest_dispatch
+  const { part, onUse, onLeave } = useFocusAfterAct(d)
   if (!d) return null
   // A review goes the other way: from the one who did the work to the one who asked for it.
   const review = d.kind === 'review'
@@ -84,11 +116,12 @@ export function DispatchView(props: {
   const acts = actsFor(task, d, props.here, props.hasChat)
   // The core leaves it in the queue until the task is to do again.
   const taken = !review && isUnstarted(d) && (task.status === 'in_progress' || task.status === 'waiting')
+  const reviewWaits = review && isUnstarted(d) && task.status !== 'done'
   return (
-    <section aria-label={t.dispatch}>
+    <section ref={part} tabIndex={-1} aria-label={t.dispatch} aria-describedby={statusId}>
       <h4>
         {t.dispatch}
-        <small>{dispatchLabel(d, t)}</small>
+        <small id={statusId}>{dispatchLabel(d, t)}</small>
       </h4>
       <dl>
         <dt>{t.dispatchedBy}</dt>
@@ -129,10 +162,18 @@ export function DispatchView(props: {
         )}
       </dl>
       {taken && <p>{t.dispatchTaken}</p>}
+      {reviewWaits && <p>{t.reviewWaits}</p>}
       {acts.length > 0 && (
         <div className="dispatch-acts">
           {acts.map((act) => (
-            <button key={act} onClick={() => props.onAct(act)}>
+            <button
+              key={act}
+              onClick={(e) => {
+                onUse(e.currentTarget)
+                props.onAct(act)
+              }}
+              onBlur={(e) => onLeave(e.currentTarget)}
+            >
               {t.dispatchActs[act]}
             </button>
           ))}

@@ -54,11 +54,17 @@ const run = (more: Partial<Claimed> = {}): Claimed => ({
   reason: null, attempts: 1, accepted: null, depends_on: [], created_at: '', updated_at: '', title: 'Fix\nit', ...more,
 })
 
-test('a first run is told the same as in a handover by hand, and a later one more', () => {
+test('a first run is told more than in a handover by hand, and a later one still more', () => {
   const byHand = takeOver({ id: 7, title: 'Fix it' }, 'codex', 'English')
-  expect(startRun(run(), 'English')).toBe(byHand)
+  const first = startRun(run(), 'English')
+  expect(first.startsWith(byHand)).toBe(true)
+  // The review comes by itself, but only for a task that is done.
+  const more = first.slice(byHand.length)
+  expect(more).toContain('set the task to done')
+  expect(more).toContain('do not hand it over to anybody')
+  expect(more).toContain('leave out `to`')
   const again = startRun(run({ attempts: 2 }), 'English')
-  expect(again.startsWith(byHand)).toBe(true)
+  expect(again.startsWith(first)).toBe(true)
   expect(again).toContain('unfinished changes')
 })
 
@@ -70,4 +76,9 @@ test('a review is not a handover, and gives its result with the right names', ()
   expect(text).toContain('do not change any files')
   expect(text).toContain('review_dispatch with dispatch_id 41, from "claude-code"')
   expect(text).not.toContain('in_progress')
+  expect(text).not.toContain('Tandra asks for the review')
+  // The other calls leave out a task that is done.
+  expect(text).toMatch(/list_tasks .*include_done true/)
+  expect(text).toMatch(/get_project_context .*decisions/)
+  expect(text).toContain('Do not change the status of the task, and do not write a handoff')
 })

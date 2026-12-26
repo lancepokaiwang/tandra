@@ -2356,6 +2356,124 @@ test.each([
   expect(screen.queryByText(TAKEN)).toBeNull()
 })
 
+const REVIEW_WAITS = '任務目前不是「完成」，驗收會等任務再次完成才開始。'
+
+test.each(['pending', 'queued'])('a %s review of a task that is no longer done says what it waits for', (status) => {
+  for (const task of ['todo', 'in_progress', 'waiting']) {
+    const view = showDispatch(taskWith(review({ status }), { status: task }))
+    expect(screen.getByText(REVIEW_WAITS)).toBeTruthy()
+    view.unmount()
+  }
+  showDispatch(taskWith(review({ status }), { status: 'in_progress' }), { language: 'en' })
+  expect(screen.getByText('The task is not done, so the review waits until it is done again.')).toBeTruthy()
+})
+
+test.each([
+  ['a queued review of a done task', review(), 'done'],
+  ['a running review', review({ status: 'running' }), 'in_progress'],
+  ['queued work', dispatched(), 'in_progress'],
+])('%s does not wait for the task to be done again', (_, latest, status) => {
+  showDispatch(taskWith(latest, { status }))
+  expect(screen.queryByText(REVIEW_WAITS)).toBeNull()
+})
+
+test.each([
+  ['work that another agent has begun', dispatched({ status: 'failed' }), 'in_progress', 'antigravity', ['取消']],
+  ['work that waits with another agent', dispatched({ status: 'interrupted' }), 'waiting', 'antigravity', ['取消']],
+  ['work that its own agent has begun', dispatched({ status: 'failed' }), 'in_progress', 'codex', ['重試', '取消']],
+  ['work that nobody has', dispatched({ status: 'failed' }), 'in_progress', null, ['重試', '取消']],
+  ['a task that is to do', dispatched({ status: 'failed' }), 'todo', 'antigravity', ['重試', '取消']],
+  ['a review', review({ status: 'failed' }), 'in_progress', 'antigravity', ['重試', '取消']],
+])('only work that no other agent has can be tried again: %s', (_, latest, status, assignee, expected) => {
+  showDispatch(taskWith(latest, { status, assignee }))
+  expect(buttons()).toEqual(expected)
+})
+
+/** What a screen reader says of the part that has the focus. */
+const focusSays = () => {
+  const part = document.activeElement!
+  const status = document.getElementById(part.getAttribute('aria-describedby') ?? '')
+  return `${part.getAttribute('aria-label')}: ${status?.textContent}`
+}
+
+test('when the button that was used is gone, the focus moves to the dispatch and its new status', async () => {
+  const change = await openDispatched(dispatched({ status: 'failed' }))
+  answers.dispatch_retry = () => {
+    change(taskWith(dispatched()))
+    return dispatched()
+  }
+  dispatchPart().getByRole('button', { name: '重試' }).focus()
+  await userEvent.keyboard('{Enter}')
+  await waitFor(() => expect(dispatchPart().queryByRole('button', { name: '重試' })).toBeNull())
+  expect(focusSays()).toBe('派工: 排隊中')
+})
+
+test('the focus waits for the new status when a stopped run loses its button before', async () => {
+  let current = taskWith(claimed())
+  await openRunning()
+  let load = () => {}
+  answers.project_tasks = () => new Promise((resolve) => (load = () => resolve([current])))
+  current = taskWith(claimed({ status: 'failed', reason: 'stopped' }))
+  dispatchPart().getByRole('button', { name: '停止' }).focus()
+  await userEvent.keyboard('{Enter}')
+  await settle()
+  expect(dispatchPart().queryByRole('button', { name: '停止' })).toBeNull()
+  expect(document.activeElement).toBe(document.body)
+  await act(async () => load())
+  await settle()
+  expect(focusSays()).toBe('派工: 失敗')
+})
+
+test('the focus stays where the user has moved it after an act', async () => {
+  const change = await openDispatched(dispatched({ status: 'pending' }))
+  let allow = () => {}
+  answers.dispatch_allow = () =>
+    new Promise((resolve) => {
+      allow = () => {
+        change(taskWith(dispatched()))
+        resolve(dispatched())
+      }
+    })
+  const use = () => userEvent.click(dispatchPart().getByRole('button', { name: '允許' }))
+  await use()
+  listedRow().focus()
+  await act(async () => allow())
+  await waitFor(() => expect(dispatchPart().queryByRole('button', { name: '允許' })).toBeNull())
+  expect(document.activeElement).toBe(listedRow())
+
+  // Also when it is nowhere, because the user has clicked on the page.
+  change(taskWith(dispatched({ status: 'pending' })))
+  fireEvent.focus(window)
+  await waitFor(() => expect(dispatchPart().getByRole('button', { name: '允許' })).toBeTruthy())
+  await use()
+  await userEvent.click(document.body)
+  await act(async () => allow())
+  await waitFor(() => expect(dispatchPart().queryByRole('button', { name: '允許' })).toBeNull())
+  expect(document.activeElement).toBe(document.body)
+
+  // And on macOS, where a click does not give the focus to a button.
+  change(taskWith(dispatched({ status: 'pending' })))
+  fireEvent.focus(window)
+  await waitFor(() => expect(dispatchPart().getByRole('button', { name: '允許' })).toBeTruthy())
+  listedRow().focus()
+  fireEvent.click(dispatchPart().getByRole('button', { name: '允許' }))
+  await act(async () => allow())
+  await waitFor(() => expect(dispatchPart().queryByRole('button', { name: '允許' })).toBeNull())
+  expect(document.activeElement).toBe(listedRow())
+})
+
+test('a button that is still there after an act keeps the focus', async () => {
+  await openDispatched(dispatched({ status: 'failed' }))
+  answers.dispatch_retry = () => {
+    throw new Error('task 7 is already dispatched')
+  }
+  const retry = dispatchPart().getByRole('button', { name: '重試' })
+  await userEvent.click(retry)
+  await screen.findByRole('alert')
+  await settle()
+  expect(document.activeElement).toBe(retry)
+})
+
 /** The two ways in which a chat can fail to get the instruction that it was started with. */
 const lost = {
   'cannot be opened': () => {
