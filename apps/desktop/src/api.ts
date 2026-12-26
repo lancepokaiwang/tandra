@@ -463,8 +463,9 @@ export type UpdateStatus = { version: string; supported: boolean; ready: string 
 
 export const readUpdate = () => invoke<UpdateStatus>('update_status')
 
-/** Answers when a new version is downloaded, or when there is none. */
-export const checkUpdate = () => invoke<UpdateStatus>('update_check')
+/** Answers when a new version is downloaded, or when there is none. Unless the
+ * user `asked` for it, it fails when automatic updates are turned off. */
+export const checkUpdate = (asked: boolean) => invoke<UpdateStatus>('update_check', { asked })
 
 /** Whether closing the window installs an update. */
 export const setAutoUpdate = (on: boolean) => invoke<void>('update_auto', { on })
