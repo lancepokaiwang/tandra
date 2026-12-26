@@ -30,10 +30,11 @@ export type ChangeKind =
   | 'conflicted'
   /** A repository of its own inside the project. */
   | 'repository'
-/** `repo` is the repository that the file belongs to, if it is not the project itself. */
+/**
+ * The paths start at the project. `repo` is the repository that the file belongs
+ * to, if it is not the project itself.
+ */
 export type FileChange = { path: string; old_path: string | null; kind: ChangeKind; repo?: string }
-/** From the folder of the project. */
-export const fullPath = ({ repo, path }: FileChange) => (repo ? `${repo}/${path}` : path)
 export type Repository = {
   /** Inside the project, and empty for the project itself. */
   path: string

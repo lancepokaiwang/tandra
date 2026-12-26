@@ -107,6 +107,7 @@ const en = {
   deleteTaskText: 'Its handoffs and dispatches are deleted, too. This cannot be undone.',
   setStatus: (status: string) => `Set to “${status}”`,
   general: 'General',
+  looks: 'Look and colors',
   aiAccounts: 'AI connections',
   aiAccountsHint: 'Tandra uses the official tools and never sees your password.',
   accountStates: {
@@ -656,6 +657,7 @@ const zhTW: Texts = {
   deleteTaskText: '它的交接和派工也會一起刪除，無法復原。',
   setStatus: (status) => `改為「${status}」`,
   general: '一般',
+  looks: '外觀與配色',
   aiAccounts: 'AI 連接',
   aiAccountsHint: 'Tandra 使用各家的官方工具，不會看到你的密碼。',
   accountStates: { not_installed: '沒有安裝', signed_out: '尚未連接', signed_in: '已連接', unknown: '狀態不明' },

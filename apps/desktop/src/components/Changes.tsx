@@ -1,4 +1,4 @@
-import { type FileChange, fullPath, type Project, type Repository } from '../api'
+import type { FileChange, Project, Repository } from '../api'
 import { describeError, useTexts } from '../i18n'
 import { fileIcon, Icon } from './Icon'
 import { useMenu, usePathItems } from './Menu'
@@ -6,7 +6,7 @@ import { useMenu, usePathItems } from './Menu'
 export function Changes(props: {
   project: Project
   status: { value?: Repository[]; error?: unknown }
-  /** The full path of the change that is open. */
+  /** The path of the change that is open. */
   selected: string | undefined
   onOpen: (change: FileChange) => void
 }) {
@@ -56,20 +56,22 @@ function List(props: { project: Project; repo: Repository; selected: string | un
   return (
     <ul className="changes">
       {repo.changes.map((change) => {
-        const slash = change.path.lastIndexOf('/')
-        const path = fullPath(change)
+        const { path } = change
+        const slash = path.lastIndexOf('/')
+        // The heading names the repository already.
+        const start = repo.path === '' ? 0 : repo.path.length + 1
         return (
-          <li key={`${change.kind} ${change.path}`}>
+          <li key={`${change.kind} ${path}`}>
             <button
               className="row"
-              title={change.old_path ? `${change.old_path} → ${change.path}` : change.path}
+              title={change.old_path ? `${change.old_path} → ${path}` : path}
               aria-current={path === props.selected ? 'true' : undefined}
               onClick={() => props.onOpen(change)}
               onContextMenu={(e) => openMenu(e, pathItems(props.project, path, change.kind !== 'deleted'))}
             >
-              <Icon name={change.kind === 'repository' ? 'folder' : fileIcon(change.path)} />
-              <span className="name">{change.path.slice(slash + 1)}</span>
-              <small>{change.path.slice(0, Math.max(slash, 0))}</small>
+              <Icon name={change.kind === 'repository' ? 'folder' : fileIcon(path)} />
+              <span className="name">{path.slice(slash + 1)}</span>
+              <small>{path.slice(start, Math.max(slash, start))}</small>
               <span className={`kind ${change.kind}`}>{t.kinds[change.kind]}</span>
             </button>
           </li>

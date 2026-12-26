@@ -40,14 +40,15 @@ export const FOR_FOLDERS: Opener[] = ['git_bash', 'terminal']
 
 /**
  * The programs that are installed. VS Code is always offered, and says so if it
- * is missing. Those that this version has no name for are left out.
+ * is missing. Those that this version has no name for are left out. A
+ * terminal is part of every system.
  */
 export function useFoundOpeners(): Opener[] {
   const [found, setFound] = useState<Opener[]>([])
   useEffect(() => {
     listOpeners().then(setFound, () => {})
   }, [])
-  return ['vscode', ...found.filter((one) => one !== 'vscode' && (one in OPENER_NAMES || one === 'terminal'))]
+  return ['vscode', ...found.filter((one) => one !== 'vscode' && one in OPENER_NAMES), 'terminal']
 }
 
 export const OpenersContext = createContext<Opener[]>(['vscode'])

@@ -466,8 +466,12 @@ main {
   background: currentColor;
   animation: pulse 2s ease-out infinite;
 }
+.sidebar h1 svg:first-child {
+  flex: none;
+}
 .sidebar-end {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
 .place.add {
@@ -767,6 +771,9 @@ main {
   border: solid var(--muted);
   border-width: 0 2px 2px 0;
   border-radius: 0 0 5px;
+}
+.usage .cards {
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
 }
 .widget .card,
 .widget .subscription {
@@ -1858,7 +1865,7 @@ header h2 {
 .pages {
   overflow-y: auto;
   margin-right: -20px;
-  padding: 2px 20px 22px 2px;
+  padding: 2px 20px 22px 4px;
   scroll-behavior: smooth;
 }
 .pages > section {
@@ -2442,14 +2449,14 @@ header h2 {
 }
 .copy-message {
   align-self: flex-start;
-  margin: 2px 0 -4px -6px;
+  margin: 0 0 -16px -6px;
   padding: 4px 6px;
   opacity: 0;
   transition: opacity var(--fast);
 }
 .mine .copy-message {
   align-self: flex-end;
-  margin: 0 -2px -4px 0;
+  margin: 0 -2px -14px 0;
 }
 :is(.mine, .theirs):hover > .copy-message,
 .copy-message:focus-visible {
@@ -2832,8 +2839,10 @@ header h2 {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.repository h4 .count {
+  margin-left: auto;
+}
 .repository h4 .branch {
-  flex: 1;
   font: 12px var(--mono);
   color: var(--accent);
 }

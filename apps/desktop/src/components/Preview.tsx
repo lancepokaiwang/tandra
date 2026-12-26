@@ -1,7 +1,6 @@
 import { memo, type MouseEvent, type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   type FileChange,
-  fullPath,
   openLink,
   openOutside,
   type Preview,
@@ -153,8 +152,7 @@ export const DiffView = (props: DiffProps) =>
 /** A picture before and after the change. */
 function PictureDiff({ projectId, change, refresh, missing }: DiffProps) {
   const t = useTexts()
-  const { kind } = change
-  const path = fullPath(change)
+  const { kind, path } = change
   const { value, error } = useLoaded(
     path,
     refresh,
@@ -191,8 +189,7 @@ function TextDiff(props: {
   refresh: number
   missing: boolean
 }) {
-  const { old_path } = props.change
-  const path = fullPath(props.change)
+  const { path, old_path } = props.change
   const { value, error } = useLoaded(
     `${old_path ?? ''}\0${path}`,
     props.refresh,

@@ -1,4 +1,4 @@
-import { type Conversation, type FileChange, fullPath, type Subscription } from './api'
+import type { Conversation, FileChange, Subscription } from './api'
 
 export type Shown =
   /** With `preview`, it starts as a page instead of its text. */
@@ -23,7 +23,7 @@ export function keyOf(item: Shown): string {
     case 'file':
       return `file ${item.path}`
     case 'change':
-      return `change ${fullPath(item.change)}`
+      return `change ${item.change.path}`
     case 'task':
       return `task ${item.id}`
     case 'conversation':

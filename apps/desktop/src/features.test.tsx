@@ -40,7 +40,7 @@ beforeEach(() => {
     project_file: () => ({ kind: 'text', text: 'hello\n', truncated: false, editable: true }),
     project_files: () => ['src/main.rs', 'src/lib.rs', 'README.md'],
     project_changes: none,
-    openers: () => ['vscode', 'cursor', 'terminal'],
+    openers: () => ['vscode', 'cursor'],
     account: () => 'signed_in',
     terminal_open: () => 1,
     chat_open: () => 1,
@@ -388,8 +388,8 @@ test('a changed picture is shown before and after', async () => {
 test('repositories below the project are listed one by one', async () => {
   const changed = (path: string) => [{ path, old_path: null, kind: 'modified' }]
   answers.project_changes = () => [
-    { path: 'api', branch: 'main', changes: changed('a.rs') },
-    { path: 'web', branch: 'dev', changes: changed('a.rs') },
+    { path: 'api', branch: 'main', changes: changed('api/a.rs') },
+    { path: 'web', branch: 'dev', changes: changed('web/a.rs') },
   ]
   answers.project_diff = () => ({ text: '@@ -1 +1 @@\n-x\n+y\n', truncated: false })
   render(<App />)
@@ -397,7 +397,7 @@ test('repositories below the project are listed one by one', async () => {
   await click(/^變更 ?2/)
   const web = within(await screen.findByRole('region', { name: 'web 的變更' }))
   await userEvent.click(web.getByRole('button', { name: /a\.rs/ }))
-  await waitFor(() => expect(sent('project_diff')).toEqual([{ projectId: 1, repo: 'web', path: 'a.rs', oldPath: null }]))
+  await waitFor(() => expect(sent('project_diff')).toEqual([{ projectId: 1, repo: 'web', path: 'web/a.rs', oldPath: null }]))
 })
 
 test('a new project is made, and the agent starts to plan it', async () => {

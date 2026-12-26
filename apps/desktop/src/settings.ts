@@ -38,10 +38,10 @@ export const WIDGETS = ['waiting', 'in_progress', 'todo', 'pulls', 'usage', 'pro
 export type Widget = { id: (typeof WIDGETS)[number]; w: number; h: number }
 export const WIDGET_SIZE = { w: { min: 3, max: 12 }, h: { min: 3, max: 24 } }
 export const DEFAULT_WIDGETS: Widget[] = [
-  { id: 'waiting', w: 4, h: 7 },
-  { id: 'in_progress', w: 4, h: 7 },
-  { id: 'todo', w: 4, h: 7 },
-  { id: 'usage', w: 12, h: 6 },
+  { id: 'waiting', w: 4, h: 6 },
+  { id: 'in_progress', w: 4, h: 6 },
+  { id: 'todo', w: 4, h: 6 },
+  { id: 'usage', w: 12, h: 7 },
   { id: 'pulls', w: 12, h: 4 },
   { id: 'projects', w: 8, h: 8 },
   { id: 'activity', w: 4, h: 8 },

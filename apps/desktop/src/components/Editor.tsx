@@ -13,7 +13,6 @@ import type { Local } from '../agents'
 import {
   type Claimed,
   copyText,
-  fullPath,
   type Project,
   type Subscription,
   type Task,
@@ -409,7 +408,7 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
 /** What else can be done with the file behind a tab. */
 function itemsOf(project: Project, item: Shown, pathItems: ReturnType<typeof usePathItems>) {
   if (item.type === 'file') return pathItems(project, item.path, true)
-  if (item.type === 'change') return pathItems(project, fullPath(item.change), item.change.kind !== 'deleted')
+  if (item.type === 'change') return pathItems(project, item.change.path, item.change.kind !== 'deleted')
   return []
 }
 
@@ -425,7 +424,7 @@ function describe(
     case 'file':
       return [fileIcon(item.path), last(item.path), item.path]
     case 'change':
-      return ['branch', t.changesOf(last(item.change.path)), t.changesOf(fullPath(item.change))]
+      return ['branch', t.changesOf(last(item.change.path)), t.changesOf(item.change.path)]
     case 'task': {
       const title = tasks?.find((task) => task.id === item.id)?.title ?? `#${item.id}`
       return ['task', title, title]

@@ -50,7 +50,7 @@ export function SettingsDialog(props: {
   const [current, setCurrent] = useState<Page>('general')
   const titles = {
     general: t.general,
-    looks: t.appearance,
+    looks: t.looks,
     accounts: t.aiAccounts,
     notices: t.notifications,
     terminal: t.programs.shell,

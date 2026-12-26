@@ -17,7 +17,6 @@ import {
   type Claimed,
   type Conversation,
   deleteConversation,
-  fullPath,
   listTasks,
   openIn,
   type Project,
@@ -595,7 +594,7 @@ export function ProjectView(props: {
             <Changes
               project={project}
               status={status}
-              selected={shown?.type === 'change' ? fullPath(shown.change) : undefined}
+              selected={shown?.type === 'change' ? shown.change.path : undefined}
               onOpen={(change) => show({ type: 'change', change })}
             />
           </div>
