@@ -2903,6 +2903,8 @@ test('only a check that the user asked for shows its error', async () => {
   expect(screen.queryByRole('alert')).toBeNull()
   await click('立即檢查')
   expect((await screen.findByRole('alert')).textContent).toBe('無法更新：offline')
+  // Turning automatic updates off stops only the first of them.
+  expect(callsOf('update_check')).toEqual([{ asked: false }, { asked: true }])
   installed()
   await click('立即檢查')
   expect(await screen.findByText('已是最新版')).toBeTruthy()

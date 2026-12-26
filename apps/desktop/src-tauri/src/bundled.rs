@@ -63,9 +63,10 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
 }
 
-/// Windows does not overwrite a running program, but it can be renamed.
+/// Windows does not overwrite a running program, but it can be renamed. Other
+/// systems replace it in one step, so that an agent always finds a program.
 fn replace(fresh: &Path, file: &Path, bin: &Path, name: &str) -> io::Result<()> {
-    if !file.exists() {
+    if cfg!(unix) || !file.exists() {
         return fs::rename(fresh, file);
     }
     let old = (1..)
@@ -169,6 +170,25 @@ mod tests {
         fs::write(bin.path().join("tandra-mcp.old-1"), "old").unwrap();
         sync(source.path(), bin.path()).unwrap();
         assert_eq!(names(bin.path()).len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_program_is_never_missing() {
+        let bin = tempfile::tempdir().unwrap();
+        let sources = [installed("1"), installed("2")];
+        sync(sources[0].path(), bin.path()).unwrap();
+        let file = program(bin.path(), "tandra-mcp");
+        std::thread::scope(|scope| {
+            let updates = scope.spawn(|| {
+                for n in 0..200 {
+                    sync(sources[n % 2].path(), bin.path()).unwrap();
+                }
+            });
+            while !updates.is_finished() {
+                assert!(file.exists());
+            }
+        });
     }
 
     #[cfg(unix)]
