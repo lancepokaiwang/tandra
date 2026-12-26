@@ -30,7 +30,7 @@ import { fileIcon, Icon, type IconName } from './Icon'
 import { type MenuItem, useMenu, usePathItems } from './Menu'
 import { DiffView, FileView } from './Preview'
 import type { DispatchAct } from './Dispatch'
-import { TaskView } from './Tasks'
+import { type ChatOfTask, TaskView } from './Tasks'
 
 type Props = {
   project: Project
@@ -50,6 +50,10 @@ type Props = {
   /** Starts another agent with a task. */
   onHandOver: (task: Task, to: Subscription) => void
   onAct: (task: Task, act: DispatchAct) => void
+  chatsOfTask: (task: Task) => ChatOfTask[]
+  /** The number of the task that a chat works on. */
+  taskOfChat: (item: Shown) => number | undefined
+  onTask: (id: number) => void
   /** The agent of a chat writes a handoff first. */
   onPassOn: (chat: string, from: Subscription, to: Subscription) => void
   onChoose: (chat: string, task?: Task) => void
@@ -384,6 +388,8 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
           hasChat={here && props.chatOf(latest!.id) !== undefined}
           onHandOver={props.onHandOver}
           onAct={props.onAct}
+          chats={props.chatsOfTask(task)}
+          onTask={props.onTask}
         />
       )
       break
@@ -398,8 +404,20 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
     case 'chat':
       view = chat(item.tool, null, item.quiet)
   }
+  const taskId = item.type === 'chat' || item.type === 'conversation' ? props.taskOfChat(item) : undefined
+  const job = tasks?.find((task) => task.id === taskId)
   return (
     <div className="content" role="tabpanel" hidden={!visible} onContextMenu={menu}>
+      {job && (
+        <button className="to-task" onClick={() => props.onTask(job.id)}>
+          <Icon name="back" size={13} />
+          {t.backToTask}
+          <span className="name">
+            <span className="number">#{job.id}</span> {job.title}
+          </span>
+          <small>{t.statuses[job.status]}</small>
+        </button>
+      )}
       {view}
     </div>
   )
@@ -426,7 +444,7 @@ function describe(
     case 'change':
       return ['branch', t.changesOf(last(item.change.path)), t.changesOf(item.change.path)]
     case 'task': {
-      const title = tasks?.find((task) => task.id === item.id)?.title ?? `#${item.id}`
+      const title = `#${item.id} ${tasks?.find((task) => task.id === item.id)?.title ?? ''}`.trim()
       return ['task', title, title]
     }
     case 'conversation': {

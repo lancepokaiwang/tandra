@@ -4152,6 +4152,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "trash",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4189,6 +4190,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.24",
+ "toml",
 ]
 
 [[package]]

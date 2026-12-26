@@ -51,6 +51,10 @@ export type ChatState = {
   undelivered: string | null
   /** The last turn has ended with a question in the text. */
   asking: boolean
+  /** What the user may want to write next, in the words of the tool. */
+  suggested: string | null
+  /** A turn of this window has ended well, and nothing has begun since. */
+  rested: boolean
   /** The run of this chat rests, but has no result. */
   stuck: boolean
   /** New handoffs of which nobody knows whether this chat has written them. */
@@ -103,6 +107,8 @@ export const START: ChatState = {
   author: 'user',
   undelivered: null,
   asking: false,
+  suggested: null,
+  rested: false,
   stuck: false,
   offer: null,
 }
@@ -204,7 +210,8 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
         break
       case 'working':
         state.busy = true
-        state.asking = state.stuck = false
+        state.asking = state.stuck = state.rested = false
+        state.suggested = null
         state.since ??= Date.now()
         break
       case 'text': {
@@ -272,13 +279,19 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
       case 'answered':
         state.asks = state.asks.filter((ask) => ask.id !== event.id)
         break
+      case 'suggested':
+        state.suggested = event.text
+        break
       case 'unsent':
         rest()
         takeBack()
         break
       case 'idle':
         // What an earlier conversation has said was not said now.
-        if (state.busy) state.asking = !event.error && !state.stopped && asksInText(lastWords(items))
+        if (state.busy) {
+          state.rested = !event.error && !state.stopped
+          state.asking = state.rested && asksInText(lastWords(items))
+        }
         rest()
         state.error = state.failure = event.error ?? undefined
         break
@@ -594,6 +607,8 @@ export class Chats {
   }
 
   /** The open chat that uses this conversation. */
+  toolOf = (key: string): Subscription | undefined => this.all.get(key)?.tool
+
   find(tool: Subscription, conversation: string): string | undefined {
     for (const [key, entry] of this.all) {
       if (entry.tool === tool && entry.state.conversation === conversation) return key

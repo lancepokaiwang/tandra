@@ -4,6 +4,7 @@
 mod bundled;
 mod commands;
 mod dispatch;
+mod ime;
 mod update;
 
 use commands::App;
@@ -42,6 +43,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::projects,
+            commands::general_project,
+            commands::input_method,
+            commands::tool_schedules,
             commands::chat_open,
             commands::chat_prepare,
             commands::chat_send,

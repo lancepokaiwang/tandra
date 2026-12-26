@@ -382,7 +382,10 @@ impl Translator for Claude {
     }
 
     fn start(&mut self, out: &mut Out) {
-        self.control(json!({"subtype": "initialize", "hooks": null}), out);
+        self.control(
+            json!({"subtype": "initialize", "hooks": null, "promptSuggestions": true}),
+            out,
+        );
     }
 
     fn line(&mut self, message: &Value, out: &mut Out) {
@@ -405,6 +408,11 @@ impl Translator for Claude {
                 out.events.push(self.settings());
             }
             "control_response" => self.control_response(&message["response"], out),
+            "prompt_suggestion" => {
+                if let Some(text) = string(&message["suggestion"]) {
+                    out.events.push(ChatEvent::Suggested { text });
+                }
+            }
             "stream_event" => self.piece(&message["event"], out),
             "assistant" => {
                 let id = message["message"]["id"].as_str().unwrap_or("");

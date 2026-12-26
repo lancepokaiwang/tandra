@@ -112,3 +112,50 @@ fn wire_names_match_the_spec() {
     assert_eq!(agents.map(|a| a.as_str().to_owned()), agents.map(wire));
     assert!(matches!("doing".parse::<Status>(), Err(Error::Invalid(_))));
 }
+
+#[test]
+fn parts_know_their_task_and_their_order() {
+    let (s, p) = store_with_project();
+    let whole = s.create_task(p, "whole", "", None).unwrap();
+    let one = s.create_part(p, "one", "", None, Some(whole.id), &[]).unwrap();
+    let two = s.create_part(p, "two", "", None, Some(whole.id), &[one.id, one.id]).unwrap();
+    assert_eq!((two.parent_id, two.after.clone()), (Some(whole.id), vec![one.id]));
+
+    let after = |id| TaskPatch { after: Some(vec![id]), ..Default::default() };
+    let inside = |id| TaskPatch { parent_id: Some(id), ..Default::default() };
+    assert!(matches!(s.update_task(p, one.id, after(two.id)), Err(Error::Invalid(_))));
+    assert!(matches!(s.update_task(p, one.id, after(one.id)), Err(Error::Invalid(_))));
+    assert!(matches!(s.update_task(p, whole.id, inside(two.id)), Err(Error::Invalid(_))));
+    assert!(matches!(s.create_part(p, "x", "", None, Some(99), &[]), Err(Error::NotFound(99))));
+    // A refused change leaves nothing behind.
+    assert_eq!(s.list_tasks(p, true).unwrap().len(), 3);
+    assert!(s.list_tasks(p, true).unwrap()[1].after.is_empty());
+
+    assert_eq!(s.update_task(p, two.id, inside(0)).unwrap().parent_id, None);
+    s.delete_task(p, one.id).unwrap();
+    assert!(s.list_tasks(p, true).unwrap()[0].after.is_empty());
+}
+
+#[test]
+fn parts_outlive_their_task() {
+    let (s, p) = store_with_project();
+    let whole = s.create_task(p, "whole", "", None).unwrap();
+    let part = s.create_part(p, "part", "", None, Some(whole.id), &[]).unwrap();
+    s.delete_task(p, whole.id).unwrap();
+    let left = s.list_tasks(p, true).unwrap();
+    assert_eq!((left.len(), left[0].id, left[0].parent_id), (1, part.id, None));
+}
+
+#[test]
+fn a_dispatch_waits_for_the_tasks_before_it() {
+    let (s, p) = store_with_project();
+    let one = s.create_task(p, "one", "", None).unwrap();
+    let two = s.create_part(p, "two", "", None, None, &[one.id]).unwrap();
+    let new = tandra_core::NewDispatch {
+        task_id: two.id,
+        from: Agent::ClaudeCode,
+        to: Agent::Codex,
+        depends_on: vec![],
+    };
+    assert_eq!(s.dispatch_task(p, new).unwrap().depends_on, [one.id]);
+}

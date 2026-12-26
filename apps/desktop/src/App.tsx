@@ -3,6 +3,7 @@ import { beginProject, ended, type Local, merge, type Now } from './agents'
 import {
   addProject,
   createProject,
+  generalProject,
   listActivity,
   listAgents,
   listOpenTasks,
@@ -23,6 +24,7 @@ import { type Place, ProjectList } from './components/ProjectList'
 import { ProjectView } from './components/ProjectView'
 import { usePulls } from './components/Pulls'
 import { Report } from './components/Report'
+import { SchedulesPage } from './components/SchedulesPage'
 import { SettingsDialog } from './components/SettingsDialog'
 import { TaskActionsProvider } from './components/TaskActions'
 import { useUsage } from './components/Usage'
@@ -31,6 +33,8 @@ import { forgetDrafts } from './drafts'
 import { useLoaded, useRefresh } from './hooks'
 import { describeError, detectLanguage, texts, TextsContext } from './i18n'
 import { MOST, newsOf, type Notice } from './notices'
+import { type Schedule, useSchedules } from './schedules'
+import { needOf } from './tasks'
 import { SettingsContext, useSettingsStore } from './settings'
 import { chime } from './sound'
 import { useUpdates } from './updates'
@@ -60,7 +64,7 @@ export function App() {
   const tasks = useLoaded('tasks', refresh, listOpenTasks, edits)
   const activity = useLoaded('activity', refresh, listActivity)
   const usage = useUsage(selected === null && !!projects?.length, refresh)
-  const shown = projects?.filter((p) => p.exists && (selected === null || p.id === selected)) ?? []
+  const shown = projects?.filter((p) => p.exists && !p.general && (selected === null || p.id === selected)) ?? []
   const pulls = usePulls(shown.map((p) => p.id), refresh)
   const [look] = useRefresh(true, AGENTS_MS)
   const sessions = useLoaded('agents', look, listAgents)
@@ -178,6 +182,26 @@ export function App() {
     const project = await addProject()
     if (project) enter(project)
   }
+  /** Without the place for chats that belong to none. */
+  const folders = useMemo(() => projects?.filter((p) => !p.general), [projects])
+  const general = projects?.find((p) => p.general)
+  const openGeneral = () =>
+    general ? select(general.id) : generalProject().then(enter).catch(setActionError)
+  /** Its project works in the back, so the user is not taken away from what they do. */
+  const run = ({ project, tool, prompt }: Schedule) => {
+    setVisited((ids) => (ids.includes(project) ? ids : [...ids, project]))
+    setTarget({ project, begin: { tool, message: prompt } })
+  }
+  /** One after the other, because a project looks at one target at a time. */
+  const [waitingRuns, setWaitingRuns] = useState<Schedule[]>([])
+  useEffect(() => {
+    const [first, ...others] = waitingRuns
+    if (!first) return
+    if (projects?.some((p) => p.id === first.project && p.exists)) run(first)
+    else setActionError(t.scheduleFailed(first.title))
+    setWaitingRuns(others)
+  }, [waitingRuns])
+  const schedules = useSchedules(projects !== undefined, (one) => setWaitingRuns((all) => [...all, one]))
   const [creating, setCreating] = useState(false)
   const create = async ({ parent, name, purpose, git, agent }: NewProject) => {
     const project = await createProject(parent, name, purpose, git)
@@ -202,6 +226,7 @@ export function App() {
     setLocal(({ [id]: _, ...rest }) => rest)
     if (selected === id) setSelected(null)
     forgetDrafts(id)
+    schedules.forget(id)
   }
 
   const update = () => {
@@ -232,9 +257,11 @@ export function App() {
             <ProjectActionsProvider live={live} onRename={rename} onRemove={remove}>
               <div className={settings.sidebarPinned ? 'app' : 'app narrow'}>
                 <ProjectList
-                  projects={projects ?? []}
+                  projects={folders ?? []}
+                  general={general}
+                  onGeneral={openGeneral}
                   selected={selected}
-                  waiting={tasks.value?.filter((task) => task.status === 'waiting').length ?? 0}
+                  waiting={tasks.value?.filter((task) => needOf(task)).length ?? 0}
                   agents={agents}
                   news={news}
                   live={live}
@@ -276,10 +303,10 @@ export function App() {
                         </p>
                       ),
                   )}
-                  {projects?.length === 0 && <p className="hint">{t.noProjects}</p>}
-                  {projects && projects.length > 0 && selected === null && (
+                  {folders?.length === 0 && selected === null && <p className="hint">{t.noProjects}</p>}
+                  {folders && folders.length > 0 && selected === null && (
                     <Overview
-                      projects={projects}
+                      projects={folders}
                       tasks={tasks}
                       live={live}
                       refresh={refresh}
@@ -291,6 +318,17 @@ export function App() {
                       pulls={pulls}
                       onSelect={select}
                       onTask={openTask}
+                    />
+                  )}
+                  {projects && selected === 'schedules' && (
+                    <SchedulesPage
+                      schedules={schedules}
+                      projects={projects}
+                      refresh={refresh}
+                      onRun={(one) => {
+                        select(one.project)
+                        run(one)
+                      }}
                     />
                   )}
                   {projects && selected === 'report' && <Report projects={projects} />}
@@ -333,7 +371,7 @@ export function App() {
               )}
               {creating && (
                 <NewProjectDialog
-                  parent={parentOf(projects?.at(-1)?.path ?? '')}
+                  parent={parentOf(folders?.at(-1)?.path ?? '')}
                   onCreate={create}
                   onClose={() => setCreating(false)}
                 />

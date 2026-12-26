@@ -90,6 +90,7 @@ impl Store {
             "handoffs WHERE project_id = ?1",
             "decisions WHERE project_id = ?1",
             "task_events WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?1)",
+            "task_order WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?1)",
             "tasks WHERE project_id = ?1",
         ] {
             tx.execute(&format!("DELETE FROM {table}"), [id])?;

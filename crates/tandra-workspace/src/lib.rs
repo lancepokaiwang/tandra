@@ -9,6 +9,7 @@ mod editor;
 mod files;
 mod git;
 mod pulls;
+mod schedules;
 mod terminal;
 mod usage;
 
@@ -29,6 +30,7 @@ pub use git::{
     git_status, old_picture, repositories,
 };
 pub use pulls::{Checks, Pull, Pulls, Review, open_pulls};
+pub use schedules::{ToolSchedule, tool_schedules};
 pub use terminal::{Program, TerminalEvent, Terminals};
 pub use usage::{Limit, Reset, Window, usage};
 

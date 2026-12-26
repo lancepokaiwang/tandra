@@ -13,7 +13,26 @@ export type Project = {
   exists: boolean
   /** Whether new dispatches start without asking the user. */
   auto_dispatch: boolean
+  /** The place of the chats that belong to no project. */
+  general?: boolean
 }
+/** Where to chat without a project. It is made when it is first needed. */
+export const generalProject = () => invoke<Project>('general_project')
+
+/** What the user types with now. Null where the system does not tell. */
+export type InputMethod = 'chinese' | 'japanese' | 'korean' | 'latin'
+export const inputMethod = () => invoke<InputMethod | null>('input_method')
+
+/** What a tool has planned by itself. Tandra only reads it. */
+export type ToolSchedule = {
+  tool: Subscription
+  name: string
+  /** An iCalendar rule. */
+  rule: string | null
+  active: boolean | null
+}
+export const listToolSchedules = () => invoke<ToolSchedule[]>('tool_schedules')
+
 export type Entry = { name: string; path: string; is_dir: boolean }
 export type Preview =
   /** `editable` says whether it can be saved again without losing anything. */
@@ -64,6 +83,10 @@ export type Task = {
   status: 'todo' | 'in_progress' | 'waiting' | 'done'
   assignee: Agent | null
   updated_at: string
+  /** The bigger task that this one is a part of. */
+  parent_id?: number | null
+  /** The tasks that come before this one. */
+  after?: number[]
   latest_handoff: Handoff | null
   /** The latest work dispatch, or its review if there is one. */
   latest_dispatch: Dispatch | null
@@ -425,6 +448,7 @@ export type ChatEvent =
   | { type: 'output'; id: string; text: string }
   | { type: 'settings'; settings: Setting[] }
   | { type: 'problem'; error: string }
+  | { type: 'suggested'; text: string }
   | ({ type: 'ask' } & Ask)
   | { type: 'answered'; id: string }
   | { type: 'idle'; error: string | null }

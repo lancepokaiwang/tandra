@@ -3,6 +3,7 @@ import { type Activity, type Project, readChanges, type Task } from '../api'
 import { useLoaded } from '../hooks'
 import { describeError, timeAgo, type Texts, useTexts } from '../i18n'
 import { DEFAULT_WIDGETS, useSettings, type Widget } from '../settings'
+import { needOf } from '../tasks'
 import { Avatar, Icon, type IconName } from './Icon'
 import { useMenu } from './Menu'
 import { OPENS_NOTICES } from './Notices'
@@ -31,7 +32,8 @@ export function Overview(props: {
   const { widgets } = useSettings()
   const tasks = props.tasks.value ?? []
   const lane = (status: 'waiting' | 'in_progress' | 'todo', title: string, empty: string) => {
-    const mine = tasks.filter((task) => task.status === status)
+    // What needs the user is shown there, whatever the task is called.
+    const mine = tasks.filter((task) => (needOf(task) ? 'waiting' : task.status) === status)
     return {
       title,
       view: (
@@ -66,7 +68,7 @@ export function Overview(props: {
         <div>
           <h2>{t.overview}</h2>
           {props.tasks.value && (
-            <p>{t.summary(props.projects.length, tasks.filter((task) => task.status === 'waiting').length)}</p>
+            <p>{t.summary(props.projects.length, tasks.filter((task) => needOf(task)).length)}</p>
           )}
         </div>
         {states.length > 0 && (
@@ -202,14 +204,18 @@ function TaskCard(props: {
   const actions = useTaskActions()
   const { task, project } = props
   const handoff = task.latest_handoff
+  const need = needOf(task)
   return (
     <button
-      className="task"
+      className={need ? 'task needs' : 'task'}
       disabled={!project?.exists}
       onClick={() => props.onTask(task.project_id, task.id)}
       onContextMenu={(e) => openMenu(e, actions.items(task))}
     >
-      <strong>{task.title}</strong>
+      <strong>
+        <span className="number">#{task.id}</span> {task.title}
+      </strong>
+      {need && need !== 'answer' && <span className="need">{t.needs[need]}</span>}
       {handoff?.next && (
         <span className="next">
           <b>{t.nextStep}</b> {handoff.next}

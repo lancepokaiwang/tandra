@@ -6,6 +6,8 @@ import { useTexts } from '../i18n'
 import { complete, mentionAt, search, withFolders } from '../mentions'
 import { Attachments } from './Attachments'
 import { fileIcon, Icon } from './Icon'
+import { Suggestions } from './Suggestions'
+import { TypingWith } from './TypingWith'
 
 /** Where the user writes a message, with its files and those that wait. */
 export function Composer(props: {
@@ -32,6 +34,7 @@ export function Composer(props: {
   const report = (error: unknown) => chats.report(id, error)
 
   const [cursor, setCursor] = useState(0)
+  const [focused, setFocused] = useState(false)
   /** The place of an @ that the user does not want to complete. */
   const [dismissed, setDismissed] = useState<number>()
   const [chosen, setChosen] = useState(0)
@@ -164,6 +167,15 @@ export function Composer(props: {
         onError={report}
         onRemove={(file) => chats.detach(id, file)}
       />
+      <Suggestions
+        chat={chat}
+        onPick={(picked) => {
+          chats.write(id, picked)
+          goal.current = picked.length
+          input.current?.focus()
+          props.onUse()
+        }}
+      />
       <div className="composer">
         <button
           className="ghost"
@@ -184,7 +196,10 @@ export function Composer(props: {
           placeholder={t.messageHint(name)}
           value={text}
           disabled={chat.closed}
-          onFocus={() => !missing && chats.prepare(id)}
+          onFocus={() => {
+            setFocused(true)
+            if (!missing) chats.prepare(id)
+          }}
           onChange={(e) => {
             chats.write(id, e.target.value)
             setCursor(e.target.selectionStart)
@@ -192,10 +207,14 @@ export function Composer(props: {
             props.onUse()
           }}
           onSelect={(e) => setCursor(e.currentTarget.selectionStart)}
-          onBlur={() => setDismissed(start)}
+          onBlur={() => {
+            setFocused(false)
+            setDismissed(start)
+          }}
           onPaste={paste}
           onKeyDown={keys}
         />
+        <TypingWith active={focused} />
         {chat.busy && (
           <button aria-label={t.stop} title={t.stop} onClick={() => chats.interrupt(id)}>
             <Icon name="stop" />

@@ -595,10 +595,13 @@ test('a project shows its tasks, and a task shows its handoff', async () => {
   // Done tasks do not count.
   await waitFor(() => expect(tab.textContent).toBe('任務1'))
   await userEvent.click(tab)
+  // What is done stays out of the way until the user asks for it.
+  expect(screen.queryByRole('button', { name: /舊任務/ })).toBeNull()
+  await click(/^完成/)
   const rows = screen.getAllByRole('button', { name: /選資料庫|舊任務/ })
   expect(rows.map((r) => r.textContent)).toEqual([
-    expect.stringContaining('選資料庫'),
-    expect.stringContaining('舊任務'),
+    expect.stringContaining('#1 選資料庫'),
+    expect.stringContaining('#2 舊任務'),
   ])
   await userEvent.click(rows[0]!)
   for (const text of ['比較三種資料庫', '讀完文件', '請你決定'])
@@ -1816,6 +1819,7 @@ test('a finished task has nothing to hand over', async () => {
   render(<App />)
   await openProject('one')
   await click(/^任務/)
+  await click(/^完成/)
   await click(/Fix it/)
   expect(screen.queryByRole('group', { name: '交接給' })).toBeNull()
 })
@@ -2293,10 +2297,11 @@ const openDispatched = async (latest: Dispatch, more: object = {}) => {
   render(<App />)
   await openProject('one')
   await click(/^任務/)
+  if (current.status === 'done' && !screen.queryByRole('button', { name: /Fix it/ })) await click(/^完成/)
   await click(/Fix it/)
   return (next: Task) => (current = next)
 }
-const listedRow = () => within(screen.getByRole('region', { name: '待辦' })).getByRole('button')
+const listedRow = () => document.querySelector<HTMLElement>('.task-row .row')!
 const dispatchPart = () => within(screen.getByRole('region', { name: '派工' }))
 const handOverButton = () =>
   within(screen.getByRole('group', { name: '交接給' })).getByRole<HTMLButtonElement>('button', { name: 'Claude Code' })

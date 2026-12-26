@@ -87,7 +87,7 @@ export function ConfirmDialog(props: {
 }
 
 /** Fields with one button to send them. */
-function Form(props: {
+export function Form(props: {
   close: Close
   act: string
   ready: boolean

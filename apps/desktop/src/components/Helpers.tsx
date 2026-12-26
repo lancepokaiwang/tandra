@@ -39,19 +39,29 @@ export function Activity(props: {
   const chip = (helper: Helper) => (
     <li key={helper.id}>
       <button
-        className={`helper ${helper.state}`}
+        className={`helper ${helper.kind} ${helper.state}`}
         aria-pressed={helper.id === shown}
         title={helper.title ?? undefined}
         onClick={() => props.onShow(helper.id === shown ? null : helper.id)}
       >
-        {helper.state === 'running' ? (
-          <span className="spinner" />
-        ) : (
-          <Icon name={helper.state === 'done' ? 'check' : 'close'} size={12} />
-        )}
-        <small>{t.helperKinds[helper.kind]}</small>
-        <span className="name">{helper.title ?? helper.id}</span>
-        <span className="unseen">{t.toolStates[helper.state]}</span>
+        <span className="badge">
+          <Icon name={helper.kind === 'agent' ? 'steps' : 'shell'} size={14} />
+        </span>
+        <span className="what">
+          <span className="name">{helper.title ?? helper.id}</span>
+          <small>
+            {t.helperKinds[helper.kind]}
+            {helper.note && ` · ${helper.note}`}
+          </small>
+        </span>
+        <span className="state">
+          {helper.state === 'running' ? (
+            <span className="spinner" />
+          ) : (
+            <Icon name={helper.state === 'done' ? 'check' : 'close'} size={11} />
+          )}
+          {t.toolStates[helper.state]}
+        </span>
       </button>
     </li>
   )
@@ -67,17 +77,23 @@ export function Activity(props: {
         )}
       </p>
       {chat.helpers.length > 0 && (
-        <ul aria-label={t.helpers}>
-          {now.map(chip)}
-          {over.length > 0 && (
-            <li>
+        <div className="helpers">
+          <p className="team">
+            {t.helpers}
+            {/* How much of the work is behind them. */}
+            <progress value={over.length} max={chat.helpers.length} aria-label={t.helpersOver(over.length)} />
+            {over.length > 0 && (
               <button className="ghost" aria-expanded={all} onClick={() => setAll(!all)}>
+                <Icon name="chevron" size={11} />
                 {t.helpersOver(over.length)}
               </button>
-            </li>
-          )}
-          {all && over.map(chip)}
-        </ul>
+            )}
+          </p>
+          <ul aria-label={t.helpers}>
+            {now.map(chip)}
+            {all && over.map(chip)}
+          </ul>
+        </div>
       )}
     </div>
   )

@@ -74,7 +74,16 @@ pub struct Task {
     pub status: Status,
     pub assignee: Option<Agent>,
     pub updated_at: String,
+    /// The bigger task that this one is a part of.
+    pub parent_id: Option<i64>,
+    /// Tasks that come before this one, in order of their numbers.
+    pub after: Vec<i64>,
 }
+
+/// Every task with the tasks that come before it. Some of those can be gone.
+const SELECT: &str = "SELECT tasks.*, (SELECT group_concat(after_id) FROM task_order
+    JOIN tasks AS before ON before.id = after_id
+    WHERE task_id = tasks.id) AS after_ids FROM tasks";
 
 /// Fields left as `None` stay unchanged.
 #[derive(Debug, Clone, Default)]
@@ -83,6 +92,10 @@ pub struct TaskPatch {
     pub description: Option<String>,
     pub status: Option<Status>,
     pub assignee: Option<Agent>,
+    /// 0 makes it a task of its own again.
+    pub parent_id: Option<i64>,
+    /// Replaces the whole list.
+    pub after: Option<Vec<i64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -97,6 +110,10 @@ pub struct TaskEvent {
 
 impl Task {
     fn from_row(row: &Row) -> rusqlite::Result<Task> {
+        let after: Option<String> = row.get("after_ids")?;
+        let mut after: Vec<i64> =
+            after.iter().flat_map(|ids| ids.split(',')).filter_map(|id| id.parse().ok()).collect();
+        after.sort_unstable();
         Ok(Task {
             id: row.get("id")?,
             project_id: row.get("project_id")?,
@@ -105,6 +122,8 @@ impl Task {
             status: row.get("status")?,
             assignee: row.get("assignee")?,
             updated_at: row.get("updated_at")?,
+            parent_id: row.get("parent_id")?,
+            after,
         })
     }
 }
@@ -117,6 +136,19 @@ impl Store {
         description: &str,
         assignee: Option<Agent>,
     ) -> Result<Task> {
+        self.create_part(project_id, title, description, assignee, None, &[])
+    }
+
+    /// Creates a task that is a part of `parent_id` and comes after others.
+    pub fn create_part(
+        &self,
+        project_id: i64,
+        title: &str,
+        description: &str,
+        assignee: Option<Agent>,
+        parent_id: Option<i64>,
+        after: &[i64],
+    ) -> Result<Task> {
         require_title(title)?;
         let tx = self.write_tx()?;
         let at = now(&tx)?;
@@ -127,6 +159,8 @@ impl Store {
         )?;
         let id = tx.last_insert_rowid();
         insert_event(&tx, id, None, Status::Todo, &at)?;
+        set_parent(&tx, project_id, id, parent_id)?;
+        set_after(&tx, project_id, id, after)?;
         let task = find_task(&tx, project_id, id)?;
         tx.commit()?;
         Ok(task)
@@ -165,19 +199,22 @@ impl Store {
             "dispatches WHERE task_id = ?1",
             "handoffs WHERE task_id = ?1",
             "task_events WHERE task_id = ?1",
+            "task_order WHERE task_id = ?1 OR after_id = ?1",
             "tasks WHERE id = ?1",
         ] {
             tx.execute(&format!("DELETE FROM {table}"), [task_id])?;
         }
+        // Its parts are still work to do.
+        tx.execute("UPDATE tasks SET parent_id = NULL WHERE parent_id = ?1", [task_id])?;
         tx.commit()?;
         Ok(())
     }
 
     /// Newest first.
     pub fn list_tasks(&self, project_id: i64, include_done: bool) -> Result<Vec<Task>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT * FROM tasks WHERE project_id = ?1 AND (?2 OR status <> ?3) ORDER BY id DESC",
-        )?;
+        let mut stmt = self.conn.prepare(&format!(
+            "{SELECT} WHERE project_id = ?1 AND (?2 OR status <> ?3) ORDER BY id DESC"
+        ))?;
         let rows =
             stmt.query_map(params![project_id, include_done, Status::Done], Task::from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -204,10 +241,17 @@ pub(crate) fn patch_task(
     task_id: i64,
     patch: TaskPatch,
 ) -> Result<Task> {
-    let old = find_task(conn, project_id, task_id)?;
+    find_task(conn, project_id, task_id)?;
     if let Some(title) = &patch.title {
         require_title(title)?;
     }
+    if let Some(parent) = patch.parent_id {
+        set_parent(conn, project_id, task_id, Some(parent).filter(|&id| id != 0))?;
+    }
+    if let Some(after) = &patch.after {
+        set_after(conn, project_id, task_id, after)?;
+    }
+    let old = find_task(conn, project_id, task_id)?;
     let new = Task {
         title: patch.title.unwrap_or(old.title),
         description: patch.description.unwrap_or(old.description),
@@ -229,12 +273,62 @@ pub(crate) fn patch_task(
 
 pub(crate) fn find_task(conn: &Connection, project_id: i64, task_id: i64) -> Result<Task> {
     conn.query_row(
-        "SELECT * FROM tasks WHERE id = ?1 AND project_id = ?2",
+        &format!("{SELECT} WHERE id = ?1 AND project_id = ?2"),
         [task_id, project_id],
         Task::from_row,
     )
     .optional()?
     .ok_or(Error::NotFound(task_id))
+}
+
+fn set_parent(conn: &Connection, project_id: i64, task_id: i64, parent: Option<i64>) -> Result<()> {
+    if let Some(parent) = parent {
+        find_task(conn, project_id, parent)?;
+        let inside: bool = conn.query_row(
+            "WITH RECURSIVE above(id) AS (
+                 VALUES (?1)
+                 UNION
+                 SELECT parent_id FROM tasks JOIN above USING (id) WHERE parent_id IS NOT NULL
+             )
+             SELECT EXISTS (SELECT 1 FROM above WHERE id = ?2)",
+            [parent, task_id],
+            |r| r.get(0),
+        )?;
+        if inside {
+            return Err(Error::Invalid(format!(
+                "task {task_id} cannot be a part of task {parent}, which is that task or a part of it"
+            )));
+        }
+    }
+    conn.execute("UPDATE tasks SET parent_id = ?1 WHERE id = ?2", params![parent, task_id])?;
+    Ok(())
+}
+
+fn set_after(conn: &Connection, project_id: i64, task_id: i64, after: &[i64]) -> Result<()> {
+    conn.execute("DELETE FROM task_order WHERE task_id = ?1", [task_id])?;
+    for &before in after {
+        find_task(conn, project_id, before)?;
+        let circle: bool = conn.query_row(
+            "WITH RECURSIVE earlier(id) AS (
+                 VALUES (?1)
+                 UNION
+                 SELECT after_id FROM task_order JOIN earlier ON task_id = earlier.id
+             )
+             SELECT EXISTS (SELECT 1 FROM earlier WHERE id = ?2)",
+            [before, task_id],
+            |r| r.get(0),
+        )?;
+        if circle {
+            return Err(Error::Invalid(format!(
+                "task {task_id} cannot come after task {before}, which is that task or comes after it"
+            )));
+        }
+        conn.execute(
+            "INSERT OR IGNORE INTO task_order (task_id, after_id) VALUES (?1, ?2)",
+            [task_id, before],
+        )?;
+    }
+    Ok(())
 }
 
 fn insert_event(

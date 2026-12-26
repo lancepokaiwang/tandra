@@ -1221,6 +1221,227 @@ header h2 {
 .task-group.done .name {
   color: var(--muted);
 }
+.number {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.task-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 8px;
+}
+.task-row .row {
+  flex: 1;
+  min-width: 0;
+}
+.task-row .what {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+.task-row .name {
+  white-space: nowrap;
+}
+.task-row small {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  overflow: hidden;
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.task-row.needs {
+  background: var(--amber-soft);
+  box-shadow: inset 3px 0 0 var(--amber);
+}
+.task-row.needs .note {
+  font-weight: 600;
+  color: var(--amber);
+}
+.task-row.needs .dot {
+  border-color: var(--amber);
+  background: var(--amber);
+}
+.task-row.blocked:not(.needs) .name {
+  color: var(--muted);
+}
+.task-row .act {
+  flex: none;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: light-dark(#fff, #1a1306);
+  background: var(--amber);
+  border-color: transparent;
+}
+.task-row .to-chat {
+  flex: none;
+  padding: 5px;
+  margin-right: 4px;
+  color: var(--accent);
+}
+.step {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--panel, var(--raised));
+  border: 1.5px solid var(--line);
+  border-radius: 50%;
+}
+.task-row.in_progress .step {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.task-row.done .step,
+.links .done .step {
+  color: var(--green);
+  border-color: var(--green);
+}
+.task-row.needs .step {
+  color: var(--amber);
+  border-color: var(--amber);
+}
+.task-group h4 .count,
+.done-fold .count {
+  margin-left: 6px;
+}
+.task-group.whole {
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.whole-head {
+  display: flex;
+  align-items: center;
+}
+.whole-head .task-row {
+  flex: 1;
+  min-width: 0;
+}
+.whole-head .name {
+  font-weight: 600;
+}
+.fold,
+.done-fold {
+  flex: none;
+  padding: 5px;
+}
+.fold[aria-expanded='true'] svg,
+.done-fold[aria-expanded='true'] svg {
+  rotate: 90deg;
+}
+.done-fold {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  font-size: 12px;
+  color: var(--muted);
+}
+.whole progress {
+  display: block;
+  width: calc(100% - 12px);
+  margin: 3px 6px 6px;
+}
+.steps {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* The line that joins the numbers. */
+.steps > li {
+  position: relative;
+}
+.steps > li:not(:last-child)::before {
+  position: absolute;
+  top: 28px;
+  bottom: -10px;
+  left: 16px;
+  width: 1.5px;
+  content: '';
+  background: var(--line);
+}
+.steps .steps {
+  margin-left: 18px;
+}
+.links {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.links + h4 {
+  margin-top: 14px;
+}
+.links .name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.task-view .up {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0 0 8px -6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.task-view .need {
+  padding: 9px 12px;
+  color: var(--amber);
+  background: var(--amber-soft);
+  border-radius: 10px;
+}
+.task-chats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.task-chats button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.to-task {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  font-size: 12px;
+  text-align: left;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+.to-task .name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.count.needs {
+  color: light-dark(#fff, #1a1306);
+  background: var(--amber);
+}
+.task .need {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--amber);
+}
 .task-view {
   flex: 1;
   overflow-y: auto;
@@ -3517,42 +3738,126 @@ button.primary {
   background: light-dark(#a15c07, #e6b04e);
   border-radius: 50%;
 }
-.under-way ul {
+.under-way p:not(:empty) + .helpers {
+  margin-top: 9px;
+}
+.helpers .team {
+  font-size: 12px;
+  color: var(--muted);
+}
+.helpers progress {
+  flex: 0 1 90px;
+}
+.helpers .team button {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  max-height: 96px;
-  margin: 0;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+.helpers .team [aria-expanded='true'] svg {
+  rotate: 90deg;
+}
+.helpers ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 7px;
+  max-height: 172px;
+  margin: 7px 0 0;
   padding: 0;
   overflow: auto;
   list-style: none;
 }
-.under-way p:not(:empty) + ul {
-  margin-top: 7px;
+.helpers ul:empty {
+  display: none;
 }
-.under-way ul button {
+.helpers li {
+  min-width: 0;
+  animation: fade var(--slow) var(--ease);
+}
+.helper {
+  --tone: var(--accent);
   display: flex;
   align-items: center;
-  gap: 6px;
-  max-width: 280px;
-  padding: 3px 9px;
-  font-size: 12px;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  text-align: left;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 11px;
 }
-.under-way ul small {
+.helper.done {
+  --tone: var(--green);
+}
+.helper.failed {
+  --tone: var(--red);
+}
+.helper.stopped {
+  --tone: var(--muted);
+}
+.helper.running {
+  border-color: color-mix(in srgb, var(--tone) 45%, var(--line));
+}
+.helper:hover {
+  border-color: var(--tone);
+}
+.helper[aria-pressed='true'] {
+  background: var(--active);
+  border-color: var(--accent);
+}
+.helper .badge {
+  display: grid;
   flex: none;
-  color: var(--muted);
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 14%, transparent);
+  border-radius: 8px;
 }
-.under-way .helper .name {
+.helper .what {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+}
+.helper :is(.name, small) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.under-way .helper.failed {
-  color: light-dark(#a3342b, #f0a099);
+.helper .name {
+  font-size: 13px;
 }
-.under-way .helper[aria-pressed='true'] {
-  background: var(--active);
-  border-color: var(--accent);
+.helper small {
+  font-size: 11px;
+  color: var(--muted);
+}
+.helper .state {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--tone);
+}
+progress {
+  height: 4px;
+  overflow: hidden;
+  appearance: none;
+  background: var(--line);
+  border: 0;
+  border-radius: 2px;
+}
+progress::-webkit-progress-bar {
+  background: var(--line);
+}
+progress::-webkit-progress-value {
+  background: var(--green);
+  border-radius: 2px;
+  transition: width var(--slow) var(--ease);
 }
 .chat.at-work .composer textarea {
   border-color: var(--accent);
@@ -3621,4 +3926,110 @@ button.primary {
     gap: 0;
     font-size: 0;
   }
+}
+
+.suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 4px 8px;
+}
+.suggestions button {
+  max-width: 100%;
+  padding: 4px 11px;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: 999px;
+  animation: fade var(--slow) var(--ease);
+}
+.suggestions .own {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.typing-with {
+  display: grid;
+  flex: none;
+  place-items: center;
+  align-self: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.typing-with:not(.latin) {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.schedules {
+  max-width: 900px;
+  padding: 18px 22px;
+  overflow-y: auto;
+}
+.schedules header {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+.schedules header button {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+}
+.schedules :is(h2, p) {
+  margin: 0;
+}
+.schedules :is(header p, .hint, .schedule p, .schedule small) {
+  color: var(--muted);
+}
+.schedules h3 {
+  margin: 26px 0 4px;
+}
+.schedules ul {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.schedule {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 14px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.schedule > div {
+  flex: 1;
+  min-width: 0;
+}
+.schedule.off > :is(div, svg) {
+  opacity: 0.6;
+}
+.schedule .missed {
+  color: var(--amber);
+}
+.weekdays {
+  display: flex;
+  gap: 6px;
+  margin: 4px 0 10px;
+}
+.weekdays button {
+  flex: 1;
+  padding: 5px 0;
+}
+.weekdays [aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--active);
+  border-color: var(--accent);
 }

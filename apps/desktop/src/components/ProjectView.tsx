@@ -17,6 +17,8 @@ import {
   type Claimed,
   type Conversation,
   deleteConversation,
+  listConversations,
+  listDispatchLinks,
   listTasks,
   openIn,
   type Project,
@@ -33,6 +35,8 @@ import { useLoaded, useRefresh, useSlider } from '../hooks'
 import { useTexts } from '../i18n'
 import { openerIcon, openerName, useOpeners } from '../openers'
 import { EMPTY, forget, keep, keyOf, open, openBehind, type Panes, show as front, type Shown } from '../panes'
+import { addTaskChat, readTaskChats } from '../taskChats'
+import { needOf } from '../tasks'
 import { BROWSE_WIDTH, PREVIEW_MIN, type Settings, useSettings } from '../settings'
 import { Changes } from './Changes'
 import { Conversations, DeleteDialog } from './Conversations'
@@ -42,7 +46,7 @@ import { FileTree } from './FileTree'
 import { Icon } from './Icon'
 import { useMenu, usePathItems } from './Menu'
 import { type AllPulls, PullList } from './Pulls'
-import { Tasks } from './Tasks'
+import { type ChatOfTask, Tasks } from './Tasks'
 import { Terminals } from './Terminals'
 
 /** Enough for the start of a chat with each agent, and to hand a task over. */
@@ -87,7 +91,7 @@ export function ProjectView(props: {
   const there = useRef(exists)
   there.current = exists
   const t = useTexts()
-  const [tab, setTab] = useState<'files' | 'changes' | 'tasks' | 'conversations' | 'pulls'>('files')
+  const [tab, setTab] = useState<'files' | 'changes' | 'tasks' | 'conversations' | 'pulls'>(project.general ? 'conversations' : 'files')
   const [drafts] = useState(() => new Drafts(project.id))
   // What was not saved is open again after a restart.
   const [shownIn, setPanes] = useState<Panes>(() =>
@@ -125,14 +129,18 @@ export function ProjectView(props: {
   /** Conversations that go on in a terminal: the tool and the id. */
   const [inTerminals, setInTerminals] = useState<string[]>([])
   const lastChat = useRef(0)
-  const newChat = (tool: Subscription, message?: string) => {
+  const newChat = (tool: Subscription, message?: string): string => {
     const item: Shown = { type: 'chat', tool, number: ++lastChat.current }
     if (message) {
       chats.open(keyOf(item), tool, null)
       chats.send(keyOf(item), message, 'start')
     }
     setPanes((p) => open(p, item, true))
+    return keyOf(item)
   }
+  /** The chats that were started here for a task, and the conversations that they became. */
+  const [taken, setTaken] = useState<Record<string, number>>({})
+  const [taskChats, setTaskChats] = useState(() => readTaskChats(project.id))
   /** Counts the changes made here, after each of which the tasks are loaded again. */
   const [changed, setChanged] = useState(0)
   const taking = useRef(new Set<number>())
@@ -149,7 +157,8 @@ export function ProjectView(props: {
       const dispatch = fresh?.latest_dispatch
       if (dispatch && isActive(dispatch)) return false
       if (dispatch && isUnstarted(dispatch)) await cancelDispatch(project.id, dispatch.id)
-      newChat(to, takeOver(task, to, t.languageName))
+      const key = newChat(to, takeOver(task, to, t.languageName))
+      setTaken((all) => ({ ...all, [key]: task.id }))
       return true
     } finally {
       taking.current.delete(task.id)
@@ -319,6 +328,73 @@ export function ProjectView(props: {
   const tasks = useLoaded(`${project.id}`, refresh, () => listTasks(project.id), changed + props.edits)
   const openTasks = tasks.value?.filter((task) => task.status !== 'done').length ?? 0
 
+  const needy = tasks.value?.filter((task) => needOf(task)).length ?? 0
+  // This only makes it easier to find the way, so a failure is not worth a message.
+  const links = useLoaded(`${project.id}`, Math.floor(refresh / 5), () => listDispatchLinks(project.id).catch(() => []), changed)
+  useEffect(() => {
+    for (const [key, task] of Object.entries(taken)) {
+      const state = chats.state(key)
+      const tool = state?.conversation && chats.toolOf(key)
+      if (!tool || taskChats.some((one) => one.tool === tool && one.id === state.conversation)) continue
+      setTaskChats(addTaskChat(project.id, { task, tool, id: state.conversation! }))
+    }
+  }, [chats, now, project.id, taken, taskChats])
+  const showConversation = async (tool: Subscription, id: string) => {
+    onError(undefined)
+    const key = chats.find(tool, id)
+    if (key && groups.some((group) => group.tabs.some((tab) => tab.key === key))) return setPanes((p) => toFront(p, key))
+    try {
+      const all = (await listConversations(project.id)).flatMap((one) => one.conversations)
+      const found = all.find((one) => one.tool === tool && one.id === id)
+      if (!found) onError(t.chatGone)
+      // It comes to the front there instead.
+      else if (inTerminals.includes(`${tool} ${id}`)) setResume({ conversation: found })
+      else show(itemOf(found))
+    } catch (error) {
+      onError(error)
+    }
+  }
+  const chatsOfTask = (task: Task): ChatOfTask[] => {
+    const all: ChatOfTask[] = []
+    const add = (chat: ChatOfTask) => all.some((one) => one.key === chat.key) || all.push(chat)
+    // Those that work now have no conversation yet, or not one that is noted.
+    for (const run of runs) {
+      const key = run.task_id === task.id ? runner.chatOf(run.id) : undefined
+      const tool = TOOL_OF[run.to]
+      if (key) add({ key: `${tool} ${chats.state(key)?.conversation ?? key}`, tool, kind: run.kind, live: true, open: () => setPanes((p) => toFront(p, key)) })
+    }
+    for (const [key, id] of Object.entries(taken)) {
+      const tool = id === task.id ? chats.toolOf(key) : undefined
+      if (tool) add({ key: `${tool} ${chats.state(key)?.conversation ?? key}`, tool, kind: 'taken', live: false, open: () => setPanes((p) => toFront(p, key)) })
+    }
+    for (const { tool, id, task: of } of taskChats.toReversed()) {
+      if (of === task.id) add({ key: `${tool} ${id}`, tool, kind: 'taken', live: false, open: () => showConversation(tool, id) })
+    }
+    for (const link of links.value?.toReversed() ?? []) {
+      const tool = TOOL_OF[link.agent]
+      if (link.task_id === task.id) {
+        add({ key: `${tool} ${link.conversation}`, tool, kind: link.kind, live: false, open: () => showConversation(tool, link.conversation) })
+      }
+    }
+    return all
+  }
+  const taskOfChat = (item: Shown): number | undefined => {
+    const key = keyOf(item)
+    const run = runs.find((run) => runner.chatOf(run.id) === key)
+    if (run) return run.task_id
+    if (taken[key] !== undefined) return taken[key]
+    const id = item.type === 'conversation' ? item.conversation.id : chats.state(key)?.conversation
+    const tool = item.type === 'conversation' ? item.conversation.tool : chats.toolOf(key)
+    return (
+      taskChats.find((one) => one.tool === tool && one.id === id)?.task ??
+      links.value?.find((one) => TOOL_OF[one.agent] === tool && one.conversation === id)?.task_id
+    )
+  }
+  const showTask = (id: number) => {
+    setTab('tasks')
+    show({ type: 'task', id })
+  }
+
   const { deleted } = props
   useEffect(() => {
     for (const id of deleted) setPanes((p) => forget(p, { type: 'task', id }))
@@ -457,7 +533,7 @@ export function ProjectView(props: {
         >
           <Icon name="browse" />
         </button>
-        <h2>{project.name}</h2>
+        <h2>{project.general ? t.generalChats : project.name}</h2>
         {root && (
           <span className="branch">
             <Icon name="branch" size={13} />
@@ -524,7 +600,7 @@ export function ProjectView(props: {
             >
               {t.files}
             </button>
-            <button
+            {!project.general && (<><button
               aria-pressed={tab === 'changes'}
               data-current={tab === 'changes' ? '' : undefined}
               onClick={() => setTab('changes')}
@@ -543,11 +619,11 @@ export function ProjectView(props: {
             >
               {t.tasks}
               {openTasks > 0 && (
-                <span className="count" key={openTasks}>
+                <span className={needy > 0 ? 'count needs' : 'count'} title={needy > 0 ? t.needsYou(needy) : undefined} key={openTasks}>
                   {openTasks}
                 </span>
               )}
-            </button>
+            </button></>)}
             <button
               aria-pressed={tab === 'conversations'}
               data-current={tab === 'conversations' ? '' : undefined}
@@ -555,7 +631,7 @@ export function ProjectView(props: {
             >
               {t.conversations}
             </button>
-            <button
+            {!project.general && <button
               aria-pressed={tab === 'pulls'}
               data-current={tab === 'pulls' ? '' : undefined}
               onClick={() => setTab('pulls')}
@@ -566,7 +642,7 @@ export function ProjectView(props: {
                   {openPulls}
                 </span>
               )}
-            </button>
+            </button>}
             <button
               className="refresh"
               aria-label={t.refresh}
@@ -605,6 +681,9 @@ export function ProjectView(props: {
               tasks={tasks}
               selected={shown?.type === 'task' ? shown.id : undefined}
               onOpen={(id) => show({ type: 'task', id })}
+              chatsOf={chatsOfTask}
+              onAct={act}
+              missing={!exists}
             />
           </div>
           <div className="scroll" hidden={tab !== 'pulls'}>
@@ -677,6 +756,9 @@ export function ProjectView(props: {
             handOver(task, to).catch(onError)
           }}
           onAct={act}
+          chatsOfTask={chatsOfTask}
+          taskOfChat={taskOfChat}
+          onTask={showTask}
           onPassOn={passOn}
           onChoose={choose}
         />

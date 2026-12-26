@@ -479,3 +479,121 @@ test('the usage says at what time it was read', async () => {
   const claude = await screen.findByRole('group', { name: 'Claude Code' })
   await waitFor(() => expect(claude.textContent).toMatch(/更新（\d\d:\d\d）/))
 })
+
+const suggestions = () => within(screen.getByRole('group', { name: '可能的回覆' }))
+
+test('after a turn the user can pick an answer, and still change it', async () => {
+  await newChat()
+  expect(screen.queryByRole('group', { name: '可能的回覆' })).toBeNull()
+  await userEvent.type(await composer(), 'hi{Enter}')
+  say({ type: 'working' }, { type: 'text', id: 'a', role: 'agent', text: 'Done.', append: false }, IDLE)
+  say({ type: 'suggested', text: 'run the tests' })
+  expect(suggestions().getAllByRole('button')[0]!.textContent).toBe('run the tests')
+  await userEvent.click(suggestions().getByRole('button', { name: 'run the tests' }))
+  expect((await composer()).value).toBe('run the tests')
+  expect(texts()).toEqual(['hi'])
+  expect(screen.queryByRole('group', { name: '可能的回覆' })).toBeNull()
+})
+
+test('a question gets answers that fit, and an error gets none', async () => {
+  await newChat()
+  await userEvent.type(await composer(), 'hi{Enter}')
+  say({ type: 'working' }, { type: 'text', id: 'a', role: 'agent', text: 'Shall I?', append: false }, IDLE)
+  expect(suggestions().getByRole('button', { name: '好，請繼續' })).toBeTruthy()
+  say({ type: 'working' }, { type: 'idle', error: 'no' })
+  expect(screen.queryByRole('group', { name: '可能的回覆' })).toBeNull()
+})
+
+test('the message shows what the user types with', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  answers.input_method = () => 'chinese'
+  await newChat()
+  await userEvent.click(await composer())
+  expect((await screen.findByRole('img', { name: '目前輸入中文' })).textContent).toBe('中')
+})
+
+const PARTS = [
+  { ...TASK, id: 8, title: 'Whole', assignee: null, parent_id: null, after: [] },
+  { ...TASK, id: 9, title: 'First', parent_id: 8, after: [], status: 'done' },
+  { ...TASK, id: 10, title: 'Second', parent_id: 8, after: [9] },
+  { ...TASK, id: 11, title: 'Third', parent_id: 8, after: [10] },
+]
+
+test('the parts of a big task stand below it in their order', async () => {
+  answers.project_tasks = () => PARTS.toReversed()
+  render(<App />)
+  await openProject('one')
+  await click(/^任務/)
+  const whole = within(await screen.findByRole('region', { name: '#8 Whole' }))
+  expect(whole.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+    expect.stringContaining('#9 First'),
+    expect.stringMatching(/^2#10 Second/),
+    expect.stringMatching(/^3#11 Third等 #10 完成/),
+  ])
+  expect(whole.getByRole('progressbar', { name: '1/3' })).toBeTruthy()
+  await userEvent.click(whole.getByRole('button', { name: /Second/ }))
+  await userEvent.click(within(await screen.findByRole('region', { name: '先後順序' })).getByRole('button', { name: /Third/ }))
+  await click(/屬於 #8 Whole/)
+  expect(await screen.findByRole('heading', { name: '#8 Whole' })).toBeTruthy()
+})
+
+test('work that waits for permission stands out and is allowed in the list', async () => {
+  const dispatch = { id: 40, project_id: 1, task_id: 7, kind: 'work', work_id: null, from: 'claude-code', to: 'codex', status: 'pending', reason: null, attempts: 0, accepted: null, depends_on: [], created_at: TASK.updated_at, updated_at: TASK.updated_at }
+  answers.project_tasks = () => [{ ...TASK, latest_dispatch: dispatch }]
+  answers.dispatch_allow = () => dispatch
+  render(<App />)
+  await openProject('one')
+  await click(/^任務/)
+  const group = within(await screen.findByRole('region', { name: '等你處理' }))
+  expect(group.getByRole('button', { name: /Login page/ }).textContent).toContain('等你允許')
+  await userEvent.click(group.getByRole('button', { name: '允許 #7' }))
+  expect(sent('dispatch_allow')).toEqual([{ projectId: 1, id: 40 }])
+})
+
+test('a task leads to its conversation, and that leads back', async () => {
+  const conversation = { tool: 'codex', id: 'id-9', title: 'Work', at: TASK.updated_at, resumable: true }
+  answers.project_tasks = () => [TASK]
+  answers.dispatch_links = () => [
+    { dispatch_id: 1, task_id: 7, title: 'Login page', kind: 'work', agent: 'codex', conversation: 'id-9', parent: null },
+  ]
+  answers.project_conversations = () => [{ tool: 'codex', conversations: [conversation], error: null }]
+  render(<App />)
+  await openProject('one')
+  await click(/^任務/)
+  await click('開啟 #7 的對話')
+  await composer()
+  expect(sent('chat_open').at(-1)).toMatchObject({ resume: 'id-9' })
+  await click(/^返回任務/)
+  expect(await screen.findByRole('heading', { name: '#7 Login page' })).toBeTruthy()
+  expect(await button('開啟 Codex 的對話')).toBeTruthy()
+})
+
+test('a chat without a project has a place of its own', async () => {
+  const general = { id: 9, name: 'Tandra', path: 'C:\\data\\chats', exists: true, auto_dispatch: false, general: true }
+  answers.general_project = () => general
+  render(<App />)
+  await openProject('one')
+  await userEvent.click(sidebar().getByRole('button', { name: '聊天' }))
+  expect(await screen.findByRole('heading', { name: '聊天' })).toBeTruthy()
+  expect(screen.queryAllByRole('button', { name: /^變更/ }).filter((one) => !one.closest('[hidden]'))).toEqual([])
+  // It is not one of the projects.
+  expect(sidebar().queryByRole('button', { name: /^Tandra/ })).toBeNull()
+})
+
+test('a schedule is written down and can start at once', async () => {
+  localStorage.removeItem('tandra.schedules')
+  answers.tool_schedules = () => [{ tool: 'codex', name: 'Hourly check', rule: 'FREQ=HOURLY;INTERVAL=2', active: false }]
+  render(<App />)
+  await userEvent.click(await sidebar().findByRole('button', { name: '排程' }))
+  expect((await screen.findByText('Hourly check')).closest('li')!.textContent).toContain('每 2 小時已暫停')
+  await click('新增排程')
+  const dialog = within(await screen.findByRole('dialog', { hidden: true }))
+  await userEvent.type(dialog.getByLabelText('標題'), 'Morning')
+  await userEvent.type(dialog.getByLabelText('要 AI 做什麼'), 'Look at the news')
+  await userEvent.click(dialog.getByRole('button', { name: '儲存', hidden: true }))
+  expect((await screen.findByText('Morning')).closest('li')!.textContent).toContain('每天 09:00 · one')
+  await click('立即執行')
+  await waitFor(() => expect(texts()).toEqual(['Look at the news']))
+  expect(sent('chat_open').at(-1)).toMatchObject({ tool: 'claude', projectId: 1 })
+  localStorage.removeItem('tandra.schedules')
+})

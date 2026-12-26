@@ -7,17 +7,20 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
-use tandra_core::{Activity, Agent, Project, Status, Store, TaskPatch, TaskWithHandoff, Work};
+use tandra_core::{
+    Activity, Agent, Project, Status, Store, TaskPatch, TaskWithHandoff, Work, default_data_dir,
+};
 use tandra_history::{
     Conversation, History, Homes, Ledger, Running, Session, Spent, State as Doing, Tool, Watch,
 };
 use tandra_workspace::{
     Account, Answer, ChatEvent, Chats, ClaudeSession, Diff, Entry, Limit, Opener, PastHelper,
-    Preview, Program, Pulls, Repository, TerminalEvent, Terminals, Wish, account as ask_account,
-    claude_sessions, create_folder, delete_conversation as delete_with_tool, find_repositories,
-    git_diff, git_init, list_dir, list_files, old_picture, open_file, open_in, open_in_vscode,
-    open_pulls, openers as find_openers, picture as read_picture, preview, repositories,
-    show_in_file_manager, usage, write_file,
+    Preview, Program, Pulls, Repository, TerminalEvent, Terminals, ToolSchedule, Wish,
+    account as ask_account, claude_sessions, create_folder,
+    delete_conversation as delete_with_tool, find_repositories, git_diff, git_init, list_dir,
+    list_files, old_picture, open_file, open_in, open_in_vscode, open_pulls,
+    openers as find_openers, picture as read_picture, preview, repositories, show_in_file_manager,
+    usage, write_file,
 };
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{AppHandle, Manager, State, UserAttentionType, WebviewWindow};
@@ -61,12 +64,28 @@ pub struct ProjectView {
     path: String,
     exists: bool,
     auto_dispatch: bool,
+    /// The place of the chats that belong to no project.
+    general: bool,
+}
+
+/// The folder that the chats without a project work in.
+fn general_folder() -> Option<PathBuf> {
+    Some(default_data_dir().ok()?.join("chats"))
 }
 
 impl From<Project> for ProjectView {
     fn from(p: Project) -> Self {
-        let exists = Path::new(&p.path).is_dir();
-        Self { id: p.id, name: p.name, path: p.path, exists, auto_dispatch: p.auto_dispatch }
+        let path = Path::new(&p.path);
+        let exists = path.is_dir();
+        let general = general_folder().is_some_and(|folder| folder == path);
+        Self {
+            id: p.id,
+            name: p.name,
+            path: p.path,
+            exists,
+            auto_dispatch: p.auto_dispatch,
+            general,
+        }
     }
 }
 
@@ -552,6 +571,29 @@ pub fn add_project(app: State<App>, path: String) -> Result<ProjectView> {
     app.add_project(&path)
 }
 
+/// Where to chat without a project. It is made when it is first needed.
+#[tauri::command(async)]
+pub fn general_project(app: State<App>) -> Result<ProjectView> {
+    let folder = default_data_dir()?.join("chats");
+    std::fs::create_dir_all(&folder).map_err(tandra_core::Error::from)?;
+    let path = folder.to_string_lossy();
+    let known = app.projects()?.into_iter().find(|project| project.general);
+    match known {
+        Some(project) => Ok(project),
+        None => Ok(app.store()?.add_project("Tandra", &path)?.into()),
+    }
+}
+
+#[tauri::command(async)]
+pub fn input_method() -> Option<crate::ime::InputMethod> {
+    crate::ime::input_method()
+}
+
+#[tauri::command(async)]
+pub fn tool_schedules() -> Vec<ToolSchedule> {
+    tandra_workspace::tool_schedules()
+}
+
 /// Makes a folder for a new project. If git is not there, it goes on without.
 #[tauri::command(async)]
 pub fn create_project(
@@ -590,7 +632,7 @@ pub fn update_task(
     status: Option<Status>,
     assignee: Option<Agent>,
 ) -> Result<()> {
-    let patch = TaskPatch { title, description, status, assignee };
+    let patch = TaskPatch { title, description, status, assignee, ..Default::default() };
     app.store()?.update_task(project_id, task_id, patch)?;
     Ok(())
 }

@@ -11,7 +11,7 @@ import { OPENS_NOTICES } from './Notices'
 import { useProjectActions } from './ProjectActions'
 
 /** A project, the overview (`null`), or the statistics and the bill. */
-export type Place = number | null | 'report'
+export type Place = number | null | 'report' | 'schedules'
 
 /** Long enough that the way past it does not open it, or the way out of it close it. */
 const OPEN_MS = 90
@@ -19,6 +19,9 @@ const CLOSE_MS = 180
 
 export function ProjectList(props: {
   projects: Project[]
+  /** Where the chats without a project are, once there was one. */
+  general: Project | undefined
+  onGeneral: () => void
   selected: Place
   waiting: number
   /** How many programs run in the terminals of each project. */
@@ -122,6 +125,29 @@ export function ProjectList(props: {
             <Icon name="receipt" />
           </span>
           <span className="name">{t.report}</span>
+        </button>
+        <button
+          className="place"
+          title={t.schedules}
+          onClick={() => props.onSelect('schedules')}
+          {...current('schedules')}
+        >
+          <span className="place-icon">
+            <Icon name="clock" />
+          </span>
+          <span className="name">{t.schedules}</span>
+        </button>
+        <button
+          className="place"
+          title={t.generalChatsHint}
+          onClick={props.onGeneral}
+          {...(props.general && current(props.general.id))}
+        >
+          <span className="place-icon">
+            <Icon name="chat" />
+          </span>
+          <span className="name">{t.generalChats}</span>
+          {props.general && stateOf(props.general.id) && <AgentState state={stateOf(props.general.id)!} />}
         </button>
         <button className="place" title={t.notifications} {...OPENS_NOTICES} onClick={props.onNotices}>
           <span className="place-icon">
