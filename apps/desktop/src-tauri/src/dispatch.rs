@@ -1,6 +1,7 @@
 //! What the window may ask about dispatches, and the heartbeat of the ones that
 //! it runs.
 
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -51,7 +52,17 @@ impl App {
         let Ok(store) = self.store() else { return };
         // The beat comes first, or a computer that wakes up from sleep would
         // interrupt its own runs.
-        let _ = store.beat(&self.runner).and_then(|()| store.interrupt_stale(stale_seconds));
+        if store.beat(&self.runner).is_err() {
+            return;
+        }
+        let mut last = self.last_beat.lock().unwrap_or_else(PoisonError::into_inner);
+        let silent = last.replace(SystemTime::now()).and_then(|at| at.elapsed().ok());
+        // After a sleep, the other windows are as late as this one was. They
+        // have until the next round to show that they are still there.
+        if silent.is_some_and(|time| time.as_secs_f64() > stale_seconds as f64) {
+            return;
+        }
+        let _ = store.interrupt_stale(stale_seconds);
     }
 
     /// Ends the runs of this window, whose chats are about to be lost.
@@ -185,6 +196,29 @@ mod tests {
         app.beat_and_sweep(1);
         assert_eq!(status(&app, own), DispatchStatus::Running);
         assert_eq!(status(&app, other), DispatchStatus::Interrupted);
+    }
+
+    #[test]
+    fn a_window_that_was_silent_itself_ends_no_other_runs_at_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(&dir);
+        app.beat_and_sweep(1);
+        let own = claim(&app);
+        let healthy = claim_as(&app, "healthy", Agent::Antigravity);
+        let gone = claim_as(&app, "gone", Agent::ClaudeCode);
+        // The computer sleeps, and this window is the first to go on.
+        std::thread::sleep(Duration::from_millis(1200));
+        app.beat_and_sweep(1);
+        for project_id in [own, healthy, gone] {
+            assert_eq!(status(&app, project_id), DispatchStatus::Running);
+        }
+
+        // By the next round, the other windows that go on have shown it.
+        app.store().unwrap().beat("healthy").unwrap();
+        app.beat_and_sweep(1);
+        assert_eq!(status(&app, own), DispatchStatus::Running);
+        assert_eq!(status(&app, healthy), DispatchStatus::Running);
+        assert_eq!(status(&app, gone), DispatchStatus::Interrupted);
     }
 
     #[test]

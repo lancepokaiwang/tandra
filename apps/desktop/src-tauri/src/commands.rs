@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 use tandra_core::{Activity, Project, Store, TaskWithHandoff, Work};
@@ -84,6 +84,9 @@ pub struct App {
     agents: Mutex<Agents>,
     /// Under this name it claims dispatches.
     pub runner: String,
+    /// When that name was last shown to be there. By the clock, which also goes
+    /// on while the computer sleeps.
+    pub last_beat: Mutex<Option<SystemTime>>,
 }
 
 /// What was found out about the sessions of all agents.
@@ -135,6 +138,7 @@ impl App {
             ledger: Mutex::default(),
             agents: Mutex::default(),
             runner: runner_name(),
+            last_beat: Mutex::default(),
         }
     }
 
