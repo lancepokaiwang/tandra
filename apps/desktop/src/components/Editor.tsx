@@ -24,6 +24,7 @@ import { ImportFirst } from './Conversations'
 import { fileIcon, Icon, type IconName } from './Icon'
 import { type MenuItem, useMenu, usePathItems } from './Menu'
 import { DiffView, FileView } from './Preview'
+import type { DispatchAct } from './Dispatch'
 import { TaskView } from './Tasks'
 
 type Props = {
@@ -37,6 +38,7 @@ type Props = {
   onChat: (tool: Subscription) => void
   /** Starts another agent with a task. */
   onHandOver: (task: Task, to: Subscription) => void
+  onAct: (task: Task, act: DispatchAct) => void
   /** The agent of a chat writes a handoff first. */
   onPassOn: (chat: string, from: Subscription, to: Subscription) => void
   onChoose: (chat: string, task?: Task) => void
@@ -278,7 +280,9 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
       break
     case 'task': {
       const task = tasks?.find((task) => task.id === item.id)
-      view = task && <TaskView task={task} onHandOver={props.onHandOver} />
+      view = task && (
+        <TaskView task={task} tasks={tasks!} onHandOver={props.onHandOver} onAct={props.onAct} />
+      )
       break
     }
     case 'conversation':

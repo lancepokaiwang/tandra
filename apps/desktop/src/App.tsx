@@ -183,6 +183,11 @@ export function App() {
                     onLive={countLive}
                     onLocal={tellLocal}
                     onError={setActionError}
+                    onProject={(saved) => {
+                      // A list that is being read may not have it yet.
+                      version.current++
+                      setProjects((list) => list?.map((old) => (old.id === saved.id ? saved : old)))
+                    }}
                   />
                 ))}
             </main>

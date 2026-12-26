@@ -1,8 +1,12 @@
 import { mockIPC } from '@tauri-apps/api/mocks'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, test, vi } from 'vitest'
+import type { Dispatch, Task } from './api'
 import { App } from './App'
+import { type DispatchAct, DispatchView } from './components/Dispatch'
+import { useLoaded } from './hooks'
+import { TextsContext, texts } from './i18n'
 import { picture } from './picture'
 
 type Args = Record<string, unknown>
@@ -16,7 +20,7 @@ beforeEach(() => {
   calls = []
   answers = {
     projects: () => [
-      { id: 1, name: 'one', path: 'C:\\one', exists: true },
+      { id: 1, name: 'one', path: 'C:\\one', exists: true, auto_dispatch: false },
       { id: 2, name: 'two', path: 'C:\\two', exists: true },
       { id: 3, name: 'three', path: 'C:\\three', exists: false },
     ],
@@ -1625,4 +1629,239 @@ test('the project that is opened comes before the others', async () => {
   await openProject('four')
   waiting[0]!()
   await waitFor(() => expect(sent('project_pulls').map(({ projectId }) => projectId)).toEqual([1, 3]))
+})
+
+const dispatched = (more: object = {}): Dispatch => ({
+  id: 40, project_id: 1, task_id: 7, kind: 'work', work_id: null, from: 'claude-code', to: 'codex',
+  status: 'queued', reason: null, attempts: 0, accepted: null, depends_on: [],
+  created_at: '2026-12-25T00:00:00Z', updated_at: '2026-12-25T00:00:00Z', ...more,
+})
+const review = (more: object = {}) =>
+  dispatched({ id: 41, kind: 'review', work_id: 40, from: 'codex', to: 'claude-code', ...more })
+const taskWith = (latest_dispatch: Dispatch | null, more: object = {}) =>
+  toDo({ status: 'todo', latest_dispatch, ...more }) as Task
+
+const showDispatch = (
+  shown: Task,
+  { tasks = [shown], here = true, language = 'zh-TW' as 'zh-TW' | 'en', onAct = (_: DispatchAct) => {} } = {},
+) =>
+  render(
+    <TextsContext value={texts[language]}>
+      <DispatchView task={shown} tasks={tasks} here={here} onAct={onAct} />
+    </TextsContext>,
+  )
+const buttons = () => screen.queryAllByRole('button').map((button) => button.textContent)
+
+test.each([
+  ['pending', ['允許', '取消']],
+  ['queued', ['取消']],
+  ['running', ['停止', '開啟對話']],
+  ['waiting', ['停止', '開啟對話']],
+  ['failed', ['重試', '取消']],
+  ['interrupted', ['重試', '取消']],
+  ['finished', []],
+  ['cancelled', []],
+])('a %s dispatch has only its own buttons', (status, expected) => {
+  showDispatch(taskWith(dispatched({ status })))
+  expect(buttons()).toEqual(expected)
+})
+
+test('only the window that runs a dispatch can stop it or open its chat', () => {
+  showDispatch(taskWith(dispatched({ status: 'running' })), { here: false })
+  expect(buttons()).toEqual([])
+})
+
+test.each([
+  ['a run that ended', dispatched({ status: 'finished', attempts: 1 }), ['通過']],
+  ['a failed run', dispatched({ status: 'failed', attempts: 1 }), ['取消', '通過']],
+  ['a run that never started', dispatched({ status: 'cancelled' }), []],
+  ['a run that has not ended', dispatched({ status: 'running', attempts: 1 }), ['停止', '開啟對話']],
+  ['a queued review', review(), ['取消', '通過']],
+  ['a running review', review({ status: 'running', attempts: 1 }), ['停止', '開啟對話', '通過']],
+  ['a failed review', review({ status: 'failed', attempts: 1 }), ['重試', '取消', '通過']],
+  ['a cancelled review', review({ status: 'cancelled' }), ['通過']],
+  ['an accepted run', review({ status: 'finished', accepted: true }), []],
+  ['a returned run', review({ status: 'finished', accepted: false }), ['通過']],
+])('for a done task, %s', (_, latest, expected) => {
+  showDispatch(taskWith(latest, { status: 'done' }))
+  expect(buttons()).toEqual(expected)
+})
+
+test('a dispatch says why it stopped, what it waits for and how often it has run', () => {
+  const shown = taskWith(dispatched({ status: 'failed', reason: 'stopped', attempts: 2, depends_on: [8, 9] }))
+  const tasks = [
+    shown,
+    taskWith(dispatched({ status: 'finished' }), { id: 8, title: 'Schema', status: 'done' }),
+    taskWith(null, { id: 9, title: 'Docs', status: 'done' }),
+  ]
+  showDispatch(shown, { tasks })
+  const text = screen.getByRole('region', { name: '派工' }).textContent
+  expect(text).toContain('已停止。')
+  expect(text).toContain('第 2 次')
+  expect(text).toContain('#8 Schema（未完成）')
+  expect(text).toContain('#9 Docs')
+  expect(text).not.toContain('#9 Docs（未完成）')
+})
+
+test('other reasons are shown as they are, and the English page is in English', () => {
+  const closed = showDispatch(taskWith(dispatched({ status: 'failed', reason: 'closed' })), { language: 'en' })
+  expect(screen.getByRole('region', { name: 'Dispatch' }).textContent).toContain('The chat was closed.')
+  expect(buttons()).toEqual(['Retry', 'Cancel'])
+  closed.unmount()
+  showDispatch(taskWith(dispatched({ status: 'failed', reason: 'no such folder' })), { language: 'en' })
+  expect(screen.getByText('no such folder')).toBeTruthy()
+})
+
+test('a review names the agent that reviews as the one who dispatched', () => {
+  showDispatch(taskWith(review(), { status: 'done' }))
+  const value = (name: string) => screen.getByText(name, { selector: 'dt' }).nextElementSibling!.textContent
+  expect(value('派工者')).toBe('Claude Code')
+  expect(value('執行者')).toBe('Codex')
+  expect(value('驗收者')).toBe('Claude Code')
+  expect(value('驗收結果')).toBe('未驗收')
+})
+
+/** The task tab with the one task of project one opened. */
+const openDispatched = async (latest: Dispatch, more: object = {}) => {
+  let current = taskWith(latest, more)
+  answers.project_tasks = () => [{ ...current }]
+  render(<App />)
+  await openProject('one')
+  await click(/^任務/)
+  await click(/Fix it/)
+  return (next: Task) => (current = next)
+}
+const listedRow = () => within(screen.getByRole('region', { name: '待辦' })).getByRole('button')
+const dispatchPart = () => within(screen.getByRole('region', { name: '派工' }))
+const handOverButton = () =>
+  within(screen.getByRole('group', { name: '交接給' })).getByRole<HTMLButtonElement>('button', { name: 'Claude Code' })
+
+test('allowing a dispatch asks once, also after two clicks, and loads the tasks again', async () => {
+  const change = await openDispatched(dispatched({ status: 'pending' }))
+  expect(listedRow().textContent).toContain('等你允許')
+  answers.dispatch_allow = () => {
+    change(taskWith(dispatched()))
+    return dispatched()
+  }
+  await userEvent.dblClick(dispatchPart().getByRole('button', { name: '允許' }))
+  await waitFor(() => expect(dispatchPart().queryByRole('button', { name: '允許' })).toBeNull())
+  expect(sent('dispatch_allow')).toEqual([{ projectId: 1, id: 40 }])
+  expect(listedRow().textContent).toContain('排隊中')
+})
+
+test('a refused act is shown with the other errors of the project', async () => {
+  await openDispatched(dispatched({ status: 'failed' }))
+  answers.dispatch_retry = () => {
+    throw new Error('task 7 is already dispatched')
+  }
+  await userEvent.click(dispatchPart().getByRole('button', { name: '重試' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('already dispatched')
+})
+
+test('accepting a review accepts its work', async () => {
+  await openDispatched(review(), { status: 'done' })
+  answers.dispatch_accept = () => review()
+  await userEvent.click(dispatchPart().getByRole('button', { name: '通過' }))
+  expect(sent('dispatch_accept')).toEqual([{ projectId: 1, id: 40 }])
+})
+
+test('the switch starts off, and shows on once that is saved', async () => {
+  let save = () => {}
+  answers.set_auto_dispatch = () => new Promise<void>((resolve) => (save = resolve))
+  render(<App />)
+  await openProject('one')
+  await click(/^任務/)
+  const box = screen.getByRole<HTMLInputElement>('checkbox', { name: '自動派工' })
+  expect(box.checked).toBe(false)
+  expect(document.getElementById(box.getAttribute('aria-describedby')!)!.textContent).toContain('不用你允許')
+  await userEvent.click(box)
+  expect(sent('set_auto_dispatch')).toEqual([{ projectId: 1, on: true }])
+  expect(box.checked).toBe(false)
+  await act(async () => save())
+  expect(box.checked).toBe(true)
+})
+
+test('a switch that cannot be saved stays off', async () => {
+  answers.set_auto_dispatch = () => {
+    throw new Error('database is locked')
+  }
+  render(<App />)
+  await openProject('one')
+  await click(/^任務/)
+  const box = screen.getByRole<HTMLInputElement>('checkbox', { name: '自動派工' })
+  await userEvent.click(box)
+  expect((await screen.findByRole('alert')).textContent).toContain('database is locked')
+  expect(box.checked).toBe(false)
+})
+
+test.each(['pending', 'queued'])('handing over a %s task cancels its dispatch first', async (status) => {
+  await openDispatched(dispatched({ status }))
+  answers.dispatch_cancel = () => dispatched({ status: 'cancelled' })
+  await userEvent.click(handOverButton())
+  await waitFor(() => expect(sent('chat_open')).toHaveLength(1))
+  const order = calls.map(([command]) => command).filter((c) => c === 'dispatch_cancel' || c === 'chat_open')
+  expect(order).toEqual(['dispatch_cancel', 'chat_open'])
+  expect(sent('dispatch_cancel')).toEqual([{ projectId: 1, id: 40 }])
+})
+
+test('nobody takes over when the dispatch cannot be cancelled', async () => {
+  await openDispatched(dispatched())
+  answers.dispatch_cancel = () => {
+    throw new Error('dispatch 40 is running')
+  }
+  await userEvent.click(handOverButton())
+  expect((await screen.findByRole('alert')).textContent).toContain('dispatch 40 is running')
+  await settle()
+  expect(sent('chat_open')).toEqual([])
+})
+
+test.each(['running', 'waiting'])('a %s task cannot be handed over, and says why', async (status) => {
+  await openDispatched(dispatched({ status }))
+  const button = handOverButton()
+  expect(button.disabled).toBe(true)
+  const why = document.getElementById(button.closest('[role=group]')!.getAttribute('aria-describedby')!)!
+  expect(why.textContent).toContain('不能交接')
+})
+
+test('a dispatch that has started since the list was read stops the handover', async () => {
+  const change = await openDispatched(dispatched())
+  change(taskWith(dispatched({ status: 'running' })))
+  await userEvent.click(handOverButton())
+  await waitFor(() => expect(handOverButton().disabled).toBe(true))
+  expect(screen.getByText(/不能交接/)).toBeTruthy()
+  expect(sent('chat_open')).toEqual([])
+  expect(sent('dispatch_cancel')).toEqual([])
+})
+
+/** The chat writes the handoff of the task, while the task has this dispatch. */
+const passDispatched = async (latest: Dispatch) => {
+  answers.project_tasks = () => [taskWith(latest)]
+  await passingOn()
+  const handoff = passed(4, { request: codeOf(1) })
+  answers.project_tasks = () => [taskWith(latest, { latest_handoff: handoff })]
+  await say({ type: 'idle', error: null })
+}
+
+test('the handover of a chat starts nobody while the dispatch of the task runs', async () => {
+  await passDispatched(dispatched({ status: 'running' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('不能交接')
+  expect(sent('chat_open')).toHaveLength(1)
+})
+
+test('the handover of a chat cancels a queued dispatch first', async () => {
+  answers.dispatch_cancel = () => dispatched({ status: 'cancelled' })
+  await passDispatched(dispatched())
+  await waitFor(() => expect(sent('chat_open')).toHaveLength(2))
+  expect(sent('dispatch_cancel')).toEqual([{ projectId: 1, id: 40 }])
+})
+
+test('a load that is asked for now is not skipped, and an older answer does not replace it', async () => {
+  const answer: ((value: string) => void)[] = []
+  const load = () => new Promise<string>((resolve) => answer.push(resolve))
+  const view = renderHook((now) => useLoaded('key', 0, load, now), { initialProps: 0 })
+  view.rerender(1)
+  expect(answer).toHaveLength(2)
+  await act(async () => answer[1]!('new'))
+  await act(async () => answer[0]!('old'))
+  expect(view.result.current.value).toBe('new')
 })

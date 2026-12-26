@@ -10,12 +10,17 @@ import {
 } from 'react'
 import { AGENTS, type Local, type Now, takeOver, writeHandoff } from '../agents'
 import {
+  acceptDispatch,
+  allowDispatch,
+  cancelDispatch,
   type Conversation,
   deleteConversation,
   listTasks,
   openInVscode,
   type Project,
   readChanges,
+  retryDispatch,
+  setAutoDispatch,
   type Subscription,
   type Task,
 } from '../api'
@@ -26,6 +31,7 @@ import { EMPTY, forget, keep, keyOf, open, type Panes, show as front, type Shown
 import { BROWSE_WIDTH, type Settings, useSettings } from '../settings'
 import { Changes } from './Changes'
 import { Conversations, DeleteDialog } from './Conversations'
+import { AutoDispatchSwitch, type DispatchAct, isActive, isUnstarted } from './Dispatch'
 import { Editor } from './Editor'
 import { FileTree } from './FileTree'
 import { Icon } from './Icon'
@@ -47,6 +53,8 @@ export function ProjectView(props: {
   onLive: (id: number, count: number) => void
   onLocal: (id: number, now: Local[]) => void
   onError: (error: unknown) => void
+  /** The project as it has just been saved. */
+  onProject: (project: Project) => void
 }) {
   const { project, active, target, browse, onLive, onLocal, onError } = props
   const t = useTexts()
@@ -72,7 +80,68 @@ export function ProjectView(props: {
     }
     setPanes((p) => open(p, item, true))
   }
-  const handOver = (task: Task, to: Subscription) => newChat(to, takeOver(task, to, t.languageName))
+  /** Counts the changes made here, after each of which the tasks are loaded again. */
+  const [changed, setChanged] = useState(0)
+  const taking = useRef(new Set<number>())
+  /**
+   * Starts an agent that takes over the task, and cancels a dispatch that has
+   * not started. Gives `false`, and starts nobody, while a dispatch runs.
+   */
+  const handOver = async (task: Task, to: Subscription) => {
+    if (taking.current.has(task.id)) return true
+    taking.current.add(task.id)
+    try {
+      // The list on the screen can be some seconds old.
+      const fresh = (await listTasks(project.id)).find((one) => one.id === task.id)
+      const dispatch = fresh?.latest_dispatch
+      if (dispatch && isActive(dispatch)) return false
+      if (dispatch && isUnstarted(dispatch)) await cancelDispatch(project.id, dispatch.id)
+      newChat(to, takeOver(task, to, t.languageName))
+      return true
+    } finally {
+      taking.current.delete(task.id)
+      setChanged((n) => n + 1)
+    }
+  }
+  /** For the chat that is handing over, which says why nobody starts. */
+  const handOverFrom = async (key: string, task: Task, to: Subscription) => {
+    if (!(await handOver(task, to))) chats.report(key, t.dispatchBusy)
+  }
+  const act = async (task: Task, what: DispatchAct) => {
+    const dispatch = task.latest_dispatch
+    // Only the window that runs a dispatch can stop it or open its chat.
+    if (!dispatch || what === 'stop' || what === 'open') return
+    onError(undefined)
+    const change = {
+      allow: allowDispatch,
+      cancel: cancelDispatch,
+      retry: retryDispatch,
+      accept: acceptDispatch,
+    }[what]
+    // It is the work that is accepted, also from its review.
+    const id = what === 'accept' ? (dispatch.work_id ?? dispatch.id) : dispatch.id
+    try {
+      await change(project.id, id)
+    } catch (error) {
+      onError(error)
+    }
+    setChanged((n) => n + 1)
+  }
+  const [saving, setSaving] = useState(false)
+  const switchDispatch = async (on: boolean) => {
+    if (saving) return
+    setSaving(true)
+    onError(undefined)
+    try {
+      await setAutoDispatch(project.id, on)
+      props.onProject({ ...project, auto_dispatch: on })
+      // Switching off takes dispatches out of the queue.
+      setChanged((n) => n + 1)
+    } catch (error) {
+      onError(error)
+    }
+    setSaving(false)
+  }
   /** The agent of a chat writes down where it is, and then the next one starts. */
   const passing = useRef(new Set<string>())
   const passOn = async (key: string, from: Subscription, to: Subscription) => {
@@ -88,7 +157,7 @@ export function ProjectView(props: {
       if (!state || state.closed || state.stopped || state.error !== undefined) return
       const fresh = (await handoffs()).filter((task) => !known.includes(task.latest_handoff!.id))
       const mine = fresh.find((task) => task.latest_handoff!.request === request)
-      if (mine) handOver(mine, to)
+      if (mine) await handOverFrom(key, mine, to)
       // Another chat can have written them, so the user has to know.
       else if (fresh.length > 0) chats.offer(key, { to, tasks: fresh })
       else chats.report(key, t.noHandoff(t.programs[from], t.programs[to]))
@@ -101,7 +170,9 @@ export function ProjectView(props: {
   /** Without a task, nobody takes over. */
   const choose = (key: string, task?: Task) => {
     const offer = chats.takeOffer(key)
-    if (offer && task) handOver(task, offer.to)
+    if (offer && task) {
+      handOverFrom(key, task, offer.to).catch((error) => chats.report(key, error))
+    }
   }
   const now = useSyncExternalStore(chats.subscribe, chats.now)
   /** The programs in terminals that need an answer, as JSON. */
@@ -138,7 +209,7 @@ export function ProjectView(props: {
   const [refresh, refreshNow] = useRefresh(active)
   const status = useLoaded(`${project.id}`, refresh, () => readChanges(project.id))
   const git = status.value
-  const tasks = useLoaded(`${project.id}`, refresh, () => listTasks(project.id))
+  const tasks = useLoaded(`${project.id}`, refresh, () => listTasks(project.id), changed)
   const openTasks = tasks.value?.filter((task) => task.status !== 'done').length ?? 0
 
   useEffect(() => {
@@ -357,6 +428,7 @@ export function ProjectView(props: {
             />
           </div>
           <div className="scroll" hidden={tab !== 'tasks'}>
+            <AutoDispatchSwitch project={project} onChange={switchDispatch} />
             <Tasks
               tasks={tasks}
               selected={shown?.type === 'task' ? shown.id : undefined}
@@ -416,7 +488,11 @@ export function ProjectView(props: {
           tasks={tasks.value}
           chats={chats}
           onChat={(tool) => newChat(tool)}
-          onHandOver={handOver}
+          onHandOver={(task, to) => {
+            onError(undefined)
+            handOver(task, to).catch(onError)
+          }}
+          onAct={act}
           onPassOn={passOn}
           onChoose={choose}
         />
