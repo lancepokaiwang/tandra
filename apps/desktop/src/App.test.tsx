@@ -1607,3 +1607,27 @@ test('a build from source says that it does not update itself', async () => {
   expect(screen.queryByLabelText('自動更新')).toBeNull()
   expect(callsOf('update_check')).toEqual([])
 })
+
+test('takes over settings that another window has changed', async () => {
+  installed()
+  render(<App />)
+  await waitFor(() => expect(callsOf('update_auto')).toEqual([{ on: true }]))
+  localStorage.setItem('tandra.settings', JSON.stringify({ autoUpdate: false }))
+  // The event of the storage may not reach other processes on every system.
+  act(() => void window.dispatchEvent(new Event('focus')))
+  await waitFor(() => expect(callsOf('update_auto')).toEqual([{ on: true }, { on: false }]))
+  localStorage.setItem('tandra.settings', JSON.stringify({ autoUpdate: true }))
+  act(() => void window.dispatchEvent(new StorageEvent('storage', { key: 'tandra.settings' })))
+  await waitFor(() => expect(callsOf('update_auto')).toHaveLength(3))
+})
+
+test('changing a setting keeps what another window has changed', async () => {
+  installed()
+  render(<App />)
+  await click('設定')
+  await screen.findByLabelText('自動更新')
+  localStorage.setItem('tandra.settings', JSON.stringify({ autoUpdate: false }))
+  await userEvent.click(screen.getByLabelText('動畫'))
+  const saved = JSON.parse(localStorage.getItem('tandra.settings')!)
+  expect(saved).toMatchObject({ autoUpdate: false, motion: false })
+})

@@ -81,8 +81,18 @@ export function useSettingsStore(): [Settings, (change: Partial<Settings>) => vo
   useEffect(() => {
     document.documentElement.dataset.motion = motion ? 'on' : 'off'
   }, [motion])
+  // Another window may have changed them, for example turned updates off.
+  useEffect(() => {
+    const again = () => setSettings(read())
+    window.addEventListener('storage', again)
+    window.addEventListener('focus', again)
+    return () => {
+      window.removeEventListener('storage', again)
+      window.removeEventListener('focus', again)
+    }
+  }, [])
   const change = (part: Partial<Settings>) => {
-    const next = { ...settings, ...part }
+    const next = { ...read(), ...part }
     localStorage.setItem(KEY, JSON.stringify(next))
     setSettings(next)
   }

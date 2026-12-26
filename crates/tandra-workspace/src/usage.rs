@@ -86,6 +86,7 @@ pub(crate) fn installed(name: &'static str, args: &[&str]) -> Result<Command> {
 pub(crate) fn installed(name: &'static str, args: &[&str]) -> Result<Command> {
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
     let mut command = Command::new(shell);
+    crate::appimage::leave_std(&mut command);
     command.args(["-l", "-i", "-c", &format!("exec {name} {}", args.join(" "))]);
     Ok(command)
 }

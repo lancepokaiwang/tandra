@@ -290,6 +290,10 @@ pub(crate) fn std_command(file: &Path) -> std::process::Command {
 fn command(program: Program, args: &[&str], _root: &Path) -> Result<CommandBuilder> {
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
     let mut command = CommandBuilder::new(shell);
+    crate::appimage::leave(|name, value| match value {
+        Some(value) => command.env(name, value),
+        None => command.env_remove(name),
+    });
     command.args(["-l", "-i"]);
     if let Some(name) = cli_name(program) {
         let line = [&["exec", name], args].concat().join(" ");
