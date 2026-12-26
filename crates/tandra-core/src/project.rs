@@ -10,11 +10,18 @@ pub struct Project {
     pub name: String,
     /// The folder as the user entered it, for display.
     pub path: String,
+    /// Whether new dispatches start without asking the user.
+    pub auto_dispatch: bool,
 }
 
 impl Project {
     pub(crate) fn from_row(row: &Row) -> rusqlite::Result<Project> {
-        Ok(Project { id: row.get("id")?, name: row.get("name")?, path: row.get("path")? })
+        Ok(Project {
+            id: row.get("id")?,
+            name: row.get("name")?,
+            path: row.get("path")?,
+            auto_dispatch: row.get("auto_dispatch")?,
+        })
     }
 }
 
@@ -46,11 +53,12 @@ impl Store {
             id: self.conn.last_insert_rowid(),
             name: name.to_owned(),
             path: path.to_owned(),
+            auto_dispatch: false,
         })
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>> {
-        let mut stmt = self.conn.prepare("SELECT id, name, path FROM projects ORDER BY id")?;
+        let mut stmt = self.conn.prepare("SELECT * FROM projects ORDER BY id")?;
         let rows = stmt.query_map([], Project::from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }

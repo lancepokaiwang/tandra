@@ -1,6 +1,7 @@
 import { useId } from 'react'
 import type { Subscription, Task } from '../api'
 import { describeError, timeAgo, useTexts } from '../i18n'
+import { type DispatchAct, DispatchView, dispatchLabel, isActive } from './Dispatch'
 import { Icon } from './Icon'
 
 /** What needs the user comes first, and what is finished comes last. */
@@ -38,6 +39,7 @@ export function Tasks(props: {
               >
                 <span className="dot" />
                 <span className="name">{task.title}</span>
+                {task.latest_dispatch && <small>{dispatchLabel(task.latest_dispatch, t)}</small>}
                 <small>{task.assignee && t.agents[task.assignee]}</small>
               </button>
             </li>
@@ -50,10 +52,21 @@ export function Tasks(props: {
 
 const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
 
-export function TaskView(props: { task: Task; onHandOver: (task: Task, to: Subscription) => void }) {
+export function TaskView(props: {
+  task: Task
+  tasks: Task[]
+  /** Whether this window runs its dispatch. */
+  here: boolean
+  /** Whether that run has started its chat. */
+  hasChat: boolean
+  onHandOver: (task: Task, to: Subscription) => void
+  onAct: (task: Task, act: DispatchAct) => void
+}) {
   const { task } = props
   const t = useTexts()
-  const hint = useId()
+  const hintId = useId()
+  // A second agent would get in the way of the one that runs the dispatch.
+  const busy = !!task.latest_dispatch && isActive(task.latest_dispatch)
   const handoff = task.latest_handoff
   return (
     <article className={`task-view ${task.status}`} tabIndex={0}>
@@ -66,18 +79,25 @@ export function TaskView(props: { task: Task; onHandOver: (task: Task, to: Subsc
         </span>
       </p>
       {task.status !== 'done' && (
-        <div className="hand-over" role="group" aria-label={t.handOverTo}>
+        <div className="hand-over" role="group" aria-label={t.handOverTo} aria-describedby={busy ? hintId : undefined}>
           <span>{t.handOverTo}</span>
           {TOOLS.map((tool) => (
-            <button key={tool} aria-describedby={hint} onClick={() => props.onHandOver(task, tool)}>
+            <button key={tool} disabled={busy} aria-describedby={hintId} onClick={() => props.onHandOver(task, tool)}>
               <Icon name={tool} size={14} />
               {t.programs[tool]}
             </button>
           ))}
-          <small id={hint}>{t.handOverHint}</small>
+          <small id={hintId}>{busy ? t.dispatchBusy : t.handOverHint}</small>
         </div>
       )}
       {task.description && <p className="prose">{task.description}</p>}
+      <DispatchView
+        task={task}
+        tasks={props.tasks}
+        here={props.here}
+        hasChat={props.hasChat}
+        onAct={(act) => props.onAct(task, act)}
+      />
       {handoff && (
         <section aria-label={t.latestHandoff}>
           <h4>

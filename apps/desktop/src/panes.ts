@@ -6,8 +6,8 @@ export type Shown =
   | { type: 'change'; change: FileChange }
   | { type: 'task'; id: number }
   | { type: 'conversation'; conversation: Conversation }
-  /** A new one. The number tells them apart. */
-  | { type: 'chat'; tool: Subscription; number: number }
+  /** A new one. The number tells them apart. A `quiet` one did not come from the user. */
+  | { type: 'chat'; tool: Subscription; number: number; quiet?: boolean }
 
 /** A tab that is not kept gives way to the next one, like in VS Code. */
 export type Tab = { key: string; item: Shown; kept: boolean }
@@ -47,6 +47,14 @@ export function open(panes: Panes, item: Shown, kept = false): Panes {
     if (same >= 0) tab.kept ||= tabs[same]!.kept
     return { id, tabs: at < 0 ? [...tabs, tab] : tabs.with(at, tab), current: tab.key }
   })
+}
+
+/** Adds a tab that stays, and leaves the one in front and the focus as they are. */
+export function openBehind(panes: Panes, item: Shown): Panes {
+  if (panes.groups.length === 0) return open(panes, item, true)
+  const key = keyOf(item)
+  if (panes.groups.some((group) => group.tabs.some((tab) => tab.key === key))) return panes
+  return change(panes, panes.focus, (group) => ({ ...group, tabs: [...group.tabs, { key, item, kept: true }] }))
 }
 
 export const keep = (panes: Panes, at: number, key: string) =>

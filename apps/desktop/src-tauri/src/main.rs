@@ -3,6 +3,7 @@
 
 mod bundled;
 mod commands;
+mod dispatch;
 mod update;
 
 use commands::App;
@@ -28,6 +29,10 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Updates::new(data_dir.as_deref()))
         .manage(App::new(Store::open_default().map(|(store, _)| store)))
+        .setup(|app| {
+            dispatch::start_heartbeat(app.handle().clone());
+            Ok(())
+        })
         // A reloaded page has lost its terminals and chats, so nobody could close them.
         .on_page_load(|webview, page| {
             if page.event() == PageLoadEvent::Started {
@@ -67,6 +72,13 @@ fn main() {
             commands::terminal_write,
             commands::terminal_resize,
             commands::terminal_close,
+            dispatch::dispatch_claim,
+            dispatch::dispatch_report,
+            dispatch::dispatch_allow,
+            dispatch::dispatch_cancel,
+            dispatch::dispatch_retry,
+            dispatch::dispatch_accept,
+            dispatch::set_auto_dispatch,
             update::update_status,
             update::update_check,
             update::update_auto,

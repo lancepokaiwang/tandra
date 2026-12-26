@@ -610,6 +610,18 @@ main {
 .hand-over > small {
   flex-basis: 100%;
 }
+.auto-dispatch {
+  padding: 6px 8px 10px;
+}
+.auto-dispatch small {
+  color: var(--muted);
+}
+.dispatch-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
 .hand-over button {
   display: inline-flex;
   align-items: center;

@@ -2,6 +2,7 @@
 
 mod activity;
 mod db;
+mod dispatch;
 mod path;
 mod project;
 mod record;
@@ -10,6 +11,9 @@ mod work;
 
 pub use activity::{Activity, ActivityKind};
 pub use db::{Error, Result, Store, default_data_dir};
+pub use dispatch::{
+    Claimed, Dispatch, DispatchKind, DispatchStatus, NewDispatch, Progress, Review,
+};
 pub use path::normalize_path;
 pub use project::Project;
 pub use record::{Context, Decision, Handoff, NewHandoff, TaskWithHandoff};

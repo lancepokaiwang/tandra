@@ -36,26 +36,29 @@ type Loaded<T> = { key: string; value?: T; error?: unknown }
 /**
  * Loads a value for `key`, and again whenever `refresh` changes. The old value
  * stays on screen during a refresh, but never for another key. A refresh is
- * skipped while the one before is still running.
+ * skipped while the one before is still running, but a change of `now` is not:
+ * it loads at once, and the answers of older loads are dropped.
  */
-export function useLoaded<T>(key: string, refresh: number, load: () => Promise<T>) {
+export function useLoaded<T>(key: string, refresh: number, load: () => Promise<T>, now = 0) {
   const [loaded, setLoaded] = useState<Loaded<T>>({ key })
-  const latest = useRef(key)
   const running = useRef<string | null>(null)
-  latest.current = key
+  const loads = useRef(0)
   useEffect(() => {
-    if (running.current === key) return
-    running.current = key
+    const asked = `${now} ${key}`
+    if (running.current === asked) return
+    running.current = asked
+    const number = ++loads.current
     const finish = (result: Loaded<T>) => {
-      if (running.current === key) running.current = null
-      if (latest.current === key) setLoaded(result)
+      if (number !== loads.current) return
+      running.current = null
+      setLoaded(result)
     }
     load().then(
       (value) => finish({ key, value }),
       (error) => finish({ key, error }),
     )
     // `load` is new in every render, and `key` says what it loads.
-  }, [key, refresh])
+  }, [key, refresh, now])
   return loaded.key === key ? loaded : { key }
 }
 

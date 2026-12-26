@@ -1,11 +1,13 @@
-//! The six tools. Everything here is read by agents, so it is in English.
+//! The eight tools. Everything here is read by agents, so it is in English.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::{Deserialize, Serialize};
-use tandra_core::{Agent, Error, NewHandoff, Project, Status, Store, TaskPatch};
+use tandra_core::{
+    Agent, Error, NewDispatch, NewHandoff, Project, Review, Status, Store, TaskPatch,
+};
 
 pub struct Tandra {
     store: Mutex<Store>,
@@ -86,6 +88,35 @@ struct AddDecisionParams {
     reason: String,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+struct DispatchTaskParams {
+    /// Absolute path of the folder you are working in, as on the user's
+    /// computer. A path inside a sandbox or virtual machine does not work.
+    project_path: String,
+    task_id: i64,
+    /// The agent you are. Every Claude app, including Cowork, is `claude-code`.
+    from: Agent,
+    /// The agent that should do the task.
+    to: Agent,
+    /// Numbers of tasks that must be done first.
+    depends_on: Option<Vec<i64>>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct ReviewDispatchParams {
+    /// Absolute path of the folder you are working in, as on the user's
+    /// computer. A path inside a sandbox or virtual machine does not work.
+    project_path: String,
+    /// The id that the review message names.
+    dispatch_id: i64,
+    /// The agent you are. Every Claude app, including Cowork, is `claude-code`.
+    from: Agent,
+    /// True if the work is good, false to return it.
+    accept: bool,
+    /// What to change. Needed when `accept` is false.
+    note: Option<String>,
+}
+
 #[tool_router]
 impl Tandra {
     pub fn new(store: Store) -> Self {
@@ -151,6 +182,32 @@ impl Tandra {
         })
     }
 
+    #[tool(
+        description = "Ask for another agent to work on a todo task, and assign the task to it. Only use this when the user or the task asks you to dispatch. It starts only while the Tandra desktop app is open. Status `pending` means the user must allow it first; `queued` means it starts when its turn comes. Do not wait for the result. Agents run in parallel in the same folder, so put tasks that change the same files in depends_on. The result is reviewed in a new conversation, so write the acceptance criteria in the task description."
+    )]
+    fn dispatch_task(&self, Parameters(p): Parameters<DispatchTaskParams>) -> ToolResult {
+        let new = NewDispatch {
+            task_id: p.task_id,
+            from: p.from,
+            to: p.to,
+            depends_on: p.depends_on.unwrap_or_default(),
+        };
+        self.run(&p.project_path, |store, project| store.dispatch_task(project.id, new))
+    }
+
+    #[tool(
+        description = "Give the result of a review of dispatched work. Only call this when a review message asks you to, with the id that it names. Returning the work sets its task to todo and hands your note to the agent that did it; it is not dispatched again."
+    )]
+    fn review_dispatch(&self, Parameters(p): Parameters<ReviewDispatchParams>) -> ToolResult {
+        let review = Review {
+            dispatch_id: p.dispatch_id,
+            from: p.from,
+            accept: p.accept,
+            note: p.note.unwrap_or_default(),
+        };
+        self.run(&p.project_path, |store, project| store.review_dispatch(project.id, review))
+    }
+
     /// Finds the project, runs `action` and returns its result as JSON text.
     fn run<T: Serialize>(
         &self,
@@ -174,7 +231,8 @@ impl Tandra {
 Pass your working folder as project_path in every call. \
 Before you start, call get_project_context. \
 When you start a task, set it to in_progress with update_task; set it to done when finished. \
-Before you stop or finish, call add_handoff with what is done and what comes next."
+Before you stop or finish, call add_handoff with what is done and what comes next. \
+Use dispatch_task only when the user or the task asks you to."
 )]
 impl ServerHandler for Tandra {}
 

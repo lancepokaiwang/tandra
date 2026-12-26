@@ -5,7 +5,14 @@ import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { open } from '@tauri-apps/plugin-dialog'
 import { openUrl } from '@tauri-apps/plugin-opener'
 
-export type Project = { id: number; name: string; path: string; exists: boolean }
+export type Project = {
+  id: number
+  name: string
+  path: string
+  exists: boolean
+  /** Whether new dispatches start without asking the user. */
+  auto_dispatch: boolean
+}
 export type Entry = { name: string; path: string; is_dir: boolean }
 export type Preview =
   | { kind: 'text'; text: string; truncated: boolean }
@@ -45,7 +52,40 @@ export type Task = {
   assignee: Agent | null
   updated_at: string
   latest_handoff: Handoff | null
+  /** The latest work dispatch, or its review if there is one. */
+  latest_dispatch: Dispatch | null
 }
+export type Dispatch = {
+  id: number
+  project_id: number
+  task_id: number
+  kind: 'work' | 'review'
+  /** The work that a review checks, or null for the work itself. */
+  work_id: number | null
+  from: Agent
+  to: Agent
+  status:
+    | 'pending'
+    | 'queued'
+    | 'running'
+    | 'waiting'
+    | 'finished'
+    | 'failed'
+    | 'interrupted'
+    | 'cancelled'
+  reason: string | null
+  attempts: number
+  accepted: boolean | null
+  depends_on: number[]
+  created_at: string
+  updated_at: string
+}
+/** A dispatch that this window has just taken on, with the title of its task. */
+export type Claimed = Dispatch & { title: string }
+/** What happens in the chat of a dispatch. `rested`: the turn has ended. */
+export type Progress =
+  | { state: 'working' | 'asking' | 'rested' }
+  | { state: 'failed'; reason: string }
 export type Activity = {
   project_id: number
   task_id: number | null
@@ -137,6 +177,29 @@ export async function addProject(): Promise<Project | null> {
   const path = await open({ directory: true })
   return path === null ? null : invoke<Project>('add_project', { path })
 }
+
+/**
+ * Takes on the oldest dispatch that can start now. `held` are the ids of the
+ * dispatches whose chats this page has: the backend interrupts its other runs.
+ * Ask one claim after the other and wait for each answer, or a dispatch that is
+ * claimed but not yet in `held` is interrupted.
+ */
+export const claimDispatch = (held: number[]) =>
+  invoke<Claimed | null>('dispatch_claim', { held })
+
+/** `attempt` is the `attempts` of the claim. Null if that run is no longer ours. */
+export const reportDispatch = (id: number, attempt: number, progress: Progress) =>
+  invoke<Dispatch | null>('dispatch_report', { id, attempt, progress })
+
+const changeDispatch = (command: string) => (projectId: number, id: number) =>
+  invoke<Dispatch>(command, { projectId, id })
+export const allowDispatch = changeDispatch('dispatch_allow')
+export const cancelDispatch = changeDispatch('dispatch_cancel')
+export const retryDispatch = changeDispatch('dispatch_retry')
+export const acceptDispatch = changeDispatch('dispatch_accept')
+
+export const setAutoDispatch = (projectId: number, on: boolean) =>
+  invoke<void>('set_auto_dispatch', { projectId, on })
 
 export const listDir = (projectId: number, path: string) =>
   invoke<Entry[]>('project_dir', { projectId, path })
@@ -264,6 +327,10 @@ export type Chat = {
   /** Asks for what a helper has done, which comes as events. */
   look(helper: string): Promise<void>
   stop(helper: string): Promise<void>
+  /**
+   * Resolves when the tool has ended. What was asked for before but waits for
+   * the tool to open is not sent any more. After an error it can be tried again.
+   */
   close(): Promise<void>
 }
 
@@ -276,17 +343,33 @@ export function openChat(
 ): Chat {
   const events = new Channel<ChatEvent[]>(onEvents)
   const opened = invoke<number>('chat_open', { projectId, tool, resume, events })
+  let over = false
+  let closing: Promise<void> | undefined
+  const call = async (command: string, args = {}) => {
+    const id = await opened
+    if (!over) await invoke<void>(command, { id, ...args })
+  }
+  const end = async () => {
+    // One that never opened has nothing to close.
+    const id = await opened.catch(() => null)
+    if (id !== null) await invoke<void>('chat_close', { id })
+  }
   return {
     opened,
-    prepare: async () => invoke<void>('chat_prepare', { id: await opened }),
-    set: async (setting, value) => invoke<void>('chat_set', { id: await opened, setting, value }),
-    send: async (text) => invoke<void>('chat_send', { id: await opened, text }),
-    answer: async (ask, answer) => invoke<void>('chat_answer', { id: await opened, ask, answer }),
-    interrupt: async () => invoke<void>('chat_interrupt', { id: await opened }),
-    look: async (helper) => invoke<void>('chat_look', { id: await opened, helper }),
-    stop: async (helper) => invoke<void>('chat_stop', { id: await opened, helper }),
-    // One that never opened has nothing to close.
-    close: () => opened.then((id) => invoke<void>('chat_close', { id })).catch(() => {}),
+    prepare: () => call('chat_prepare'),
+    set: (setting, value) => call('chat_set', { setting, value }),
+    send: (text) => call('chat_send', { text }),
+    answer: (ask, answer) => call('chat_answer', { ask, answer }),
+    interrupt: () => call('chat_interrupt'),
+    look: (helper) => call('chat_look', { helper }),
+    stop: (helper) => call('chat_stop', { helper }),
+    close() {
+      over = true
+      return (closing ??= end().catch((error) => {
+        closing = undefined
+        throw error
+      }))
+    },
   }
 }
 
