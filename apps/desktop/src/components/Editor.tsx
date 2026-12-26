@@ -21,6 +21,7 @@ import type { Chats } from '../chats'
 import { type Texts, useTexts } from '../i18n'
 import * as panes from '../panes'
 import type { Panes, Shown, Tab } from '../panes'
+import { AgentState } from './Agents'
 import { ChatView } from './Chat'
 import { ImportFirst } from './Conversations'
 import { fileIcon, Icon, type IconName } from './Icon'
@@ -158,7 +159,7 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
   const { at, onChange } = props
   const group = props.panes.groups[at]!
   const chats: Local[] = JSON.parse(useSyncExternalStore(props.chats.subscribe, props.chats.now))
-  const working = chats.filter((chat) => chat.state === 'busy').map((chat) => chat.chat)
+  const stateOf = (key: string) => chats.find((chat) => chat.chat === key)?.state
   const close = (key: string) => {
     props.onGoal('if lost')
     onChange((p) => panes.close(p, at, key))
@@ -196,13 +197,15 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
           const { key, item, kept } = tab
           const [icon, name, title] = describe(item, props.tasks, t, props.chats)
           const current = key === group.current
-          const live = working.includes(key)
+          const live = stateOf(key) === 'busy'
+          const waits = stateOf(key) === 'waiting'
           return (
             <span
               key={key}
               role="presentation"
               className={`tab ${kept ? '' : 'passing'}`}
               data-live={live ? '' : undefined}
+              data-waits={waits ? '' : undefined}
               data-current={current ? '' : undefined}
               // The middle button closes, like in a browser.
               // Without this, it would start to scroll if there are many tabs.
@@ -220,6 +223,7 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
                 {live ? <span className="spinner" /> : <Icon name={icon} size={14} />}
                 <span className="name">{name}</span>
                 {live && <span className="unseen">{t.agentStates.busy}</span>}
+                {waits && <AgentState state="waiting" />}
               </button>
               <button
                 className="close"

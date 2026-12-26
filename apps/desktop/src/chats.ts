@@ -13,6 +13,7 @@ import {
   type Task,
   type Wish,
 } from './api'
+import { asksInText } from './question'
 
 export type Item = ({ kind: 'text' } & ChatText) | ({ kind: 'tool' } & ChatTool)
 
@@ -41,6 +42,10 @@ export type ChatState = {
   author: Author
   /** A task that this chat should have taken over, but the tool never got it. */
   undelivered: string | null
+  /** The last turn has ended with a question in the text. */
+  asking: boolean
+  /** The run of this chat rests, but has no result. */
+  stuck: boolean
   /** New handoffs of which nobody knows whether this chat has written them. */
   offer: Offer | null
 }
@@ -85,6 +90,8 @@ export const START: ChatState = {
   stopped: false,
   author: 'user',
   undelivered: null,
+  asking: false,
+  stuck: false,
   offer: null,
 }
 
@@ -102,6 +109,16 @@ const UNKNOWN: Helper = {
 }
 
 export const isWorking = (state: ChatState) => state.busy || running(state).length > 0
+
+/** Whether nothing goes on before the user has said something. */
+export const needsUser = (state: ChatState) =>
+  state.asks.length > 0 || state.offer !== null || (!state.closed && (state.asking || state.stuck))
+
+/** What the agent has said last, unless the user has written since. */
+function lastWords(items: Item[]): string {
+  const last = items.findLast((item) => item.kind === 'text' && item.role !== 'thought')
+  return last?.kind === 'text' && last.role === 'agent' ? last.text : ''
+}
 
 export const running = (state: ChatState) => state.helpers.filter((helper) => helper.state === 'running')
 
@@ -157,6 +174,7 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
         break
       case 'working':
         state.busy = true
+        state.asking = state.stuck = false
         state.since ??= Date.now()
         break
       case 'text': {
@@ -229,6 +247,8 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
         takeBack()
         break
       case 'idle':
+        // What an earlier conversation has said was not said now.
+        if (state.busy) state.asking = !event.error && !state.stopped && asksInText(lastWords(items))
         rest()
         state.error = state.failure = event.error ?? undefined
         break
@@ -347,6 +367,8 @@ export class Chats {
       stopped: false,
       author,
       undelivered: author === 'start' ? null : state.undelivered,
+      asking: false,
+      stuck: false,
       offer: null,
       error: undefined,
       failure: undefined,
@@ -363,6 +385,11 @@ export class Chats {
   deliver(key: string) {
     const text = this.state(key)?.undelivered
     if (text) this.send(key, text, 'start')
+  }
+
+  /** Says whether the run of a chat rests without a result. */
+  setStuck(key: string, stuck: boolean) {
+    if (this.state(key)?.stuck !== stuck) this.change(key, (state) => ({ ...state, stuck }))
   }
 
   /** Lets the user say which handoff is meant. */
@@ -478,7 +505,7 @@ export class Chats {
       [...this.all].map(([chat, { tool, state }]): Local => ({
         tool,
         id: state.conversation,
-        state: state.asks.length > 0 || state.offer ? 'waiting' : isWorking(state) ? 'busy' : 'idle',
+        state: needsUser(state) ? 'waiting' : isWorking(state) ? 'busy' : 'idle',
         chat,
       })),
     )

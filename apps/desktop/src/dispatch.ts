@@ -229,6 +229,11 @@ export class Runner {
         run.trouble = undefined
         // A newer attempt can have replaced it in the meantime.
         if (!this.holds(run)) break
+        const isNews = now() === run.told
+        if (isNews && run.place) {
+          const stuck = progress.state === 'rested' && answer?.status === 'waiting'
+          run.place.chats.setStuck(run.place.key, stuck)
+        }
         if (!answer || !isActive(answer)) {
           this.drop(run)
           this.tell()

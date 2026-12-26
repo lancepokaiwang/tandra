@@ -1,7 +1,7 @@
 import { mockIPC } from '@tauri-apps/api/mocks'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { Answer, Ask, ChatEvent, Claimed, Progress } from './api'
-import { Chats, type ChatState, type Helper, START } from './chats'
+import { Chats, type ChatState, type Helper, needsUser, START } from './chats'
 import { progressOf, Runner } from './dispatch'
 
 const ask: Ask = { id: 'q', helper: null, title: 'command', detail: 'rm x', choices: ['allow', 'deny'], always: [], questions: [] }
@@ -346,4 +346,35 @@ test('a conversation that could not be noted is tried again, and does not distur
   expect(tries).toBe(2)
   expect(new Set(app.reports)).toEqual(new Set(['1 working']))
   expect(app.errors).toEqual([])
+})
+
+test('a run that rests without a result needs the user, until it goes on', async () => {
+  const app = await setUp()
+  const needs = () => needsUser(app.chats.state('chat 1')!)
+  app.answers.dispatch_report = (args) =>
+    claim({ status: (args.progress as Progress).state === 'rested' ? 'waiting' : 'running' })
+  app.say(IDLE)
+  await app.wait()
+  expect(needs()).toBe(true)
+  app.chats.send('chat 1', 'go on')
+  expect(needs()).toBe(false)
+})
+
+test('a run that rests with its result needs nobody', async () => {
+  const app = await setUp()
+  app.answers.dispatch_report = () => claim({ status: 'finished' })
+  app.say(IDLE)
+  await app.wait()
+  expect(needsUser(app.chats.state('chat 1')!)).toBe(false)
+})
+
+test('an answer that comes when the run goes on again says nothing', async () => {
+  const report = later()
+  const app = await setUp()
+  app.answers.dispatch_report = () => report.answer().then(() => claim({ status: 'waiting' }))
+  app.say(IDLE)
+  app.say({ type: 'working' })
+  report.resolve()
+  await app.wait()
+  expect(needsUser(app.chats.state('chat 1')!)).toBe(false)
 })

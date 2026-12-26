@@ -83,8 +83,16 @@ export function Conversations(props: {
       },
       { label: t.deleteItem, icon: 'clear', disabled: !c.resumable, run: () => props.onDelete(c) },
     ])
+  const stateOf = (c: Conversation) => props.agents.find((a) => a.tool === c.tool && a.id === c.id)?.state
+  /** Whether something below it waits for the user. */
+  const waits = (node: Node): boolean =>
+    node.children.some(
+      (child) => (child.type === 'conversation' && stateOf(child.conversation) === 'waiting') || waits(child),
+    )
   const row = (node: Node, depth = 0) => {
     const open = !props.folded.includes(node.key)
+    /** What is folded away must not be missed. */
+    const hides = !open && waits(node)
     const label =
       node.type === 'task'
         ? `#${node.id} ${node.title}`
@@ -102,6 +110,7 @@ export function Conversations(props: {
             {arrow}
             <Icon name="task" size={13} />
             <span className="name">{label}</span>
+            {hides && <AgentState state="waiting" />}
           </button>
         ) : (
           <div className="twig" onContextMenu={(e) => menu(e, node.conversation)}>
@@ -110,7 +119,7 @@ export function Conversations(props: {
                 {arrow}
               </button>
             )}
-            {conversation(node.conversation, node.link)}
+            {conversation(node.conversation, node.link, hides)}
           </div>
         )}
         {open && node.children.length > 0 && (
@@ -121,9 +130,9 @@ export function Conversations(props: {
       </li>
     )
   }
-  const conversation = (c: Conversation, link: DispatchLink | null) => {
+  const conversation = (c: Conversation, link: DispatchLink | null, hides: boolean) => {
     const current = props.selected === c.id
-    const state = props.agents.find((a) => a.tool === c.tool && a.id === c.id)?.state
+    const state = hides ? 'waiting' : stateOf(c)
     return (
       <button
         className="row"

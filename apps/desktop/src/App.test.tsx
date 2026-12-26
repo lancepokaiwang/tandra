@@ -1644,6 +1644,43 @@ test('a chat that asks something shows in the sidebar at once', async () => {
   await waitFor(() => expect(place()).toContain('等你回覆'))
 })
 
+test('a question in the text shows wherever the chat is listed, until the user answers', async () => {
+  answers.project_conversations = oneChat('codex')
+  render(<App />)
+  await newChat()
+  await say(READY)
+  await userEvent.type(await composer(), 'go{Enter}')
+  await say({ type: 'text', id: 'a', role: 'agent', text: '要用 A 還是 B？', append: false }, { type: 'idle', error: null })
+  await click('對話')
+  const nav = () => within(screen.getByRole('navigation')).getByRole('button', { name: /^one/ }).textContent
+  const row = async () => (await screen.findByRole('button', { name: /Fix it/ })).textContent
+  const tab = () => screen.getByRole('tab').textContent
+  const WAITS = '等你回覆'
+  await waitFor(() => expect(nav()).toContain(WAITS))
+  expect([await row(), tab()]).toEqual([expect.stringContaining(WAITS), expect.stringContaining(WAITS)])
+  await userEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: /^總覽/ }))
+  const panel = within(await screen.findByRole('region', { name: 'AI 狀態' }))
+  await userEvent.click(await panel.findByRole('button', { name: new RegExp(WAITS) }))
+  // Looking at it is not an answer.
+  expect(nav()).toContain(WAITS)
+  await userEvent.type(await composer(), 'A{Enter}')
+  await waitFor(() => expect(nav()).not.toContain(WAITS))
+  expect(await row()).not.toContain(WAITS)
+  expect(tab()).not.toContain(WAITS)
+})
+
+test('a group that is folded away shows that something in it waits', async () => {
+  dispatchedChats()
+  answers.agents = () => [agent({ tool: 'codex', id: 'work' })]
+  await showChats()
+  const fold = await screen.findByRole('button', { name: /「Plan the login」派出的對話/ })
+  const boss = () => screen.getByRole('button', { name: /^Claude Code.*Plan the login/ }).textContent
+  await waitFor(() => expect(screen.getByRole('button', { name: /執行 #21/ }).textContent).toContain('等你回覆'))
+  expect(boss()).not.toContain('等你回覆')
+  await userEvent.click(fold)
+  expect(boss()).toContain('等你回覆')
+})
+
 test('a task is handed to another agent with one click', async () => {
   answers.project_tasks = () => [toDo({})]
   render(<App />)

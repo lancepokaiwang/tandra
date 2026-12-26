@@ -2821,3 +2821,27 @@ button.primary {
   padding: 1px 8px;
   font-size: 12px;
 }
+
+/* A question must not be missed, neither in the list nor in the tabs. */
+.conversations .row:has(.agent-state.waiting),
+.editor-bar .tab[data-waits] {
+  background: var(--amber-soft);
+}
+.conversations .row[aria-current]:has(.agent-state.waiting),
+.editor-bar .tab[data-waits][data-current] {
+  background: var(--amber-soft);
+  box-shadow: inset 0 0 0 1px var(--amber);
+}
+/* Without room, the names come before the times. The color still says who waits. */
+.conversations {
+  container-type: inline-size;
+}
+@container (max-width: 270px) {
+  .conversations .below small {
+    display: none;
+  }
+  .conversations .agent-state {
+    gap: 0;
+    font-size: 0;
+  }
+}
