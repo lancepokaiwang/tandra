@@ -1414,13 +1414,45 @@ test('saved choices for new chats that make no sense are left out', async () => 
   await waitFor(() => expect(wishes()).toEqual([[{ kind: 'effort', value: 'low' }, AUTO]]))
 })
 
-test('an earlier conversation keeps its settings', async () => {
+test('an earlier conversation keeps its model and goes on in auto mode', async () => {
+  localStorage.setItem('tandra.settings', JSON.stringify({ chatDefaults: { claude: { model: 'small' } } }))
   answers.project_conversations = oneChat('claude')
   render(<App />)
   await openProject('one')
   await click('對話')
   await click(/Fix it/)
-  await waitFor(() => expect(wishes()).toEqual([[]]))
+  await waitFor(() => expect(wishes()).toEqual([[AUTO]]))
+})
+
+test('a conversation keeps the mode that the user chose in it after a restart', async () => {
+  answers.project_conversations = oneChat('claude')
+  const start = async () => {
+    const { unmount } = render(<App />)
+    await openProject('one')
+    await click('對話')
+    await click(/Fix it/)
+    return unmount
+  }
+  const end = await start()
+  await say(READY, { type: 'settings', settings: [choice('mode', 'auto', 'plan')] })
+  await userEvent.selectOptions(await screen.findByLabelText('權限'), 'plan')
+  end()
+  await start()
+  await waitFor(() => expect(wishes()).toEqual([[AUTO], [{ kind: 'mode', value: 'plan' }]]))
+})
+
+test('the mode chosen in a new chat is kept once the chat has a conversation', async () => {
+  render(<App />)
+  await newChat()
+  await say({ ...READY, conversation: null }, { type: 'settings', settings: [choice('mode', 'auto', 'ask')] })
+  await userEvent.selectOptions(await screen.findByLabelText('權限'), 'ask')
+  const modes = () => JSON.parse(localStorage.getItem('tandra.settings') ?? '{}').chatModes ?? {}
+  expect(modes()).toEqual({})
+  await say({ ...READY, conversation: 'fresh' })
+  expect(modes()).toEqual({ fresh: 'ask' })
+  // Auto is the normal case and needs no note.
+  await userEvent.selectOptions(screen.getByLabelText('權限'), 'auto')
+  expect(modes()).toEqual({})
 })
 
 /** One conversation of Claude Code has dispatched work to Codex, and reviews it in another one. */

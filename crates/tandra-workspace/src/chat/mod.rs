@@ -326,7 +326,6 @@ fn translator(
     helpers: Vec<PastHelper>,
     wishes: Vec<Wish>,
 ) -> Result<Box<dyn Translator>> {
-    let is_new = resume.is_none();
     let resume = resume.map(str::to_owned);
     let tool: Box<dyn Translator> = match program {
         Program::Claude => Box::new(claude::Claude::new(helpers)),
@@ -334,8 +333,7 @@ fn translator(
         Program::Antigravity => Box::new(acp::Acp::new(root, resume)),
         Program::Shell => return Err(Error::Chat("a shell has no chat".into())),
     };
-    // An earlier conversation keeps what it had.
-    Ok(if is_new { Box::new(wishes::Wishing::new(tool, wishes)) } else { tool })
+    Ok(Box::new(wishes::Wishing::new(tool, wishes)))
 }
 
 fn arguments(program: Program, resume: Option<&str>) -> Vec<&str> {
@@ -388,7 +386,7 @@ impl Chats {
     /// which does not send them itself. It is started when the user begins to
     /// write, so that looking at a conversation changes nothing.
     ///
-    /// `wishes` are for a new conversation, in the order in which they apply.
+    /// `wishes` are what it should start with, in the order in which they apply.
     #[allow(clippy::too_many_arguments)]
     pub fn open(
         &self,

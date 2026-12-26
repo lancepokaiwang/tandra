@@ -1,4 +1,4 @@
-//! What a new conversation should start with.
+//! What a conversation should start with.
 
 use std::collections::VecDeque;
 

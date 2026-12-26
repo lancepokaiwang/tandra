@@ -1123,3 +1123,14 @@ fn antigravity_tells_which_work_it_has_dispatched() {
     hear(&mut earlier, &call("tandra", "completed"));
     assert_eq!(dispatched_in(&hear(&mut earlier, r#"{"id":2,"result":{}}"#)), NONE);
 }
+
+#[test]
+fn an_earlier_conversation_starts_with_its_mode_too() {
+    let wishes = vec![Wish { kind: Kind::Mode, value: "auto".into() }];
+    let root = Path::new("C:/p");
+    let mut claude = translator(Program::Claude, root, Some("c"), Vec::new(), wishes).unwrap();
+    after(|out| claude.send("hi", out));
+    hear(&mut *claude, CLAUDE_MODELS);
+    let out = hear(&mut *claude, &claude_applied("b", "\"low\""));
+    assert_eq!(requests(&out), ["set_permission_mode", "user"]);
+}

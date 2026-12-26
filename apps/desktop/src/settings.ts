@@ -24,6 +24,8 @@ export type Settings = {
   autoUpdate: boolean
   /** What new chats with each tool start with. */
   chatDefaults: Partial<Record<Subscription, Chosen>>
+  /** The mode of each conversation in which the user chose another one than auto. The newest is last. */
+  chatModes: Record<string, string>
   /** Whether the system shows a message when a chat needs the user or is done. */
   notify: boolean
   sound: boolean
@@ -66,6 +68,7 @@ const DEFAULTS: Settings = {
   conversationOrder: 'time',
   autoUpdate: true,
   chatDefaults: {},
+  chatModes: {},
   notify: true,
   sound: true,
   opener: 'vscode',
@@ -82,6 +85,20 @@ function readChosen(saved: unknown): Settings['chatDefaults'] {
     }
   }
   return all
+}
+
+function readModes(saved: unknown): Settings['chatModes'] {
+  const all = Object.entries(saved ?? {})
+  return Object.fromEntries(all.filter((one): one is [string, string] => typeof one[1] === 'string'))
+}
+
+const MOST_MODES = 500
+
+/** Auto is what they start with anyway. Only the newest stay, so that the settings do not grow for ever. */
+export function withMode(modes: Settings['chatModes'], conversation: string, mode: string): Settings['chatModes'] {
+  const others = Object.entries(modes).filter(([id]) => id !== conversation)
+  const all = mode === 'auto' ? others : [...others, [conversation, mode] as const]
+  return Object.fromEntries(all.slice(-MOST_MODES))
 }
 
 /** Each one exactly once, also those that a later version has added. */
@@ -124,6 +141,7 @@ function read(): Settings {
     conversationOrder: choose(saved.conversationOrder, ['time', 'tool'], DEFAULTS.conversationOrder),
     autoUpdate: choose(saved.autoUpdate, [true, false], DEFAULTS.autoUpdate),
     chatDefaults: readChosen(saved.chatDefaults),
+    chatModes: readModes(saved.chatModes),
     notify: choose(saved.notify, [true, false], DEFAULTS.notify),
     sound: choose(saved.sound, [true, false], DEFAULTS.sound),
     opener: typeof saved.opener === 'string' ? saved.opener : DEFAULTS.opener,
