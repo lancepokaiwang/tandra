@@ -3380,6 +3380,10 @@ header h2 {
 .composer button {
   padding: 9px;
 }
+.icon-stop {
+  fill: var(--red);
+  stroke: var(--red);
+}
 .choices {
   display: flex;
   flex-wrap: wrap;
