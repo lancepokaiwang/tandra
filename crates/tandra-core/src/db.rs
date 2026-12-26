@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS dispatches (
     seen_at    TEXT
 );
 CREATE INDEX IF NOT EXISTS dispatches_by_project ON dispatches(project_id);
+CREATE INDEX IF NOT EXISTS dispatches_by_work ON dispatches(work_id);
 CREATE UNIQUE INDEX IF NOT EXISTS dispatches_active ON dispatches(task_id)
 WHERE status IN ('pending', 'queued', 'running', 'waiting');
 CREATE TABLE IF NOT EXISTS dispatch_dependencies (

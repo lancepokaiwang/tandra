@@ -260,19 +260,19 @@ fn dependencies(conn: &Connection, dispatch_id: i64) -> Result<Vec<i64>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Whether `start` is `target`, or depends on it through any dispatch that was
-/// not cancelled.
+/// Whether `start` is `target`, or depends on it through any dispatch that can
+/// still run. A finished or cancelled one waits for nothing any more.
 fn depends_on_task(conn: &Connection, start: i64, target: i64) -> Result<bool> {
     Ok(conn.query_row(
         "WITH RECURSIVE reached(task_id) AS (
              VALUES (?1)
              UNION
              SELECT needed.task_id FROM reached
-             JOIN dispatches AS d ON d.task_id = reached.task_id AND d.status <> ?3
+             JOIN dispatches AS d ON d.task_id = reached.task_id AND d.status NOT IN (?3, ?4)
              JOIN dispatch_dependencies AS needed ON needed.dispatch_id = d.id
          )
          SELECT EXISTS (SELECT 1 FROM reached WHERE task_id = ?2)",
-        params![start, target, DispatchStatus::Cancelled],
+        params![start, target, DispatchStatus::Cancelled, DispatchStatus::Finished],
         |r| r.get(0),
     )?)
 }

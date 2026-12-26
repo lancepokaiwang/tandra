@@ -178,6 +178,31 @@ fn dependencies_are_checked() {
 }
 
 #[test]
+fn a_finished_dispatch_no_longer_forms_a_cycle() {
+    let (_dir, s, raw, p) = store_with_raw_access();
+    let (a, b) = (task(&s, p), task(&s, p));
+    let first = dispatch(&s, p, a, &[b]).unwrap();
+    assert_invalid(dispatch(&s, p, b, &[a]));
+    raw.execute("UPDATE dispatches SET status = 'finished' WHERE id = ?1", [first.id]).unwrap();
+    dispatch(&s, p, b, &[a]).unwrap();
+}
+
+#[test]
+fn the_index_refuses_a_second_active_row() {
+    let (_dir, s, raw, p) = store_with_raw_access();
+    let t = task(&s, p);
+    dispatch(&s, p, t, &[]).unwrap();
+    let second = raw.execute(
+        "INSERT INTO dispatches
+         (project_id, task_id, kind, from_agent, to_agent, status, created_at, updated_at)
+         VALUES (?1, ?2, 'work', 'claude-code', 'codex', 'queued', 'at', 'at')",
+        [p, t],
+    );
+    let message = second.unwrap_err().to_string();
+    assert!(message.contains("UNIQUE constraint failed: dispatches.task_id"), "{message}");
+}
+
+#[test]
 fn at_most_twenty() {
     let (_dir, s, raw, p) = store_with_raw_access();
     let other = s.add_project("q", "/w/q").unwrap().id;
