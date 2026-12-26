@@ -563,6 +563,8 @@ main {
 }
 .agents-now ul {
   display: grid;
+  /* A long title must not make the column wider than the panel. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   margin: 0;
   padding: 0;
@@ -3157,8 +3159,13 @@ header h2 {
   gap: 4px 10px;
 }
 .notices .agents-now strong {
+  display: -webkit-box;
   flex-basis: 100%;
   order: 1;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
 }
 .notice-list {
   display: grid;

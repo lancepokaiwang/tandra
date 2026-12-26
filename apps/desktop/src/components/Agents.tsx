@@ -62,7 +62,7 @@ function Row(props: {
       <span className={`by ${agent.tool}`} role="img" aria-label={t.programs[agent.tool]}>
         <Icon name={agent.tool} size={13} />
       </span>
-      <strong>{props.title ?? t.programs[agent.tool]}</strong>
+      <strong title={props.title ?? undefined}>{props.title ?? t.programs[agent.tool]}</strong>
       <span className="project">{project?.name}</span>
       {agent.since !== null && <time>{timeAgo(agent.since, t)}</time>}
     </button>
