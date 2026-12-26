@@ -39,6 +39,7 @@ type Props = {
   onHandOver: (task: Task, to: Subscription) => void
   /** The agent of a chat writes a handoff first. */
   onPassOn: (chat: string, from: Subscription, to: Subscription) => void
+  onChoose: (chat: string, task?: Task) => void
 }
 
 export const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
@@ -250,6 +251,7 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
         props.onChange((p) => panes.openBeside(p, props.tab.key, { type: 'file', path, preview: true }))
       }
       onPassOn={(to) => props.onPassOn(props.tab.key, tool, to)}
+      onChoose={(task) => props.onChoose(props.tab.key, task)}
       onUse={() => props.onChange((p) => panes.keep(p, p.focus, props.tab.key))}
     />
   )

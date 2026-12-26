@@ -8,8 +8,8 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import type { Answer, Ask, Project, Subscription } from '../api'
-import { type Chats, type Helper, type Item, isWorking, START } from '../chats'
+import type { Answer, Ask, Project, Subscription, Task } from '../api'
+import { type Chats, type Helper, type Item, isWorking, type Offer, START } from '../chats'
 import { describeError, useTexts } from '../i18n'
 import { Activity, HelperBar } from './Helpers'
 import { Icon } from './Icon'
@@ -34,6 +34,8 @@ export function ChatView(props: {
   onUse: () => void
   /** Another agent should go on. */
   onPassOn: (to: Subscription) => void
+  /** The handoff that is meant, or none. */
+  onChoose: (task?: Task) => void
 }) {
   const { chats, id, tool, resume } = props
   const t = useTexts()
@@ -141,6 +143,18 @@ export function ChatView(props: {
               onAnswer={(answer) => chats.answer(id, ask.id, answer)}
             />
           ))}
+          {chat.offer && <WhichTask offer={chat.offer} onChoose={props.onChoose} />}
+          {chat.undelivered !== null && (
+            <div className="ask" role="group" aria-label={t.undelivered}>
+              <h4>{t.undelivered}</h4>
+              <pre>{chat.undelivered}</pre>
+              <footer>
+                <button className="primary" disabled={chat.busy || chat.closed} onClick={() => chats.deliver(id)}>
+                  {t.deliver}
+                </button>
+              </footer>
+            </div>
+          )}
           {chat.error !== undefined && (
             <p role="alert" className="error">
               {typeof chat.error === 'string' ? chat.error : describeError(chat.error, t)}
@@ -217,6 +231,26 @@ export function ChatView(props: {
           {t.passOn}
         </button>
       </div>
+    </div>
+  )
+}
+
+function WhichTask({ offer, onChoose }: { offer: Offer; onChoose: (task?: Task) => void }) {
+  const t = useTexts()
+  const title = t.whichTask(t.programs[offer.to])
+  return (
+    <div className="ask which-task" role="group" aria-label={title}>
+      <h4>{title}</h4>
+      <p>{t.whichTaskHint}</p>
+      {offer.tasks.map((task) => (
+        <button key={task.id} onClick={() => onChoose(task)}>
+          #{task.id} {task.title}
+          <small>{task.latest_handoff?.next}</small>
+        </button>
+      ))}
+      <footer>
+        <button onClick={() => onChoose()}>{t.cancel}</button>
+      </footer>
     </div>
   )
 }

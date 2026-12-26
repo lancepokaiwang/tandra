@@ -18,6 +18,8 @@ pub struct NewHandoff {
     pub to: Option<Agent>,
     pub done: String,
     pub next: String,
+    /// The code of the request that this answers, if somebody has asked for it.
+    pub request: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -29,6 +31,8 @@ pub struct Handoff {
     pub done: String,
     pub next: String,
     pub at: String,
+    /// See [`NewHandoff::request`].
+    pub request: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -67,6 +71,7 @@ impl Handoff {
             done: row.get("done")?,
             next: row.get("next")?,
             at: row.get("at")?,
+            request: row.get("request")?,
         })
     }
 }
@@ -89,13 +94,14 @@ impl Store {
         if h.done.trim().is_empty() && h.next.trim().is_empty() {
             return Err(Error::Invalid("handoff has no text in `done` or `next`".into()));
         }
+        let request = h.request.map(|code| code.trim().to_owned()).filter(|code| !code.is_empty());
         let tx = self.write_tx()?;
         find_task(&tx, project_id, h.task_id)?;
         let at = now(&tx)?;
         tx.execute(
-            "INSERT INTO handoffs (project_id, task_id, from_agent, to_agent, done, next, at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![project_id, h.task_id, h.from, h.to, h.done, h.next, at],
+            "INSERT INTO handoffs (project_id, task_id, from_agent, to_agent, done, next, at, request)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![project_id, h.task_id, h.from, h.to, h.done, h.next, at, request],
         )?;
         let id = tx.last_insert_rowid();
         if h.to.is_some() {
@@ -104,8 +110,8 @@ impl Store {
             patch_task(&tx, project_id, h.task_id, patch)?;
         }
         tx.commit()?;
-        let NewHandoff { task_id, from, to, done, next } = h;
-        Ok(Handoff { id, task_id, from, to, done, next, at })
+        let NewHandoff { task_id, from, to, done, next, .. } = h;
+        Ok(Handoff { id, task_id, from, to, done, next, at, request })
     }
 
     /// Newest task first. `context` only holds the project's latest handoffs,

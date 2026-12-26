@@ -33,6 +33,8 @@ export type Handoff = {
   done: string
   next: string
   at: string
+  /** The code of the request that it answers. */
+  request?: string | null
 }
 export type Task = {
   id: number

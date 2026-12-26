@@ -271,3 +271,20 @@ fn tool_descriptions_carry_the_workflow() {
     assert!(update.contains("in_progress") && update.contains("done"), "{update}");
     assert!(description("add_handoff").contains("before you stop"));
 }
+
+/// The window finds the handoff that it has asked for by this code.
+#[test]
+fn a_handoff_carries_the_code_of_its_request() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let task = s.ok("create_task", json!({ "project_path": PROJECT, "title": "a" }));
+    s.ok(
+        "add_handoff",
+        json!({
+            "project_path": PROJECT, "task_id": task["id"], "from": "codex",
+            "done": "d", "next": "n", "request": "abc"
+        }),
+    );
+    let list = s.ok("list_tasks", json!({ "project_path": PROJECT }));
+    assert_eq!(list[0]["latest_handoff"]["request"], "abc");
+}
