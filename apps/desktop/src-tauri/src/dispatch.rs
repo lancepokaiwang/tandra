@@ -1,0 +1,160 @@
+//! What the window may ask about dispatches, and the heartbeat of the ones that
+//! it runs.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tandra_core::{Claimed, Dispatch, Progress};
+use tauri::{AppHandle, Manager, State};
+
+use crate::commands::{App, Result};
+
+/// How often the runner shows that it is still there.
+const BEAT: Duration = Duration::from_secs(10);
+/// A run whose runner was silent for this long is over.
+const STALE_SECONDS: i64 = 60;
+
+/// A name that no other window has, not even a later one of the same process id.
+pub fn runner_name() -> String {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{}-{count}", std::process::id(), started.as_nanos())
+}
+
+/// Keeps beating for as long as the process lives.
+pub fn start_heartbeat(app: AppHandle) {
+    thread::spawn(move || {
+        loop {
+            app.state::<App>().heartbeat();
+            thread::sleep(BEAT);
+        }
+    });
+}
+
+impl App {
+    fn heartbeat(&self) {
+        // A failure only skips this turn: the next one tries again.
+        let Ok(store) = self.store() else { return };
+        // The beat comes first, or a computer that wakes up from sleep would
+        // interrupt its own runs.
+        let _ = store.beat(&self.runner).and_then(|()| store.interrupt_stale(STALE_SECONDS));
+    }
+
+    /// Ends the runs of this window, whose chats are about to be lost.
+    pub fn interrupt_dispatches(&self) {
+        // If this fails, they end when their beats are missed.
+        if let Ok(store) = self.store() {
+            let _ = store.interrupt_runner(&self.runner);
+        }
+    }
+}
+
+#[tauri::command(async)]
+pub fn dispatch_claim(app: State<App>) -> Result<Option<Claimed>> {
+    Ok(app.store()?.claim_dispatch(&app.runner)?)
+}
+
+/// `attempt` is the `attempts` of the claim.
+#[tauri::command(async)]
+pub fn dispatch_report(
+    app: State<App>,
+    id: i64,
+    attempt: i64,
+    progress: Progress,
+) -> Result<Option<Dispatch>> {
+    Ok(app.store()?.report_dispatch(id, &app.runner, attempt, progress)?)
+}
+
+#[tauri::command(async)]
+pub fn dispatch_allow(app: State<App>, project_id: i64, id: i64) -> Result<Dispatch> {
+    Ok(app.store()?.allow_dispatch(project_id, id)?)
+}
+
+#[tauri::command(async)]
+pub fn dispatch_cancel(app: State<App>, project_id: i64, id: i64) -> Result<Dispatch> {
+    Ok(app.store()?.cancel_dispatch(project_id, id)?)
+}
+
+#[tauri::command(async)]
+pub fn dispatch_retry(app: State<App>, project_id: i64, id: i64) -> Result<Dispatch> {
+    Ok(app.store()?.retry_dispatch(project_id, id)?)
+}
+
+#[tauri::command(async)]
+pub fn dispatch_accept(app: State<App>, project_id: i64, id: i64) -> Result<Dispatch> {
+    Ok(app.store()?.accept_dispatch(project_id, id)?)
+}
+
+#[tauri::command(async)]
+pub fn set_auto_dispatch(app: State<App>, project_id: i64, on: bool) -> Result<()> {
+    Ok(app.store()?.set_auto_dispatch(project_id, on)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use tandra_core::{Agent, DispatchStatus, NewDispatch, Store};
+
+    use crate::commands::App;
+
+    fn app(dir: &tempfile::TempDir) -> App {
+        App::new(Store::open(&dir.path().join("data")))
+    }
+
+    /// Lets the runner of `app` claim a new dispatch, and returns its project.
+    fn claim(app: &App) -> i64 {
+        let store = app.store().unwrap();
+        let project_id = store.add_project("p", "/w/p").unwrap().id;
+        let new = NewDispatch {
+            task_id: store.create_task(project_id, "t", "", None).unwrap().id,
+            from: Agent::ClaudeCode,
+            to: Agent::Codex,
+            depends_on: Vec::new(),
+        };
+        let id = store.dispatch_task(project_id, new).unwrap().id;
+        store.allow_dispatch(project_id, id).unwrap();
+        store.claim_dispatch(&app.runner).unwrap().unwrap();
+        project_id
+    }
+
+    fn status(app: &App, project_id: i64) -> DispatchStatus {
+        let tasks = app.store().unwrap().list_tasks_with_handoff(project_id, true).unwrap();
+        tasks[0].latest_dispatch.as_ref().unwrap().status
+    }
+
+    #[test]
+    fn reload_interrupts_own_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(&dir);
+        let project_id = claim(&app);
+        app.close_all();
+        assert_eq!(status(&app, project_id), DispatchStatus::Interrupted);
+    }
+
+    #[test]
+    fn runner_names_differ() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_ne!(app(&dir).runner, app(&dir).runner);
+    }
+
+    #[test]
+    fn heartbeat_keeps_own_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(&dir);
+        let project_id = claim(&app);
+        app.heartbeat();
+        assert_eq!(status(&app, project_id), DispatchStatus::Running);
+    }
+
+    #[test]
+    fn a_store_that_cannot_be_opened_does_no_harm() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let app = App::new(Store::open(&file));
+        assert!(app.store().is_err());
+        app.heartbeat();
+        app.close_all();
+    }
+}

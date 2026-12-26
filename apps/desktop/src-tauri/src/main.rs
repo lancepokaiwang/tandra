@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod dispatch;
 
 use commands::App;
 use tandra_core::Store;
@@ -17,6 +18,10 @@ fn main() {
             tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build(),
         )
         .manage(App::new(Store::open_default().map(|(store, _)| store)))
+        .setup(|app| {
+            dispatch::start_heartbeat(app.handle().clone());
+            Ok(())
+        })
         // A reloaded page has lost its terminals and chats, so nobody could close them.
         .on_page_load(|webview, page| {
             if page.event() == PageLoadEvent::Started {
@@ -56,6 +61,13 @@ fn main() {
             commands::terminal_write,
             commands::terminal_resize,
             commands::terminal_close,
+            dispatch::dispatch_claim,
+            dispatch::dispatch_report,
+            dispatch::dispatch_allow,
+            dispatch::dispatch_cancel,
+            dispatch::dispatch_retry,
+            dispatch::dispatch_accept,
+            dispatch::set_auto_dispatch,
         ])
         .build(tauri::generate_context!())
         .expect("the window could not be created")

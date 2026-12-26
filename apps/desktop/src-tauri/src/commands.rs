@@ -21,6 +21,8 @@ use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
+use crate::dispatch::runner_name;
+
 /// The UI translates `code`; `detail` is the original message.
 #[derive(Debug, Clone, Serialize)]
 pub struct CommandError {
@@ -46,7 +48,7 @@ impl From<tandra_workspace::Error> for CommandError {
     }
 }
 
-type Result<T> = std::result::Result<T, CommandError>;
+pub type Result<T> = std::result::Result<T, CommandError>;
 
 #[derive(Debug, Serialize)]
 pub struct ProjectView {
@@ -54,12 +56,13 @@ pub struct ProjectView {
     name: String,
     path: String,
     exists: bool,
+    auto_dispatch: bool,
 }
 
 impl From<Project> for ProjectView {
     fn from(p: Project) -> Self {
         let exists = Path::new(&p.path).is_dir();
-        Self { id: p.id, name: p.name, path: p.path, exists }
+        Self { id: p.id, name: p.name, path: p.path, exists, auto_dispatch: p.auto_dispatch }
     }
 }
 
@@ -79,6 +82,8 @@ pub struct App {
     /// Only one at a time can bring it up to date.
     ledger: Mutex<()>,
     agents: Mutex<Agents>,
+    /// Under this name it claims dispatches.
+    pub runner: String,
 }
 
 /// What was found out about the sessions of all agents.
@@ -129,16 +134,19 @@ impl App {
             history: History::new(Homes::of_user()),
             ledger: Mutex::default(),
             agents: Mutex::default(),
+            runner: runner_name(),
         }
     }
 
     /// Ends every program that was started for the window.
     pub fn close_all(&self) {
+        // First, so that a chat that closes cannot report its run as failed.
+        self.interrupt_dispatches();
         self.terminals.close_all();
         self.chats.close_all();
     }
 
-    fn store(&self) -> Result<MutexGuard<'_, Store>> {
+    pub fn store(&self) -> Result<MutexGuard<'_, Store>> {
         let store = self.store.as_ref().map_err(Clone::clone)?;
         Ok(store.lock().unwrap_or_else(PoisonError::into_inner))
     }
