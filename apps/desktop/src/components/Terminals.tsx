@@ -2,7 +2,7 @@ import type { Local } from '../agents'
 import { FitAddon } from '@xterm/addon-fit'
 import { type ITheme, Terminal as Xterm } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
-import { useEffect, useRef, useState } from 'react'
+import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useId, useRef, useState } from 'react'
 import { type Conversation, copyText, openTerminal, pasteText, type Program } from '../api'
 import { useSlider } from '../hooks'
 import { describeError, useTexts } from '../i18n'
@@ -17,6 +17,8 @@ type Tab = { key: number; program: Program; resume?: string; ended: boolean; blo
 
 export function Terminals(props: {
   projectId: number
+  /** Without the folder of the project, nothing new can start. */
+  missing: boolean
   active: boolean
   /** A conversation to go on with, chosen outside of this panel. */
   resume: { conversation: Conversation } | undefined
@@ -34,16 +36,39 @@ export function Terminals(props: {
   const [tabs, setTabs] = useState<Tab[]>([])
   const [current, setCurrent] = useState(0)
   const nextKey = useRef(1)
+  const panel = useRef<HTMLDivElement>(null)
+  /** Counts how often the user wants to go into the terminal in front. */
+  const [entered, setEntered] = useState(0)
+  const hint = useId()
+  /** Moves between the terminal, which gets all other keys, and its tab. */
+  const leaveOrEnter = (e: ReactKeyboardEvent) => {
+    const inside = (e.target as Element).closest('.screen') !== null
+    if (!isWayOut(e.nativeEvent) || inside !== (e.key === 'ArrowUp')) return
+    e.preventDefault()
+    if (inside) panel.current!.querySelector<HTMLElement>('[data-current] button')?.focus()
+    else setEntered(entered + 1)
+  }
 
   const start = (program: Program, resume?: string) => {
     const key = nextKey.current++
     setTabs((all) => [...all, { key, program, resume, ended: false }])
     setCurrent(key)
   }
+  /** The button that had the focus may be gone. */
+  const closed = useRef(false)
+  useEffect(() => {
+    if (!closed.current) return
+    closed.current = false
+    if (document.activeElement !== document.body) return
+    // Without the folder of the project, nothing can be started here.
+    const next = panel.current!.querySelector<HTMLElement>('[data-current] button, .launcher:enabled')
+    ;(next ?? panel.current!.querySelector<HTMLElement>('.launch'))?.focus()
+  }, [tabs])
   const close = (key: number) => {
     const index = tabs.findIndex((tab) => tab.key === key)
     const rest = tabs.filter((tab) => tab.key !== key)
     setTabs(rest)
+    closed.current = true
     if (key === current) setCurrent((rest[index] ?? rest.at(-1))?.key ?? 0)
   }
   const end = (key: number) =>
@@ -95,6 +120,7 @@ export function Terminals(props: {
       aria-label={t.toolsInTerminal}
       title={t.toolsInTerminal}
       aria-haspopup="menu"
+      disabled={props.missing}
       onClick={(e) =>
         openMenu(
           e,
@@ -112,12 +138,12 @@ export function Terminals(props: {
   )
 
   return (
-    <div className="terminals panel" role="region" aria-label={t.terminals}>
+    <div className="terminals panel" role="region" aria-label={t.terminals} ref={panel} onKeyDown={leaveOrEnter}>
       {tabs.length === 0 ? (
-        <div className="launch">
+        <div className="launch" tabIndex={-1}>
           <p>{t.noTerminals}</p>
           <div className="launchers">
-            <button className="launcher shell" onClick={() => start('shell')}>
+            <button className="launcher shell" disabled={props.missing} onClick={() => start('shell')}>
               <span className="tool">
                 <Icon name="shell" size={22} />
               </span>
@@ -135,7 +161,13 @@ export function Terminals(props: {
                 className={`tab ${tab.program} ${tab.ended ? 'ended' : ''}`}
                 data-current={tab.key === current ? '' : undefined}
               >
-                <button aria-pressed={tab.key === current} onClick={() => setCurrent(tab.key)}>
+                <button
+                  aria-pressed={tab.key === current}
+                  onClick={() => {
+                    setCurrent(tab.key)
+                    setEntered(entered + 1)
+                  }}
+                >
                   <Icon name={tab.program} size={14} />
                   {name(tab)}
                 </button>
@@ -149,8 +181,11 @@ export function Terminals(props: {
               </span>
             ))}
           </div>
+          <small className="way-out" id={hint} title={t.terminalKeys}>
+            {t.terminalKeys}
+          </small>
           <div className="start" role="group" aria-label={t.startTool}>
-            <button className="shell" title={t.programs.shell} onClick={() => start('shell')}>
+            <button className="shell" title={t.programs.shell} disabled={props.missing} onClick={() => start('shell')}>
               <Icon name="plus" size={12} />
               <span className="name">{t.programs.shell}</span>
             </button>
@@ -165,6 +200,8 @@ export function Terminals(props: {
           program={tab.program}
           resume={tab.resume}
           visible={active && tab.key === current}
+          entered={entered}
+          hint={hint}
           onEnd={() => end(tab.key)}
           onBlock={(blocked) => block(tab.key, blocked)}
         />
@@ -178,6 +215,10 @@ function Screen(props: {
   program: Program
   resume: string | undefined
   visible: boolean
+  /** Changes when the user wants to go into the one that is visible. */
+  entered: number
+  /** The id of the text that says how to get out. */
+  hint: string
   onEnd: () => void
   /** The program needs an answer, or not any more. */
   onBlock: (blocked: boolean) => void
@@ -205,7 +246,9 @@ function Screen(props: {
     const fit = new FitAddon()
     xterm.loadAddon(fit)
     xterm.open(holder)
-    xterm.attachCustomKeyEventHandler((e) => !isClipboardKey(e, xterm.hasSelection()))
+    xterm.attachCustomKeyEventHandler((e) => !isClipboardKey(e, xterm.hasSelection()) && !isWayOut(e))
+    xterm.textarea?.setAttribute('aria-describedby', props.hint)
+    xterm.textarea?.setAttribute('aria-keyshortcuts', 'Control+Shift+ArrowUp')
     fit.fit()
     xterm.focus()
     screen.current = xterm
@@ -293,7 +336,7 @@ function Screen(props: {
 
   useEffect(() => {
     if (props.visible) screen.current?.focus()
-  }, [props.visible])
+  }, [props.visible, props.entered])
 
   return (
     <div className="screen" hidden={!props.visible}>
@@ -315,6 +358,10 @@ function isClipboardKey(e: KeyboardEvent, hasSelection: boolean): boolean {
   if (/Mac/.test(navigator.userAgent) || !e.ctrlKey || e.altKey) return false
   return e.code === 'KeyV' || (e.code === 'KeyC' && hasSelection)
 }
+
+/** The only keys that no program in the terminal gets, because Tab is one of its own. */
+const isWayOut = (e: KeyboardEvent) =>
+  e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')
 
 const LIGHT_ANSI: ITheme = {
   black: '#26302c',

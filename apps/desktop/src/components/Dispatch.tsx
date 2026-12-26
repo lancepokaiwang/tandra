@@ -84,6 +84,8 @@ export function DispatchView(props: {
   task: Task
   /** All of the project, to name the dependencies. */
   tasks: Task[]
+  /** Without the folder of the project, a run could only fail. */
+  missing: boolean
   /** Whether this window runs the dispatch. */
   here: boolean
   /** An attempt has none while the tool of the one before is still ending. */
@@ -168,6 +170,7 @@ export function DispatchView(props: {
           {acts.map((act) => (
             <button
               key={act}
+              disabled={props.missing && (act === 'allow' || act === 'retry')}
               onClick={(e) => {
                 onUse(e.currentTarget)
                 props.onAct(act)

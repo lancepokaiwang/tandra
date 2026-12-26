@@ -26,6 +26,8 @@ export type Settings = {
 export const FONT_SIZES = [11, 12, 13, 14, 15, 16, 18, 20]
 
 export const BROWSE_WIDTH = { min: 200, normal: 290, max: 900 }
+/** What stays next to that list for the open file or chat. */
+export const PREVIEW_MIN = 260
 
 const KEY = 'tandra.settings'
 const DEFAULTS: Settings = {

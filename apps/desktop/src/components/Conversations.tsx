@@ -26,6 +26,10 @@ export function Conversations(props: {
   selected: string | undefined
   /** The keys of those that were deleted here. */
   gone: string[]
+  /** Whether the folder of the project is there, which an agent needs. */
+  exists: boolean
+  /** Those that are open already can always be shown. */
+  isOpen: (conversation: Conversation) => boolean
   onOpen: (conversation: Conversation) => void
   onResume: (conversation: Conversation) => void
   /** Asks first. */
@@ -52,10 +56,11 @@ export function Conversations(props: {
     .filter((c) => !props.gone.includes(keyOf({ type: 'conversation', conversation: c })))
     .sort((a, b) => b.at - a.at)
   const failed = value?.filter((tool) => tool.error !== null) ?? []
+  const canOpen = (c: Conversation) => props.exists || !c.resumable || props.isOpen(c)
   const menu = (e: MouseEvent, c: Conversation) =>
     openMenu(e, [
-      { label: t.openChat, icon: 'chat', run: () => props.onOpen(c) },
-      { label: t.resume, icon: c.tool, disabled: !c.resumable, run: () => props.onResume(c) },
+      { label: t.openChat, icon: 'chat', disabled: !canOpen(c), run: () => props.onOpen(c) },
+      { label: t.resume, icon: c.tool, disabled: !c.resumable || !props.exists, run: () => props.onResume(c) },
       { label: t.copyTitle, icon: 'copy', disabled: !c.title, run: () => copyText(c.title ?? '') },
       {
         label: t.copyResume,
@@ -69,13 +74,13 @@ export function Conversations(props: {
     const current = props.selected === c.id
     const state = props.agents.find((a) => a.tool === c.tool && a.id === c.id)?.state
     return (
-      <li key={`${c.tool} ${c.id}`}>
+      <li key={`${c.tool} ${c.id}`} onContextMenu={(e) => menu(e, c)}>
         <button
           className="row"
           title={c.title ?? t.untitled}
           aria-current={current ? 'true' : undefined}
+          disabled={!canOpen(c)}
           onClick={() => props.onOpen(c)}
-          onContextMenu={(e) => menu(e, c)}
         >
           <span className={`by ${c.tool}`} role="img" aria-label={t.programs[c.tool]}>
             <Icon name={c.tool} size={13} />
