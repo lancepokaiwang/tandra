@@ -41,6 +41,10 @@ struct CreateTaskParams {
     description: Option<String>,
     /// Agent responsible for the task.
     assignee: Option<Agent>,
+    /// Number of the bigger task that this one is a part of.
+    parent_id: Option<i64>,
+    /// Numbers of the tasks that must be done before this one.
+    after: Option<Vec<i64>>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -55,6 +59,11 @@ struct UpdateTaskParams {
     status: Option<Status>,
     /// Agent responsible for the task.
     assignee: Option<Agent>,
+    /// Number of the bigger task that this one is a part of. 0 for none.
+    parent_id: Option<i64>,
+    /// Numbers of the tasks that must be done before this one. Replaces the
+    /// earlier list.
+    after: Option<Vec<i64>>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -139,16 +148,19 @@ impl Tandra {
         })
     }
 
-    #[tool(description = "Create a task with status todo.")]
+    #[tool(
+        description = "Create a task with status todo. When you split a big task, create that task first, then its parts with parent_id, and give their order with after: the user sees both. Call a task by its number and title when you talk to the user."
+    )]
     fn create_task(&self, Parameters(p): Parameters<CreateTaskParams>) -> ToolResult {
         self.run(&p.project_path, |store, project| {
             let description = p.description.as_deref().unwrap_or_default();
-            store.create_task(project.id, &p.title, description, p.assignee)
+            let after = p.after.unwrap_or_default();
+            store.create_part(project.id, &p.title, description, p.assignee, p.parent_id, &after)
         })
     }
 
     #[tool(
-        description = "Change a task's title, description, status or assignee. Set status to in_progress when you start a task and to done when it is finished. Fields you leave out stay unchanged."
+        description = "Change a task's title, description, status, assignee or place among the others. Set status to in_progress when you start a task and to done when it is finished. Fields you leave out stay unchanged."
     )]
     fn update_task(&self, Parameters(p): Parameters<UpdateTaskParams>) -> ToolResult {
         let patch = TaskPatch {
@@ -156,6 +168,8 @@ impl Tandra {
             description: p.description,
             status: p.status,
             assignee: p.assignee,
+            parent_id: p.parent_id,
+            after: p.after,
         };
         self.run(&p.project_path, |store, project| store.update_task(project.id, p.task_id, patch))
     }

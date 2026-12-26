@@ -1,6 +1,6 @@
 import {
-  type KeyboardEvent,
   memo,
+  type ReactNode,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -8,9 +8,13 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import type { Answer, Ask, Project, Subscription, Task } from '../api'
+import { type Answer, type Ask, copyText, type Project, type Subscription, type Task } from '../api'
+import { split } from '../attachments'
 import { type Chats, type Helper, type Item, isWorking, type Offer, START } from '../chats'
 import { describeError, useTexts } from '../i18n'
+import { groupSteps } from '../steps'
+import { Attachments } from './Attachments'
+import { Composer } from './Composer'
 import { Activity, HelperBar } from './Helpers'
 import { Icon } from './Icon'
 import { useMenu } from './Menu'
@@ -20,6 +24,8 @@ const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
 
 /** Older ones are drawn when they are asked for. */
 const STEP = 100
+/** How long the page can glide on after the user has touched it. */
+const SCROLL_MS = 600
 
 /** Tandra ended the chat with its run. A sign-in would not change that. */
 const endedByDispatch = (error: unknown) =>
@@ -51,20 +57,26 @@ export function ChatView(props: {
   const chat = useSyncExternalStore(chats.subscribe, () => chats.state(id)) ?? START
   const [count, setCount] = useState(STEP)
   const [looksAt, setLooksAt] = useState<string | null>(null)
+  const lastTop = useRef(0)
+  /** Whether the end is in sight, which then stays in sight. */
+  const atEnd = useRef(true)
+  const [away, setAway] = useState(false)
+  const pin = (end: boolean) => {
+    atEnd.current = end
+    setAway(!end)
+  }
+  /** Until when a scroll can come from the user. */
+  const byUser = useRef(0)
   const helper = chat.helpers.find((one) => one.id === looksAt)
   const show = useCallback((next: string | null) => {
-    atEnd.current = true
+    pin(true)
     setCount(STEP)
     setLooksAt(next)
   }, [])
   const items = helper ? helper.inside.items : chat.items
-  const text = chat.draft
   const list = useRef<HTMLDivElement>(null)
   const flow = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
-  const lastTop = useRef(0)
-  /** Whether the end is in sight, which then stays in sight. */
-  const atEnd = useRef(true)
 
   useEffect(() => chats.open(id, tool, resume), [chats, id, tool, resume])
   const quiet = useRef(props.quiet)
@@ -72,28 +84,40 @@ export function ChatView(props: {
     if (props.visible && !resume && !quiet.current) input.current?.focus()
     quiet.current = false
   }, [props.visible, resume])
+  const toEnd = () => {
+    list.current!.scrollTop = list.current!.scrollHeight
+    lastTop.current = list.current!.scrollTop
+  }
   // Also when a text gets its final height later, or the panel its size.
   useEffect(() => {
     const observer = new ResizeObserver(() => {
-      if (atEnd.current) list.current!.scrollTop = list.current!.scrollHeight
+      if (atEnd.current) toEnd()
     })
     observer.observe(list.current!)
     observer.observe(flow.current!)
     return () => observer.disconnect()
   }, [])
+  // The scroll bar can be let go of anywhere.
+  useEffect(() => {
+    const release = () => {
+      if (byUser.current === Infinity) byUser.current = Date.now() + SCROLL_MS
+    }
+    window.addEventListener('pointerup', release)
+    window.addEventListener('pointercancel', release)
+    return () => {
+      window.removeEventListener('pointerup', release)
+      window.removeEventListener('pointercancel', release)
+    }
+  }, [])
+  const touched = () => {
+    byUser.current = Date.now() + SCROLL_MS
+  }
 
-  const send = () => {
-    if (!text.trim() || chat.busy || chat.closed || missing) return
-    show(null)
-    chats.send(id, text)
-  }
-  const keys = (e: KeyboardEvent) => {
-    // Enter also accepts a word of an input method, and must not send then.
-    if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
-    e.preventDefault()
-    send()
-  }
+  const report = useCallback((error: unknown) => chats.report(id, error), [chats, id])
   const hidden = Math.max(0, items.length - count)
+  const visible = items.slice(hidden)
+  // The output of a task is one step, which is all there is to see.
+  const parts = helper?.kind === 'task' ? visible : groupSteps(visible, chat.helpers)
   const name = t.programs[tool]
   return (
     <div className={`chat ${tool} ${isWorking(chat) ? 'at-work' : ''}`}>
@@ -115,11 +139,20 @@ export function ChatView(props: {
         tabIndex={0}
         onScroll={({ currentTarget: e }) => {
           const near = e.scrollHeight - e.scrollTop - e.clientHeight < 40
-          // Text that arrives also moves the end away. Only the user goes up.
-          if (near) atEnd.current = true
-          else if (e.scrollTop < lastTop.current) atEnd.current = false
+          const up = e.scrollTop < lastTop.current
           lastTop.current = e.scrollTop
+          // Text that arrives, changes its height or is hidden for a while also
+          // moves the end away. Only the user goes up.
+          if (up && Date.now() < byUser.current) {
+            if (atEnd.current) pin(false)
+          } else if (near) {
+            if (!atEnd.current) pin(true)
+          } else if (atEnd.current) toEnd()
         }}
+        onWheel={touched}
+        onTouchMove={touched}
+        onKeyDown={touched}
+        onPointerDown={() => (byUser.current = Infinity)}
       >
         <div className="flow" ref={flow}>
           {hidden > 0 && (
@@ -134,17 +167,19 @@ export function ChatView(props: {
               <p>{chat.ready ? t.chatStart(name) : t.chatOpening(name)}</p>
             </div>
           )}
-          {items.slice(hidden).map((item) => (
-            <Message
+          {parts.map((part) => {
+            const one = (item: Item) => <Message
               key={item.id}
               item={item}
               project={props.project}
               onOpenFile={props.onOpenFile}
+              onError={report}
               helper={chat.helpers.find((one) => one.tool === item.id && one !== helper)?.id}
               onLook={show}
               open={helper?.kind === 'task'}
             />
-          ))}
+            return 'steps' in part ? <StepGroup key={part.id} steps={part.steps} draw={one} /> : one(part)
+          })}
           {chat.asks.map((ask) => (
             <Question
               key={ask.id}
@@ -181,38 +216,33 @@ export function ChatView(props: {
           )}
         </div>
       </div>
-      <Activity chat={chat} name={name} shown={helper?.id ?? null} onShow={show} />
-      <div className="composer">
-        <textarea
-          ref={input}
-          rows={Math.min(8, text.split('\n').length)}
-          aria-label={t.message}
-          placeholder={t.messageHint(name)}
-          value={text}
-          disabled={chat.closed}
-          onFocus={() => !missing && chats.prepare(id)}
-          onChange={(e) => {
-            chats.write(id, e.target.value)
-            props.onUse()
-          }}
-          onKeyDown={keys}
-        />
-        {chat.busy ? (
-          <button aria-label={t.stop} title={t.stop} onClick={() => chats.interrupt(id)}>
-            <Icon name="stop" />
-          </button>
-        ) : (
+      {away && (
+        <div className="to-end">
           <button
-            className="primary"
-            aria-label={t.send}
-            title={t.send}
-            disabled={!text.trim() || chat.closed || missing}
-            onClick={send}
+            aria-label={t.toEnd}
+            title={t.toEnd}
+            onClick={() => {
+              pin(true)
+              toEnd()
+            }}
           >
-            <Icon name="send" />
+            <Icon name="jump" />
           </button>
-        )}
-      </div>
+        </div>
+      )}
+      <Activity chat={chat} name={name} shown={helper?.id ?? null} onShow={show} />
+      <Composer
+        chats={chats}
+        id={id}
+        chat={chat}
+        project={props.project}
+        name={name}
+        visible={props.visible}
+        input={input}
+        onUse={props.onUse}
+        onSent={() => show(null)}
+        onOpenFile={props.onOpenFile}
+      />
       <div className="choices">
         {chat.settings.map(({ id: setting, kind, value, options }) => (
           <label key={setting}>
@@ -270,6 +300,7 @@ type MessageProps = {
   item: Item
   project: Project
   onOpenFile: (path: string) => void
+  onError: (error: unknown) => void
   /** The helper that this step has started. */
   helper: string | undefined
   onLook: (helper: string) => void
@@ -304,7 +335,16 @@ const Message = memo((props: MessageProps) => {
       </div>
     )
   }
-  if (item.role === 'user') return <p className="said">{item.text}</p>
+  if (item.role === 'user') {
+    const { text, files } = split(item.text)
+    return (
+      <div className="mine">
+        <Attachments files={files} root={project.path} onOpen={props.onOpenFile} onError={props.onError} />
+        {text && <p className="said">{text}</p>}
+        <CopyMessage text={text || item.text} />
+      </div>
+    )
+  }
   const page = (
     <MarkdownPage
       projectId={project.id}
@@ -313,9 +353,17 @@ const Message = memo((props: MessageProps) => {
       root={project.path}
       text={text}
       onOpen={props.onOpenFile}
+      onError={props.onError}
     />
   )
-  if (item.role === 'agent') return page
+  if (item.role === 'agent') {
+    return (
+      <div className="theirs">
+        {page}
+        <CopyMessage text={item.text} />
+      </div>
+    )
+  }
   return (
     <details className="step">
       <summary>{t.thoughts}</summary>
@@ -323,6 +371,52 @@ const Message = memo((props: MessageProps) => {
     </details>
   )
 })
+
+/** What the agent does on the way. The user can look, but need not. */
+function StepGroup({ steps, draw }: { steps: Item[]; draw: (item: Item) => ReactNode }) {
+  const t = useTexts()
+  const [open, setOpen] = useState(false)
+  const tools = steps.filter((step) => step.kind === 'tool')
+  const now = tools.findLast((step) => step.state === 'running')
+  const failed = tools.filter((step) => step.state === 'failed').length
+  return (
+    <div className="steps">
+      <button aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="arrow">
+          <Icon name="chevron" size={13} />
+        </span>
+        {now ? <span className="spinner" /> : <Icon name="steps" size={13} />}
+        {t.steps(steps.length)}
+        {failed > 0 && <span className="warn">{t.stepsFailed(failed)}</span>}
+        {now && <span className="name">{now.title.split('\n')[0]}</span>}
+      </button>
+      {open && <div>{steps.map(draw)}</div>}
+    </div>
+  )
+}
+
+function CopyMessage({ text }: { text: string }) {
+  const t = useTexts()
+  const [done, setDone] = useState(false)
+  useEffect(() => {
+    if (!done) return
+    const timer = setTimeout(() => setDone(false), 1600)
+    return () => clearTimeout(timer)
+  }, [done])
+  return (
+    <button
+      className="ghost copy-message"
+      aria-label={t.copyMessage}
+      title={done ? t.copied : t.copyMessage}
+      onClick={() => copyText(text).then(() => setDone(true), () => {})}
+    >
+      <Icon name={done ? 'check' : 'copy'} size={13} />
+      <span className="unseen" role="status">
+        {done && t.copied}
+      </span>
+    </button>
+  )
+}
 
 /** Lines that begin with a sign are colored, like in a diff. */
 const Changes = ({ text }: { text: string }) => (

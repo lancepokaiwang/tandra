@@ -151,6 +151,7 @@ impl Store {
         require_room(&tx, project_id)?;
 
         let mut depends_on = new.depends_on;
+        depends_on.extend(&task.after);
         depends_on.sort_unstable();
         depends_on.dedup();
         for &dependency in &depends_on {

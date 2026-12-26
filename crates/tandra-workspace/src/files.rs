@@ -23,10 +23,21 @@ pub struct Entry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Preview {
-    Text { text: String, truncated: bool },
-    Image { data_url: String },
-    Binary { size: u64 },
-    TooLarge { size: u64 },
+    Text {
+        text: String,
+        truncated: bool,
+        /// Whether the text can be saved again without losing anything.
+        editable: bool,
+    },
+    Image {
+        data_url: String,
+    },
+    Binary {
+        size: u64,
+    },
+    TooLarge {
+        size: u64,
+    },
 }
 
 /// Refuses relative paths that could leave the project by their text alone.
@@ -67,12 +78,11 @@ pub fn preview(root: &Path, rel: &str) -> Result<Preview> {
         return Err(Error::NotFound);
     }
     let size = meta.len();
-    if let Some(mime) = image_type(&path) {
+    if image_type(&path).is_some() {
         if size > IMAGE_LIMIT {
             return Ok(Preview::TooLarge { size });
         }
-        let data = BASE64_STANDARD.encode(fs::read(&path)?);
-        return Ok(Preview::Image { data_url: format!("data:{mime};base64,{data}") });
+        return data_url(rel, &fs::read(&path)?).ok_or(Error::NotFound);
     }
     let mut bytes = Vec::new();
     fs::File::open(&path)?.take(TEXT_LIMIT).read_to_end(&mut bytes)?;
@@ -86,7 +96,108 @@ pub fn preview(root: &Path, rel: &str) -> Result<Preview> {
             bytes.truncate(e.valid_up_to());
         }
     }
-    Ok(Preview::Text { text: String::from_utf8_lossy(&bytes).into_owned(), truncated })
+    let editable = !truncated && std::str::from_utf8(&bytes).is_ok();
+    Ok(Preview::Text { text: String::from_utf8_lossy(&bytes).into_owned(), truncated, editable })
+}
+
+/// Saves a text file. `before` is the text that the user has begun with: if the
+/// file has another one by now, an agent has changed it, and nothing is
+/// written.
+pub fn write_file(root: &Path, rel: &str, text: &str, before: &str) -> Result<()> {
+    let path = resolve(root, rel)?;
+    if !fs::metadata(&path)?.is_file() {
+        return Err(Error::NotFound);
+    }
+    if fs::read(&path)? != before.as_bytes() {
+        return Err(Error::Changed);
+    }
+    Ok(fs::write(path, text)?)
+}
+
+/// The files of a project by their path, to choose from. Leaves out what git
+/// ignores, also in repositories further down.
+pub fn list_files(root: &Path) -> Result<Vec<String>> {
+    const LIMIT: usize = 20_000;
+    let root = resolve(root, "")?;
+    let walk = ignore::WalkBuilder::new(&root)
+        .hidden(false)
+        .require_git(false)
+        .filter_entry(|entry| entry.file_name() != ".git" && entry.file_name() != "node_modules")
+        .build();
+    let files = walk.flatten().filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()));
+    let relative = |entry: ignore::DirEntry| {
+        let path = entry.path().strip_prefix(&root).ok()?;
+        let parts: Vec<_> = path.iter().map(|part| part.to_string_lossy()).collect();
+        Some(parts.join("/"))
+    };
+    let mut files: Vec<_> = files.filter_map(relative).take(LIMIT).collect();
+    files.sort_by_cached_key(|path| path.to_lowercase());
+    Ok(files)
+}
+
+/// A picture anywhere on this computer, for example one that an agent has made
+/// in a folder of its own. Nothing else can be read like this.
+pub fn picture(path: &Path) -> Result<Preview> {
+    if !path.is_absolute() || image_type(path).is_none() {
+        return Err(Error::Outside);
+    }
+    let folder = path.parent().ok_or(Error::NotFound)?;
+    let name = path.file_name().ok_or(Error::NotFound)?;
+    preview(folder, &name.to_string_lossy())
+}
+
+/// Makes the folder of a new project in `parent`, with a README that says what
+/// it is for.
+pub fn create_folder(parent: &Path, name: &str, purpose: &str) -> Result<PathBuf> {
+    let name = name.trim();
+    if !parent.is_absolute() || !is_folder_name(name) {
+        return Err(Error::Name);
+    }
+    if !parent.is_dir() {
+        return Err(Error::NotFound);
+    }
+    let folder = parent.join(name);
+    match fs::create_dir(&folder) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            // An empty one is as good as a new one.
+            if !folder.is_dir() || fs::read_dir(&folder)?.next().is_some() {
+                return Err(Error::Exists);
+            }
+        }
+        Err(e) => return Err(e.into()),
+    }
+    let purpose = purpose.trim();
+    let text = if purpose.is_empty() { String::new() } else { format!("\n{purpose}\n") };
+    fs::write(folder.join("README.md"), format!("# {name}\n{text}"))?;
+    Ok(folder)
+}
+
+/// Whether every system takes it. Windows has the most rules.
+fn is_folder_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.ends_with(|c: char| c.is_ascii_digit()));
+    !name.is_empty()
+        && name.len() <= 200
+        && !device
+        && !name.ends_with('.')
+        && !name.starts_with('.')
+        && !name.contains(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c))
+}
+
+/// The form in which the window shows a picture.
+pub(crate) fn data_url(path: &str, data: &[u8]) -> Option<Preview> {
+    let mime = image_type(Path::new(path))?;
+    let size = data.len() as u64;
+    if size > IMAGE_LIMIT {
+        return Some(Preview::TooLarge { size });
+    }
+    Some(Preview::Image {
+        data_url: format!("data:{mime};base64,{}", BASE64_STANDARD.encode(data)),
+    })
 }
 
 fn image_type(path: &Path) -> Option<&'static str> {
@@ -95,6 +206,9 @@ fn image_type(path: &Path) -> Option<&'static str> {
         "jpg" | "jpeg" => Some("image/jpeg"),
         "gif" => Some("image/gif"),
         "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "ico" => Some("image/x-icon"),
+        "avif" => Some("image/avif"),
         _ => None,
     }
 }

@@ -1,3 +1,4 @@
+import { type FocusEvent, useEffect, useRef, useState } from 'react'
 import type { Now } from '../agents'
 import type { Project } from '../api'
 import { useSlider } from '../hooks'
@@ -5,13 +6,22 @@ import { useTexts } from '../i18n'
 import { AgentState } from './Agents'
 import { Avatar, Icon } from './Icon'
 import { marks } from '../names'
-import { useMenu, usePathItems } from './Menu'
+import { useMenu } from './Menu'
+import { OPENS_NOTICES } from './Notices'
+import { useProjectActions } from './ProjectActions'
 
 /** A project, the overview (`null`), or the statistics and the bill. */
-export type Place = number | null | 'report'
+export type Place = number | null | 'report' | 'schedules'
+
+/** Long enough that the way past it does not open it, or the way out of it close it. */
+const OPEN_MS = 90
+const CLOSE_MS = 180
 
 export function ProjectList(props: {
   projects: Project[]
+  /** Where the chats without a project are, once there was one. */
+  general: Project | undefined
+  onGeneral: () => void
   selected: Place
   waiting: number
   /** How many programs run in the terminals of each project. */
@@ -20,20 +30,40 @@ export function ProjectList(props: {
   /** Projects where an agent has finished since the user looked. */
   news: number[]
   onSelect: (place: Place) => void
-  onAdd: () => void
+  onAddExisting: () => void
+  onCreate: () => void
+  /** What the user has not seen yet. */
+  unseen: number
+  onNotices: () => void
   onSettings: () => void
   /** The version that waits to be installed. */
   update: string | null
   onUpdate: () => void
-  expanded: boolean
-  onExpand: (expanded: boolean) => void
+  /** Stays wide. Otherwise it is only wide under the mouse, above the page. */
+  pinned: boolean
+  onPin: (pinned: boolean) => void
 }) {
   const t = useTexts()
   const slider = useSlider<HTMLDivElement>()
   const openMenu = useMenu()
-  const pathItems = usePathItems()
+  const projectItems = useProjectActions()
   const marked = marks(props.projects)
-  const toggle = props.expanded ? t.collapseSidebar : t.expandSidebar
+  const toggle = props.pinned ? t.unpinSidebar : t.pinSidebar
+  const [open, setOpen] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const later = (next: boolean) => {
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => setOpen(next), next ? OPEN_MS : CLOSE_MS)
+  }
+  useEffect(() => () => clearTimeout(timer.current), [])
+  // With the keyboard, too. A click gives the focus as well, but needs nothing.
+  const focus = (e: FocusEvent) => {
+    if (e.target.matches(':focus-visible')) later(true)
+  }
+  const blur = (e: FocusEvent) => {
+    if (!e.currentTarget.contains(e.relatedTarget) && !e.currentTarget.matches(':hover')) later(false)
+  }
+  const wide = props.pinned || open
   /** The most important one. They are in that order. */
   const stateOf = (id: number) => {
     const state = props.agents.find((agent) => agent.project_id === id)?.state
@@ -42,7 +72,14 @@ export function ProjectList(props: {
   const current = (id: Place) =>
     id === props.selected ? ({ 'aria-current': 'page', 'data-current': '' } as const) : {}
   return (
-    <nav className={props.expanded ? 'sidebar' : 'sidebar rail'} aria-label={t.projects}>
+    <nav
+      className={`sidebar ${wide ? '' : 'rail'} ${open && !props.pinned ? 'above' : ''}`}
+      aria-label={t.projects}
+      onPointerEnter={() => later(true)}
+      onPointerLeave={() => later(false)}
+      onFocus={focus}
+      onBlur={blur}
+    >
       <h1>
         <svg viewBox="0 0 512 512" width="24" height="24" aria-hidden="true">
           <rect x="24" y="24" width="464" height="464" rx="104" style={{ fill: 'var(--icon-bg)' }} />
@@ -60,9 +97,10 @@ export function ProjectList(props: {
           className="ghost"
           aria-label={toggle}
           title={toggle}
-          onClick={() => props.onExpand(!props.expanded)}
+          aria-pressed={props.pinned}
+          onClick={() => props.onPin(!props.pinned)}
         >
-          <Icon name="panel" />
+          <Icon name="pin" />
         </button>
       </h1>
       <div className="places slide" ref={slider}>
@@ -88,10 +126,44 @@ export function ProjectList(props: {
           </span>
           <span className="name">{t.report}</span>
         </button>
+        <button
+          className="place"
+          title={t.schedules}
+          onClick={() => props.onSelect('schedules')}
+          {...current('schedules')}
+        >
+          <span className="place-icon">
+            <Icon name="clock" />
+          </span>
+          <span className="name">{t.schedules}</span>
+        </button>
+        <button
+          className="place"
+          title={t.generalChatsHint}
+          onClick={props.onGeneral}
+          {...(props.general && current(props.general.id))}
+        >
+          <span className="place-icon">
+            <Icon name="chat" />
+          </span>
+          <span className="name">{t.generalChats}</span>
+          {props.general && stateOf(props.general.id) && <AgentState state={stateOf(props.general.id)!} />}
+        </button>
+        <button className="place" title={t.notifications} {...OPENS_NOTICES} onClick={props.onNotices}>
+          <span className="place-icon">
+            <Icon name="bell" />
+          </span>
+          <span className="name">{t.notifications}</span>
+          {props.unseen > 0 && (
+            <span className="badge" key={props.unseen}>
+              {props.unseen}
+            </span>
+          )}
+        </button>
         <h2>{t.projects}</h2>
         <ul>
           {props.projects.map((p) => (
-            <li key={p.id} onContextMenu={(e) => openMenu(e, pathItems(p))}>
+            <li key={p.id} onContextMenu={(e) => openMenu(e, projectItems(p))}>
               <button
                 className={p.exists ? 'place' : 'place missing'}
                 title={`${p.name}\n${p.path}`}
@@ -128,8 +200,20 @@ export function ProjectList(props: {
             <span className="name">{t.updateRestart}</span>
           </button>
         )}
-        <button className="add" title={t.addProject} onClick={props.onAdd}>
-          <Icon name="plus" />
+        <button
+          className="place add"
+          title={t.addProject}
+          aria-haspopup="menu"
+          onClick={(e) =>
+            openMenu(e, [
+              { label: t.addExisting, icon: 'folder', run: props.onAddExisting },
+              { label: t.createNew, icon: 'plus', run: props.onCreate },
+            ])
+          }
+        >
+          <span className="place-icon">
+            <Icon name="plus" />
+          </span>
           <span className="name">{t.addProject}</span>
         </button>
         <button className="place" title={t.settings} onClick={props.onSettings}>

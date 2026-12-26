@@ -76,6 +76,13 @@ CREATE TABLE IF NOT EXISTS dispatch_dependencies (
     task_id     INTEGER NOT NULL REFERENCES tasks(id),
     PRIMARY KEY (dispatch_id, task_id)
 );
+-- Without REFERENCES: programs of an earlier version delete projects and do not
+-- know this table. Numbers of tasks are never used again.
+CREATE TABLE IF NOT EXISTS task_order (
+    task_id  INTEGER NOT NULL,
+    after_id INTEGER NOT NULL,
+    PRIMARY KEY (task_id, after_id)
+);
 CREATE TABLE IF NOT EXISTS dispatch_conversations (
     dispatch_id  INTEGER NOT NULL REFERENCES dispatches(id),
     attempt      INTEGER NOT NULL,
@@ -92,6 +99,9 @@ pub enum Error {
     DuplicateProject(String),
     #[error("task {0} was not found in this project")]
     NotFound(i64),
+    /// Something would be lost that an agent still needs.
+    #[error("{0}")]
+    InUse(String),
     #[error("invalid input: {0}")]
     Invalid(String),
     #[error(
@@ -198,6 +208,7 @@ impl Store {
         tx.execute_batch(SCHEMA)?;
         add_column(&tx, "handoffs", "request", "TEXT")?;
         add_column(&tx, "projects", "auto_dispatch", "INTEGER NOT NULL DEFAULT 0")?;
+        add_column(&tx, "tasks", "parent_id", "INTEGER")?;
         tx.commit()?;
         Ok(store)
     }

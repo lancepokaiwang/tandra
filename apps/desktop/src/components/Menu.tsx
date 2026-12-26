@@ -9,8 +9,9 @@ import {
   useRef,
   useState,
 } from 'react'
-import { copyText, openInVscode, showInFileManager, type Project } from '../api'
+import { copyText, type Opener, openIn, showInFileManager, type Project } from '../api'
 import { type Texts, useTexts } from '../i18n'
+import { FOR_FOLDERS, openerIcon, openerName, OpenersContext, useFoundOpeners, useOpeners } from '../openers'
 import { Icon, type IconName } from './Icon'
 
 export type MenuItem = { label: string; icon: IconName; run: () => unknown; disabled?: boolean }
@@ -23,6 +24,7 @@ export const useMenu = () => useContext(MenuContext)
 /** Shows one context menu for the whole window. */
 export function MenuProvider(props: { onError: (error: unknown) => void; children: ReactNode }) {
   const [menu, setMenu] = useState<Opened>()
+  const openers = useFoundOpeners()
   const open: OpenMenu = (event, items) => {
     event.preventDefault()
     event.stopPropagation()
@@ -49,7 +51,7 @@ export function MenuProvider(props: { onError: (error: unknown) => void; childre
   }
   return (
     <MenuContext value={open}>
-      {props.children}
+      <OpenersContext value={openers}>{props.children}</OpenersContext>
       {menu && <Menu key={`${menu.x},${menu.y}`} {...menu} onClose={close} onRun={run} />}
     </MenuContext>
   )
@@ -121,7 +123,9 @@ function revealText(t: Texts) {
 /** The menu of a project, or of a file or folder in it. */
 export function usePathItems() {
   const t = useTexts()
-  return (project: Project, path = '', there = true, isDir = false): MenuItem[] => {
+  const openers = useOpeners()
+  /** `onOpener` gets the program that was used. */
+  return (project: Project, path = '', there = true, isDir = false, onOpener?: (opener: Opener) => void): MenuItem[] => {
     const separator = project.path.includes('\\') ? '\\' : '/'
     const full = [project.path, ...path.split('/').filter(Boolean)].join(separator)
     return [
@@ -131,12 +135,22 @@ export function usePathItems() {
             // For a folder this would open the whole project instead.
             ...(isDir
               ? []
+              : openers
+                  .filter((opener) => path === '' || !FOR_FOLDERS.includes(opener))
+                  .map(
+                    (opener): MenuItem => ({
+                      label: t.openWith(openerName(opener, t)),
+                      icon: openerIcon(opener),
+                      run: () => {
+                        onOpener?.(opener)
+                        return openIn(opener, project.id, path)
+                      },
+                    }),
+                  )),
+            ...(isDir || path === ''
+              ? []
               : ([
-                  {
-                    label: t.openInVscode,
-                    icon: 'vscode',
-                    run: () => openInVscode(project.id, path),
-                  },
+                  { label: t.openDefault, icon: 'external', run: () => openIn('default_app', project.id, path) },
                 ] satisfies MenuItem[])),
             { label: revealText(t), icon: 'folder', run: () => showInFileManager(project.id, path) },
           ] satisfies MenuItem[])

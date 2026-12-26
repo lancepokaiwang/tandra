@@ -1204,3 +1204,42 @@ fn retrying_cannot_bring_back_a_cycle() {
     s.cancel_dispatch(p, other.id).unwrap();
     s.retry_dispatch(p, first.id).unwrap();
 }
+
+#[test]
+fn a_task_is_deleted_with_its_records_but_not_while_somebody_needs_it() {
+    let (s, p) = store_with_project();
+    let (first, second) = (task(&s, p), task(&s, p));
+    s.set_auto_dispatch(p, true).unwrap();
+    dispatch(&s, p, first, &[]).unwrap();
+    let waits = dispatch(&s, p, second, &[first]).unwrap();
+    assert!(matches!(s.delete_task(p, first), Err(Error::InUse(_))));
+    s.cancel_dispatch(p, waits.id).unwrap();
+    let run = s.claim_dispatch("me").unwrap().unwrap();
+    assert!(matches!(s.delete_task(p, first), Err(Error::InUse(_))));
+    assert!(matches!(s.remove_project(p), Err(Error::InUse(_))));
+    s.interrupt_runner("me", &[]).unwrap();
+    assert_eq!(run.dispatch.task_id, first);
+    s.delete_task(p, first).unwrap();
+    let left: Vec<_> = s.list_tasks(p, true).unwrap().iter().map(|t| t.id).collect();
+    assert_eq!(left, [second]);
+    assert!(matches!(s.delete_task(p, first), Err(Error::NotFound(_))));
+}
+
+#[test]
+fn a_removed_project_leaves_nothing_behind_and_can_be_added_again() {
+    let (s, p) = store_with_project();
+    let other = s.add_project("other", "/w/other").unwrap().id;
+    let kept = task(&s, other);
+    let id = task(&s, p);
+    dispatch(&s, p, id, &[]).unwrap();
+    let path = s.list_projects().unwrap()[0].path.clone();
+    s.remove_project(p).unwrap();
+    assert_eq!(s.list_projects().unwrap().len(), 1);
+    assert_eq!(s.list_tasks(other, true).unwrap()[0].id, kept);
+    assert!(matches!(s.remove_project(p), Err(Error::UnknownProject(_))));
+    let again = s.add_project("again", &path).unwrap();
+    assert!(s.list_tasks(again.id, true).unwrap().is_empty());
+    s.rename_project(again.id, " new name ").unwrap();
+    assert_eq!(s.list_projects().unwrap()[1].name, "new name");
+    assert!(matches!(s.rename_project(again.id, " "), Err(Error::Invalid(_))));
+}

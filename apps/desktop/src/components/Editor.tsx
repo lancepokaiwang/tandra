@@ -17,18 +17,20 @@ import {
   type Subscription,
   type Task,
 } from '../api'
-import type { Chats } from '../chats'
+import { type Chats, titleOf } from '../chats'
+import type { Drafts } from '../drafts'
 import { type Texts, useTexts } from '../i18n'
 import * as panes from '../panes'
 import type { Panes, Shown, Tab } from '../panes'
 import { AgentState } from './Agents'
 import { ChatView } from './Chat'
 import { ImportFirst } from './Conversations'
+import { UnsavedDialog } from './Dialogs'
 import { fileIcon, Icon, type IconName } from './Icon'
 import { type MenuItem, useMenu, usePathItems } from './Menu'
 import { DiffView, FileView } from './Preview'
 import type { DispatchAct } from './Dispatch'
-import { TaskView } from './Tasks'
+import { type ChatOfTask, TaskView } from './Tasks'
 
 type Props = {
   project: Project
@@ -41,11 +43,17 @@ type Props = {
   /** The chat of a run, once it is started. */
   chatOf: (dispatch: number) => string | undefined
   chats: Chats
+  /** The files that were changed but not saved. */
+  drafts: Drafts
   /** Starts a new chat. */
   onChat: (tool: Subscription) => void
   /** Starts another agent with a task. */
   onHandOver: (task: Task, to: Subscription) => void
   onAct: (task: Task, act: DispatchAct) => void
+  chatsOfTask: (task: Task) => ChatOfTask[]
+  /** The number of the task that a chat works on. */
+  taskOfChat: (item: Shown) => number | undefined
+  onTask: (id: number) => void
   /** The agent of a chat writes a handoff first. */
   onPassOn: (chat: string, from: Subscription, to: Subscription) => void
   onChoose: (chat: string, task?: Task) => void
@@ -160,9 +168,26 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
   const group = props.panes.groups[at]!
   const chats: Local[] = JSON.parse(useSyncExternalStore(props.chats.subscribe, props.chats.now))
   const stateOf = (key: string) => chats.find((chat) => chat.chat === key)?.state
-  const close = (key: string) => {
+  const { drafts } = props
+  const unsaved = useSyncExternalStore(drafts.subscribe, drafts.dirty)
+  const dirty = ({ item }: Tab) => item.type === 'file' && unsaved.includes(item.path)
+  /** The file whose tab the user wants to close without having saved it. */
+  const [leaving, setLeaving] = useState<{ key: string; path: string }>()
+  const leave = (key: string) => {
     props.onGoal('if lost')
     onChange((p) => panes.close(p, at, key))
+  }
+  const close = (key: string) => {
+    const tab = group.tabs.find((tab) => tab.key === key)
+    // It can go on on the other side.
+    const beside = props.panes.groups.some((other) => other !== group && other.tabs.some((tab) => tab.key === key))
+    if (tab?.item.type === 'file' && dirty(tab) && !beside) setLeaving({ key, path: tab.item.path })
+    else leave(key)
+  }
+  /** Those that are not saved stay. */
+  const closeOthers = (key: string) => {
+    const saved = group.tabs.filter((tab) => tab.key !== key && !dirty(tab))
+    onChange((p) => saved.reduce((rest, tab) => panes.close(rest, at, tab.key), panes.show(p, at, key)))
   }
   const keys = (e: KeyboardEvent) => {
     if ((e.target as Element).getAttribute('role') !== 'tab') return
@@ -184,7 +209,7 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
         label: t.closeOthers,
         icon: 'close',
         disabled: group.tabs.length < 2,
-        run: () => onChange((p) => panes.closeOthers(p, at, key)),
+        run: () => closeOthers(key),
       },
       { label: t.openBeside, icon: 'beside', run: () => onChange((p) => panes.split(p, at, key)) },
     ]
@@ -199,6 +224,7 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
           const current = key === group.current
           const live = stateOf(key) === 'busy'
           const waits = stateOf(key) === 'waiting'
+          const changed = dirty(tab)
           return (
             <span
               key={key}
@@ -224,6 +250,11 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
                 <span className="name">{name}</span>
                 {live && <span className="unseen">{t.agentStates.busy}</span>}
                 {waits && <AgentState state="waiting" />}
+                {changed && (
+                  <span className="unsaved" title={t.unsaved}>
+                    <span className="unseen">{t.unsaved}</span>
+                  </span>
+                )}
               </button>
               <button
                 className="close"
@@ -261,6 +292,17 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
       >
         <Icon name="beside" />
       </button>
+      {leaving && (
+        <UnsavedDialog
+          name={leaving.path}
+          onSave={() => drafts.save(leaving.path)}
+          onLeave={() => {
+            drafts.drop(leaving.path)
+            leave(leaving.key)
+          }}
+          onClose={() => setLeaving(undefined)}
+        />
+      )}
     </div>
   )
 }
@@ -313,7 +355,10 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
           preview={item.preview}
           refresh={refresh.current}
           missing={!project.exists}
+          drafts={props.drafts}
           onOpen={openFile}
+          onUse={() => props.onChange((p) => panes.keep(p, p.focus, props.tab.key))}
+          onOpenIn={(e) => openMenu(e, pathItems(project, item.path))}
         />
       )
       break
@@ -343,6 +388,8 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
           hasChat={here && props.chatOf(latest!.id) !== undefined}
           onHandOver={props.onHandOver}
           onAct={props.onAct}
+          chats={props.chatsOfTask(task)}
+          onTask={props.onTask}
         />
       )
       break
@@ -357,8 +404,20 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
     case 'chat':
       view = chat(item.tool, null, item.quiet)
   }
+  const taskId = item.type === 'chat' || item.type === 'conversation' ? props.taskOfChat(item) : undefined
+  const job = tasks?.find((task) => task.id === taskId)
   return (
     <div className="content" role="tabpanel" hidden={!visible} onContextMenu={menu}>
+      {job && (
+        <button className="to-task" onClick={() => props.onTask(job.id)}>
+          <Icon name="back" size={13} />
+          {t.backToTask}
+          <span className="name">
+            <span className="number">#{job.id}</span> {job.title}
+          </span>
+          <small>{t.statuses[job.status]}</small>
+        </button>
+      )}
       {view}
     </div>
   )
@@ -385,7 +444,7 @@ function describe(
     case 'change':
       return ['branch', t.changesOf(last(item.change.path)), t.changesOf(item.change.path)]
     case 'task': {
-      const title = tasks?.find((task) => task.id === item.id)?.title ?? `#${item.id}`
+      const title = `#${item.id} ${tasks?.find((task) => task.id === item.id)?.title ?? ''}`.trim()
       return ['task', title, title]
     }
     case 'conversation': {
@@ -393,8 +452,7 @@ function describe(
       return [item.conversation.tool, title, title]
     }
     case 'chat': {
-      const said = chats.state(panes.keyOf(item))?.items.find((i) => i.kind === 'text' && i.role === 'user')
-      const title = said?.kind === 'text' ? said.text.slice(0, 80) : t.newChatWith(t.programs[item.tool])
+      const title = titleOf(chats.state(panes.keyOf(item))) || t.newChatWith(t.programs[item.tool])
       return [item.tool, title, title]
     }
   }

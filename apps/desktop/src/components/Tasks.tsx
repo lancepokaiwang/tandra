@@ -1,19 +1,46 @@
-import { useId } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { Subscription, Task } from '../api'
 import { describeError, timeAgo, useTexts } from '../i18n'
+import { before, blockers, inOrder, isOver, needOf, partsOf, wholeOf } from '../tasks'
 import { type DispatchAct, DispatchView, dispatchLabel, isActive } from './Dispatch'
 import { Icon } from './Icon'
+import { useMenu } from './Menu'
+import { useTaskActions } from './TaskActions'
 
-/** What needs the user comes first, and what is finished comes last. */
-const ORDER: Task['status'][] = ['waiting', 'in_progress', 'todo', 'done']
+/** A conversation that has worked on a task. */
+export type ChatOfTask = {
+  key: string
+  tool: Subscription
+  kind: 'work' | 'review' | 'taken'
+  /** Whether it is the run that the dispatch part has a button for. */
+  live: boolean
+  open: () => void
+}
 
 export function Tasks(props: {
   tasks: { value?: Task[]; error?: unknown }
   selected: number | undefined
   onOpen: (id: number) => void
+  /** Newest first. */
+  chatsOf: (task: Task) => ChatOfTask[]
+  onAct: (task: Task, act: DispatchAct) => void
+  /** Without the folder of the project, no agent can start. */
+  missing: boolean
 }) {
   const t = useTexts()
+  const openMenu = useMenu()
+  const actions = useTaskActions()
+  const [showDone, setShowDone] = useState(false)
+  /** The big tasks whose parts are folded away. */
+  const [folded, setFolded] = useState<number[]>([])
   const { value, error } = props.tasks
+  /** The row that had the focus. It is a new one when its task moves to another group. */
+  const focused = useRef<{ id: number; row: HTMLElement }>(undefined)
+  useEffect(() => {
+    const last = focused.current
+    if (!last || last.row.isConnected || document.activeElement !== document.body) return
+    document.querySelector<HTMLElement>(`.project-view:not([hidden]) .task-row [data-task="${last.id}"]`)?.focus()
+  })
   if (error !== undefined) {
     return (
       <p role="alert" className="error">
@@ -21,33 +48,150 @@ export function Tasks(props: {
       </p>
     )
   }
-  if (value?.length === 0) return <p className="hint">{t.noTasks}</p>
-  return ORDER.map((status) => {
-    const group = value?.filter((task) => task.status === status) ?? []
-    if (group.length === 0) return null
+  if (!value) return null
+  if (value.length === 0) return <p className="hint">{t.noTasks}</p>
+
+  const row = (task: Task, step?: number) => {
+    const need = needOf(task)
+    const waitsFor = blockers(task, value)
+    const chat = props.chatsOf(task)[0]
+    const note = need
+      ? t.needs[need]
+      : waitsFor.length > 0
+        ? t.waitsFor(waitsFor.map((one) => `#${one.id}`).join('、'))
+        : task.latest_dispatch && dispatchLabel(task.latest_dispatch, t)
     return (
-      <section key={status} className={`task-group ${status}`} aria-label={t.statuses[status]}>
-        <h4>{t.statuses[status]}</h4>
+      <div className={`task-row ${task.status} ${need ? 'needs' : ''} ${waitsFor.length > 0 ? 'blocked' : ''}`}>
+        <button
+          className="row"
+          title={task.title}
+          data-task={task.id}
+          onFocus={(e) => (focused.current = { id: task.id, row: e.currentTarget })}
+          // React does not report the blur of a button that it removes.
+          onBlur={(e) => {
+            if (document.activeElement !== e.currentTarget) focused.current = undefined
+          }}
+          aria-current={task.id === props.selected ? 'true' : undefined}
+          onClick={() => props.onOpen(task.id)}
+          onContextMenu={(e) => openMenu(e, actions.items(task))}
+        >
+          {step === undefined ? (
+            <span className="dot" />
+          ) : (
+            <span className="task-step" title={t.stepHint}>
+              {task.status === 'done' ? <Icon name="check" size={11} /> : step}
+            </span>
+          )}
+          <span className="what">
+            <span className="name">
+              <span className="number">#{task.id}</span> {task.title}
+            </span>
+            {(note || task.assignee) && (
+              <small>
+                {note && <span className="note">{note}</span>}
+                {task.assignee && <span>{t.agents[task.assignee]}</span>}
+              </small>
+            )}
+          </span>
+        </button>
+        {need === 'allow' && (
+          <button className="act" disabled={props.missing} aria-label={t.allowTask(task.id)} onClick={() => props.onAct(task, 'allow')}>
+            {t.dispatchActs.allow}
+          </button>
+        )}
+        {chat && (
+          <button className="ghost to-chat" aria-label={t.chatOfTask(task.id)} title={t.chatOfTask(task.id)} onClick={chat.open}>
+            <Icon name="chat" size={14} />
+          </button>
+        )}
+      </div>
+    )
+  }
+  const steps = (parts: Task[]) => (
+    <ol className="task-steps">
+      {inOrder(parts).map(({ task, step }) => {
+        const inner = partsOf(task, value)
+        return (
+          <li key={task.id}>
+            {row(task, step)}
+            {inner.length > 0 && steps(inner)}
+          </li>
+        )
+      })}
+    </ol>
+  )
+  const list = (name: string, status: Task['status'], group: Task[]) =>
+    group.length > 0 && (
+      <section className={`task-group ${status}`} aria-label={name}>
+        <h4>
+          {name}
+          <span className="count">{group.length}</span>
+        </h4>
         <ul>
           {group.map((task) => (
-            <li key={task.id}>
-              <button
-                className="row"
-                title={task.title}
-                aria-current={task.id === props.selected ? 'true' : undefined}
-                onClick={() => props.onOpen(task.id)}
-              >
-                <span className="dot" />
-                <span className="name">{task.title}</span>
-                {task.latest_dispatch && <small>{dispatchLabel(task.latest_dispatch, t)}</small>}
-                <small>{task.assignee && t.agents[task.assignee]}</small>
-              </button>
-            </li>
+            <li key={task.id}>{row(task)}</li>
           ))}
         </ul>
       </section>
     )
+
+  const over = value.filter((task) => {
+    let top = task
+    for (let whole = wholeOf(top, value); whole; whole = wholeOf(top, value)) top = whole
+    return isOver(top, value)
   })
+  const open = value.filter((task) => !over.includes(task))
+  const wholes = open.filter((task) => !wholeOf(task, value) && partsOf(task, value).length > 0)
+  const alone = open.filter((task) => !wholeOf(task, value) && !wholes.includes(task))
+  // A review that needs the user belongs to a task that is done.
+  const needy = value.filter((task) => needOf(task))
+  const rest = alone.filter((task) => !needy.includes(task))
+  return (
+    <>
+      {list(t.statuses.waiting, 'waiting', needy)}
+      {wholes.map((whole) => {
+        const parts = partsOf(whole, value)
+        const done = parts.filter((part) => part.status === 'done').length
+        const isOpen = !folded.includes(whole.id)
+        return (
+          <section key={whole.id} className={`task-group whole ${whole.status}`} aria-label={`#${whole.id} ${whole.title}`}>
+            <div className="whole-head">
+              <button
+                className="ghost fold"
+                aria-expanded={isOpen}
+                aria-label={t.partsOf(whole.id)}
+                onClick={() => setFolded(isOpen ? [...folded, whole.id] : folded.filter((id) => id !== whole.id))}
+              >
+                <Icon name="chevron" size={12} />
+              </button>
+              {row(whole)}
+              <span className="count">{t.partsDone(done, parts.length)}</span>
+            </div>
+            <progress value={done} max={parts.length} aria-label={t.partsDone(done, parts.length)} />
+            {isOpen && steps(parts)}
+          </section>
+        )
+      })}
+      {list(t.statuses.in_progress, 'in_progress', rest.filter((task) => task.status === 'in_progress'))}
+      {list(t.statuses.todo, 'todo', rest.filter((task) => task.status === 'todo'))}
+      {over.length > 0 && (
+        <section className="task-group done" aria-label={t.statuses.done}>
+          <button className="ghost done-fold" aria-expanded={showDone} onClick={() => setShowDone(!showDone)}>
+            <Icon name="chevron" size={12} />
+            {t.statuses.done}
+            <span className="count">{over.length}</span>
+          </button>
+          {showDone && (
+            <ul>
+              {over.map((task) => (
+                <li key={task.id}>{row(task)}</li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+    </>
+  )
 }
 
 const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
@@ -61,25 +205,73 @@ export function TaskView(props: {
   here: boolean
   /** Whether that run has started its chat. */
   hasChat: boolean
+  /** Newest first. */
+  chats: ChatOfTask[]
   onHandOver: (task: Task, to: Subscription) => void
   onAct: (task: Task, act: DispatchAct) => void
+  onTask: (id: number) => void
 }) {
-  const { task } = props
+  const { task, tasks } = props
   const t = useTexts()
+  const actions = useTaskActions()
   const hintId = useId()
   // A second agent would get in the way of the one that runs the dispatch.
   const busy = !!task.latest_dispatch && isActive(task.latest_dispatch)
   const handoff = task.latest_handoff
+  const need = needOf(task)
+  const whole = wholeOf(task, tasks)
+  const parts = inOrder(partsOf(task, tasks))
+  const earlier = tasks.filter((one) => before(task).includes(one.id)).reverse()
+  const later = tasks.filter((one) => before(one).includes(task.id)).reverse()
+  const chats = props.chats.filter((chat) => !chat.live)
+  const link = (one: Task, step?: number) => (
+    <li key={one.id} className={one.status}>
+      <button className="row" onClick={() => props.onTask(one.id)}>
+        {step === undefined ? <span className="dot" /> : <span className="task-step">{step}</span>}
+        <span className="name">
+          <span className="number">#{one.id}</span> {one.title}
+        </span>
+        <small>{t.statuses[one.status]}</small>
+      </button>
+    </li>
+  )
   return (
     <article className={`task-view ${task.status}`} tabIndex={0}>
-      <h3>{task.title}</h3>
+      {whole && (
+        <button className="ghost up" onClick={() => props.onTask(whole.id)}>
+          <Icon name="back" size={13} />
+          {t.partOf} #{whole.id} {whole.title}
+        </button>
+      )}
+      <h3>
+        <span className="number">#{task.id}</span> {task.title}
+      </h3>
       <p className="facts">
         <span className="kind">{t.statuses[task.status]}</span>
         <span>{task.assignee ? t.agents[task.assignee] : t.unassigned}</span>
         <span>
           {t.updated} {timeAgo(task.updated_at, t)}
         </span>
+        <button onClick={() => actions.edit(task)}>
+          <Icon name="edit" size={13} />
+          {t.editTask}
+        </button>
+        <button onClick={() => actions.remove(task)}>
+          <Icon name="clear" size={13} />
+          {t.deleteItem}
+        </button>
       </p>
+      {need && <p className="need">{t.needHints[need]}</p>}
+      {chats.length > 0 && (
+        <div className="task-chats" role="group" aria-label={t.chatsOfTask}>
+          {chats.map((chat) => (
+            <button key={chat.key} onClick={chat.open}>
+              <Icon name={chat.tool} size={14} />
+              {t.openChatOf(t.programs[chat.tool], chat.kind)}
+            </button>
+          ))}
+        </div>
+      )}
       {task.status !== 'done' && (
         <div className="hand-over" role="group" aria-label={t.handOverTo} aria-describedby={busy || props.missing ? hintId : undefined}>
           <span>{t.handOverTo}</span>
@@ -93,9 +285,34 @@ export function TaskView(props: {
         </div>
       )}
       {task.description && <p className="prose">{task.description}</p>}
+      {parts.length > 0 && (
+        <section aria-label={t.parts}>
+          <h4>
+            {t.parts}
+            <small>{t.partsDone(parts.filter((part) => part.task.status === 'done').length, parts.length)}</small>
+          </h4>
+          <ol className="links">{parts.map(({ task, step }) => link(task, step))}</ol>
+        </section>
+      )}
+      {(earlier.length > 0 || later.length > 0) && (
+        <section aria-label={t.taskOrder}>
+          {earlier.length > 0 && (
+            <>
+              <h4>{t.comesAfter}</h4>
+              <ul className="links">{earlier.map((one) => link(one))}</ul>
+            </>
+          )}
+          {later.length > 0 && (
+            <>
+              <h4>{t.comesBefore}</h4>
+              <ul className="links">{later.map((one) => link(one))}</ul>
+            </>
+          )}
+        </section>
+      )}
       <DispatchView
         task={task}
-        tasks={props.tasks}
+        tasks={tasks}
         missing={props.missing}
         here={props.here}
         hasChat={props.hasChat}

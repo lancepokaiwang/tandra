@@ -57,6 +57,51 @@ impl Store {
         })
     }
 
+    pub fn rename_project(&self, id: i64, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::Invalid("project name is empty".into()));
+        }
+        let changed =
+            self.conn.execute("UPDATE projects SET name = ?1 WHERE id = ?2", params![name, id])?;
+        if changed == 0 { Err(Error::UnknownProject(format!("#{id}"))) } else { Ok(()) }
+    }
+
+    /// Forgets the project with all of its records. Its folder stays as it is.
+    /// Refuses while an agent works on a dispatch, which could not report any
+    /// more.
+    pub fn remove_project(&self, id: i64) -> Result<()> {
+        let tx = self.write_tx()?;
+        let running: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM dispatches
+             WHERE project_id = ?1 AND status IN ('running', 'waiting'))",
+            [id],
+            |r| r.get(0),
+        )?;
+        if running {
+            return Err(Error::InUse("a dispatch of this project is running".into()));
+        }
+        for table in [
+            "dispatch_conversations WHERE dispatch_id IN
+                 (SELECT id FROM dispatches WHERE project_id = ?1)",
+            "dispatch_dependencies WHERE dispatch_id IN
+                 (SELECT id FROM dispatches WHERE project_id = ?1)",
+            "dispatches WHERE project_id = ?1",
+            "handoffs WHERE project_id = ?1",
+            "decisions WHERE project_id = ?1",
+            "task_events WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?1)",
+            "task_order WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?1)",
+            "tasks WHERE project_id = ?1",
+        ] {
+            tx.execute(&format!("DELETE FROM {table}"), [id])?;
+        }
+        if tx.execute("DELETE FROM projects WHERE id = ?1", [id])? == 0 {
+            return Err(Error::UnknownProject(format!("#{id}")));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn list_projects(&self) -> Result<Vec<Project>> {
         let mut stmt = self.conn.prepare("SELECT * FROM projects ORDER BY id")?;
         let rows = stmt.query_map([], Project::from_row)?;

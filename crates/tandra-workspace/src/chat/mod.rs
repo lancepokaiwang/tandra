@@ -64,6 +64,8 @@ pub enum ChatEvent {
     Unsent,
     /// The agent has finished and waits for the next message.
     Idle { error: Option<String> },
+    /// What the user may want to write next, in the words of the tool.
+    Suggested { text: String },
     /// The tool has ended.
     Closed { error: Option<String> },
     /// The agent, or a helper of it, has dispatched a task with Tandra.

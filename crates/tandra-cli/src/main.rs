@@ -196,7 +196,7 @@ fn run(command: Command, lang: Lang) -> Result<(), String> {
             }
         }
         Command::Task(TaskCommand::Update(UpdateArgs { id, status, title, desc })) => {
-            let patch = TaskPatch { title, description: desc, status, assignee: None };
+            let patch = TaskPatch { title, description: desc, status, ..Default::default() };
             let task = here().and_then(|p| store.update_task(p.id, id, patch)).map_err(failed)?;
             println!("{}", t(lang, Msg::TaskUpdated(task.id)));
         }

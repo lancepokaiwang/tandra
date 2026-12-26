@@ -4,6 +4,17 @@ import codex from '../assets/codex.svg'
 import vscode from '../assets/vscode.svg'
 
 const PATHS = {
+  attach: 'M19 11.500l-7.300 7.300a4.500 4.500 0 0 1-6.400-6.400l8-8a3 3 0 0 1 4.300 4.300l-7.900 7.900a1.500 1.500 0 0 1-2.200-2.200L14.500 7.500',
+  bell: 'M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4',
+  pin: 'M9 4h6l-1 6 3.500 3.500h-11L10 10zM12 13.500V20',
+  edit: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3',
+  save: 'M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6',
+  clock: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8v4l3 2',
+  jump: 'M12 4v11M7 10l5 5 5-5M6 20h12',
+  grip: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
+  wrap: 'M4 6h16M4 12h13a3 3 0 0 1 0 6h-4M15 15.500L12.500 18l2.500 2.500M4 18h5',
+  plug: 'M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4',
+  steps: 'M4 7h16M4 12h11M4 17h7',
   overview: 'M4 5h7v6H4zM13 5h7v3h-7zM13 10h7v9h-7zM4 13h7v6H4z',
   receipt: 'M6 3l2 1.500L10 3l2 1.500L14 3l2 1.500L18 3v18l-2-1.500L14 21l-2-1.500L10 21l-2-1.500L6 21zM9 9h6M9 13h6',
   folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
@@ -62,7 +73,7 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
 }
 
 export function fileIcon(path: string): IconName {
-  if (/\.(png|jpe?g|gif|webp|svg|ico)$/i.test(path)) return 'image'
+  if (/\.(png|jpe?g|gif|webp|svg|ico|bmp|avif)$/i.test(path)) return 'image'
   if (/\.(rs|[cm]?[jt]sx?|py|go|java|kt|c|h|cpp|cs|rb|php|swift|sh|ps1|sql|css|html|vue|json|toml|ya?ml)$/i.test(path))
     return 'code'
   return 'file'

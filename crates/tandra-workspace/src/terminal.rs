@@ -71,6 +71,19 @@ impl Terminals {
         self.start(command(program, &args, root)?, root, cols, rows, on_event)
     }
 
+    /// Lets the user sign in to a tool, or out of it, in the way of that tool.
+    pub fn open_account(
+        &self,
+        folder: &Path,
+        program: Program,
+        sign_in: bool,
+        (cols, rows): (u16, u16),
+        on_event: impl Fn(TerminalEvent) + Send + 'static,
+    ) -> Result<u32> {
+        let args = crate::account::sign_args(program, sign_in)?;
+        self.start(command(program, args, folder)?, folder, cols, rows, on_event)
+    }
+
     fn start(
         &self,
         mut command: CommandBuilder,

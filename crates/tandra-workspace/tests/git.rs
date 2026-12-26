@@ -2,7 +2,10 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use tandra_workspace::{ChangeKind, FileChange, git_diff, git_status};
+use tandra_workspace::{
+    ChangeKind, FileChange, Preview, find_repositories, git_diff, git_status, old_picture,
+    repositories,
+};
 use tempfile::TempDir;
 
 /// Brings its own identity, because not every computer has one set.
@@ -244,4 +247,49 @@ fn a_huge_file_is_not_compared_line_by_line() {
     fs::write(dir.path().join("big.log"), "a line\n".repeat(2_000_000)).unwrap();
     let diff = git_diff(dir.path(), "big.log", None).unwrap();
     assert!(diff.text.contains("Binary files") && !diff.text.contains("+a line"));
+}
+
+#[test]
+fn a_plain_folder_shows_the_repositories_inside_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    for path in ["api", "apps/web", ".cache/tool", "node_modules/x"] {
+        let folder = dir.path().join(path);
+        fs::create_dir_all(&folder).unwrap();
+        git(&folder, &["init", "-q", "-b", "main"]);
+        fs::write(folder.join("new.txt"), "a\n").unwrap();
+    }
+    let inner = find_repositories(dir.path());
+    assert_eq!(inner, ["api", "apps/web"]);
+    let all = repositories(dir.path(), &inner).unwrap();
+    let seen: Vec<_> = all.iter().map(|r| (r.path.as_str(), r.changes[0].path.as_str())).collect();
+    assert_eq!(seen, [("api", "api/new.txt"), ("apps/web", "apps/web/new.txt")]);
+    assert_eq!(repositories(tempfile::tempdir().unwrap().path(), &[]).unwrap(), []);
+}
+
+#[test]
+fn a_repository_inside_of_another_one_is_listed_once() {
+    let dir = repo();
+    let inside = dir.path().join("lib");
+    fs::create_dir(&inside).unwrap();
+    git(&inside, &["init", "-q", "-b", "main"]);
+    fs::write(inside.join("a.txt"), "a\n").unwrap();
+    let all = repositories(dir.path(), &find_repositories(dir.path())).unwrap();
+    assert_eq!(all.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["", "lib"]);
+    assert_eq!(all[0].changes, []);
+    assert_eq!(all[1].changes, [change("lib/a.txt", ChangeKind::Untracked)]);
+}
+
+#[test]
+fn a_changed_picture_can_be_seen_as_it_was() {
+    let dir = repo();
+    let below = dir.path().join("art");
+    fs::create_dir(&below).unwrap();
+    fs::write(below.join("a.png"), b"old").unwrap();
+    commit_all(dir.path());
+    fs::write(below.join("a.png"), b"new").unwrap();
+    fs::write(below.join("b.png"), b"new").unwrap();
+    let old = old_picture(&below, "a.png").unwrap();
+    let expected = Preview::Image { data_url: "data:image/png;base64,b2xk".into() };
+    assert_eq!(old, Some(expected));
+    assert_eq!(old_picture(&below, "b.png").unwrap(), None);
 }

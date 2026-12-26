@@ -14,8 +14,8 @@ export type Settings = {
   palette: Palette
   fontSize: number
   motion: boolean
-  /** Whether the list of projects shows names, or only icons. */
-  sidebar: boolean
+  /** Whether the list of projects stays wide. Otherwise it is only wide under the mouse. */
+  sidebarPinned: boolean
   /** Whether projects show the list of files, changes and tasks. */
   browse: boolean
   /** The width of that list in pixels. */
@@ -24,7 +24,28 @@ export type Settings = {
   autoUpdate: boolean
   /** What new chats with each tool start with. */
   chatDefaults: Partial<Record<Subscription, Chosen>>
+  /** Whether the system shows a message when a chat needs the user or is done. */
+  notify: boolean
+  sound: boolean
+  /** The program that opened a project last. */
+  opener: string
+  /** The order and the size of what the overview shows. */
+  widgets: Widget[]
 }
+
+export const WIDGETS = ['waiting', 'in_progress', 'todo', 'pulls', 'usage', 'projects', 'activity'] as const
+/** `w` counts twelfths of the width, and `h` rows. */
+export type Widget = { id: (typeof WIDGETS)[number]; w: number; h: number }
+export const WIDGET_SIZE = { w: { min: 3, max: 12 }, h: { min: 3, max: 24 } }
+export const DEFAULT_WIDGETS: Widget[] = [
+  { id: 'waiting', w: 4, h: 6 },
+  { id: 'in_progress', w: 4, h: 6 },
+  { id: 'todo', w: 4, h: 6 },
+  { id: 'usage', w: 12, h: 7 },
+  { id: 'pulls', w: 12, h: 4 },
+  { id: 'projects', w: 8, h: 8 },
+  { id: 'activity', w: 4, h: 8 },
+]
 
 export const FONT_SIZES = [11, 12, 13, 14, 15, 16, 18, 20]
 
@@ -39,12 +60,16 @@ const DEFAULTS: Settings = {
   palette: 'indigo',
   fontSize: 13,
   motion: true,
-  sidebar: true,
+  sidebarPinned: false,
   browse: true,
   browseWidth: BROWSE_WIDTH.normal,
   conversationOrder: 'time',
   autoUpdate: true,
   chatDefaults: {},
+  notify: true,
+  sound: true,
+  opener: 'vscode',
+  widgets: DEFAULT_WIDGETS,
 }
 
 function readChosen(saved: unknown): Settings['chatDefaults'] {
@@ -57,6 +82,21 @@ function readChosen(saved: unknown): Settings['chatDefaults'] {
     }
   }
   return all
+}
+
+/** Each one exactly once, also those that a later version has added. */
+function readWidgets(saved: unknown): Widget[] {
+  const all: Widget[] = []
+  for (const one of Array.isArray(saved) ? saved : []) {
+    const known = DEFAULT_WIDGETS.find(({ id }) => id === one?.id)
+    if (!known || all.some(({ id }) => id === known.id)) continue
+    const size = (side: 'w' | 'h') => {
+      const { min, max } = WIDGET_SIZE[side]
+      return Number.isFinite(one[side]) ? Math.round(Math.max(min, Math.min(one[side], max))) : known[side]
+    }
+    all.push({ id: known.id, w: size('w'), h: size('h') })
+  }
+  return [...all, ...DEFAULT_WIDGETS.filter(({ id }) => !all.some((one) => one.id === id))]
 }
 
 /** Takes over only what is valid, because the file can come from any version. */
@@ -75,7 +115,7 @@ function read(): Settings {
     palette: choose(saved.palette, PALETTES, DEFAULTS.palette),
     fontSize: choose(saved.fontSize, FONT_SIZES, DEFAULTS.fontSize),
     motion: choose(saved.motion, [true, false], DEFAULTS.motion),
-    sidebar: choose(saved.sidebar, [true, false], DEFAULTS.sidebar),
+    sidebarPinned: choose(saved.sidebarPinned, [true, false], DEFAULTS.sidebarPinned),
     browse: choose(saved.browse, [true, false], DEFAULTS.browse),
     browseWidth:
       typeof saved.browseWidth === 'number' && Number.isFinite(saved.browseWidth)
@@ -84,6 +124,10 @@ function read(): Settings {
     conversationOrder: choose(saved.conversationOrder, ['time', 'tool'], DEFAULTS.conversationOrder),
     autoUpdate: choose(saved.autoUpdate, [true, false], DEFAULTS.autoUpdate),
     chatDefaults: readChosen(saved.chatDefaults),
+    notify: choose(saved.notify, [true, false], DEFAULTS.notify),
+    sound: choose(saved.sound, [true, false], DEFAULTS.sound),
+    opener: typeof saved.opener === 'string' ? saved.opener : DEFAULTS.opener,
+    widgets: readWidgets(saved.widgets),
   }
 }
 

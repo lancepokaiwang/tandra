@@ -22,8 +22,15 @@ tauri-plugin-dialog = "2.9"
 tauri-plugin-opener = "2.7.3"
 tauri-plugin-updater = "2.14"
 tokio = { version = "1", features = ["macros", "sync"] }
+tauri-plugin-notification = "2"
 
 [target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 tempfile = "3"
 
 [dev-dependencies]

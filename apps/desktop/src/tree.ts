@@ -1,4 +1,4 @@
-import { TOOL_OF } from './agents'
+import { AGENTS, TOOL_OF } from './agents'
 import type { Conversation, DispatchLink } from './api'
 
 /** Where a conversation stands in the list. */
@@ -22,13 +22,34 @@ function sort(nodes: Node[]): Node[] {
   return nodes.sort((a, b) => b.at - a.at)
 }
 
+/** How the messages of Tandra to an agent begin. See `takeOver`, `startRun` in agents.ts. */
+const BEGINNING = /^(Take over|Review the finished work on) task #(\d+) "((?:[^"\\]|\\.)*)/
+
+/**
+ * What a conversation was started for, by its first words. Those of earlier
+ * versions have no link, and nobody knows any more who has dispatched them.
+ */
+export function guessLink({ tool, id, title }: Conversation): DispatchLink | null {
+  const [, start, task, name] = BEGINNING.exec(title ?? '') ?? []
+  if (!start) return null
+  return {
+    dispatch_id: 0,
+    task_id: Number(task),
+    title: name!.replace(/\\(.)/g, '$1'),
+    kind: start === 'Take over' ? 'work' : 'review',
+    agent: AGENTS[tool],
+    conversation: id,
+    parent: null,
+  }
+}
+
 /** Puts dispatched conversations below the one that dispatched them. Each is there once. */
 export function buildTree(conversations: Conversation[], links: DispatchLink[]): Node[] {
   const linkOf = new Map(links.map((link) => [`${TOOL_OF[link.agent]} ${link.conversation}`, link]))
   const nodes = new Map<string, Node & { type: 'conversation' }>()
   for (const conversation of conversations) {
     const key = `${conversation.tool} ${conversation.id}`
-    nodes.set(key, { type: 'conversation', key, at: conversation.at, children: [], conversation, link: linkOf.get(key) ?? null })
+    nodes.set(key, { type: 'conversation', key, at: conversation.at, children: [], conversation, link: linkOf.get(key) ?? guessLink(conversation) })
   }
   const parentOf = (key: string) => {
     const parent = linkOf.get(key)?.parent
