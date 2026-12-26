@@ -155,8 +155,8 @@ Codex、Antigravity 接手，以及 macOS、Linux、螢幕閱讀器都還沒測�
 
 | 項目 | 結果 | 看到的畫面 |
 | --- | --- | --- |
-| 72. 推 `v0.1.0` 標籤後，Actions 產生含 Windows、macOS（兩種）、Linux 安裝檔與 `latest.json` 的草稿 | 未測 | |
-| 73. 從 GitHub 下載安裝檔安裝，依 README 執行 `setup` 後，agent 連得到 tandra | 未測 | |
+| 72. 推 `v0.1.0` 標籤後，Actions 產生含 Windows、macOS（兩種）、Linux 安裝檔與 `latest.json` 的草稿 | 通過 | Release 的 11 個工作全部成功，2026-12-25 發佈。四個更新檔的簽章都能用 app 的公鑰驗證；不登入 GitHub 也能下載 `latest.json` 和更新檔 |
+| 73. 從 GitHub 下載安裝檔安裝，依 README 執行 `setup` 後，agent 連得到 tandra | 部分通過 | 從 GitHub 下載 Windows 安裝檔，拆開後以獨立的使用者資料夾執行：`setup` 寫入三個 agent 的設定，Claude Code 顯示 tandra 已連線，檢查更新正常。還沒測：執行安裝程式本身，以及 Codex、Antigravity 實際連線 |
 | 74. 發佈下一版後，已安裝的 Tandra 從 GitHub 收到更新 | 未測 | |
 | 75. macOS 的安裝與更新 | 未測 | |
 | 76. Linux 的安裝與更新 | 未測 | |

@@ -312,6 +312,7 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
           path={item.path}
           preview={item.preview}
           refresh={refresh.current}
+          missing={!project.exists}
           onOpen={openFile}
         />
       )
@@ -321,7 +322,12 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
         item.change.kind === 'repository' ? (
           <p className="hint">{t.nestedRepo}</p>
         ) : (
-          <DiffView projectId={project.id} change={item.change} refresh={refresh.current} />
+          <DiffView
+            projectId={project.id}
+            change={item.change}
+            refresh={refresh.current}
+            missing={!project.exists}
+          />
         )
       break
     case 'task': {

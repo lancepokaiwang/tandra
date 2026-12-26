@@ -351,7 +351,7 @@ export function ProjectView(props: {
     setHeight(Math.round(Math.max(TERMINALS_MIN, Math.min(next, window.innerHeight - 220))))
   }
   const drag = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) resize(window.innerHeight - e.clientY - 8)
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) resize(window.innerHeight - e.clientY - 8 - SPLITTER / 2)
   }
   const arrows = (e: KeyboardEvent) => {
     if (e.key === 'ArrowUp') resize(shownHeight + 24)

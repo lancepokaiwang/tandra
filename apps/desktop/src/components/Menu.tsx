@@ -121,11 +121,12 @@ function revealText(t: Texts) {
 /** The menu of a project, or of a file or folder in it. */
 export function usePathItems() {
   const t = useTexts()
-  return (project: Project, path = '', exists = project.exists, isDir = false): MenuItem[] => {
+  return (project: Project, path = '', there = true, isDir = false): MenuItem[] => {
     const separator = project.path.includes('\\') ? '\\' : '/'
     const full = [project.path, ...path.split('/').filter(Boolean)].join(separator)
     return [
-      ...(exists
+      // Nothing in a missing folder can be opened.
+      ...(project.exists && there
         ? ([
             // For a folder this would open the whole project instead.
             ...(isDir
