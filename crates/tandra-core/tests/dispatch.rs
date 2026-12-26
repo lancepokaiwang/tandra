@@ -702,11 +702,131 @@ fn retrying_a_review_leaves_the_task_done() {
     assert_eq!(s.retry_dispatch(p, review.id).unwrap().status, DispatchStatus::Queued);
     assert_eq!(task_state(&s, p, work.task_id).0, Status::Done);
     assert_eq!(claimed(&s).attempts, 2);
+}
 
-    // Once it has given its result, there is nothing to retry.
-    s.review_dispatch(p, verdict(&review, false, "no")).unwrap();
-    report(&s, review.id, failure());
-    assert_invalid(s.retry_dispatch(p, review.id));
+#[test]
+fn a_review_with_a_result_cannot_end_badly() {
+    let (s, p) = store_with_project();
+    for end in [End::Failed, End::Stale, End::OwnRunner] {
+        let (work, _) = finished_work(&s, p);
+        let review = claimed(&s);
+        s.review_dispatch(p, verdict(&review, false, "no")).unwrap();
+        end_run(&s, review.id, end);
+        let ended = latest(&s, p, work.task_id).unwrap();
+        assert_eq!((ended.id, ended.status), (review.id, DispatchStatus::Finished), "{end:?}");
+        assert_eq!(ended.reason.as_deref(), (end == End::Failed).then_some("stopped"));
+        assert_invalid(s.retry_dispatch(p, review.id));
+        // The returned work is not reviewed again.
+        assert_eq!(claim(&s), None);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum End {
+    Failed,
+    Stale,
+    OwnRunner,
+}
+
+/// Ends the only running dispatch of runner "a" in one of the bad ways.
+fn end_run(s: &Store, id: i64, end: End) {
+    match end {
+        End::Failed => {
+            report(s, id, failure());
+        }
+        End::Stale => assert_eq!(s.interrupt_stale(-1).unwrap(), 1),
+        End::OwnRunner => assert_eq!(s.interrupt_runner("a").unwrap(), 1),
+    }
+}
+
+#[test]
+fn work_that_is_done_is_finished_however_its_run_ends() {
+    for end in [End::Failed, End::Stale, End::OwnRunner] {
+        let (_dir, s, raw, p) = store_with_raw_access();
+        let t = task(&s, p);
+        let work = queued(&s, p, t, Agent::Codex, &[]);
+        let after = queued(&s, p, task(&s, p), Agent::Antigravity, &[t]);
+        assert_eq!(claimed(&s).id, work.id);
+        set_task(&s, p, t, Status::Done);
+        end_run(&s, work.id, end);
+        assert_eq!(s.interrupt_stale(-1).unwrap(), 0);
+
+        let (state, reason): (String, Option<String>) = raw
+            .query_row("SELECT status, reason FROM dispatches WHERE id = ?1", [work.id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(state, "finished", "{end:?}");
+        assert_eq!(reason.as_deref(), (end == End::Failed).then_some("stopped"));
+        let reviews: i64 = raw
+            .query_row("SELECT count(*) FROM dispatches WHERE kind = 'review'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(reviews, 1);
+        let review = latest(&s, p, t).unwrap();
+        assert_eq!((review.work_id, review.status), (Some(work.id), DispatchStatus::Queued));
+
+        // The dependent one waits for the result of the review.
+        assert_eq!(claimed(&s).id, review.id);
+        assert_eq!(claim(&s), None);
+        s.review_dispatch(p, verdict(&review, true, "")).unwrap();
+        assert_eq!(claimed(&s).id, after.id);
+    }
+}
+
+#[test]
+fn interrupting_counts_every_run_that_it_ends() {
+    let (s, p) = store_with_project();
+    let (done, open) = (task(&s, p), task(&s, p));
+    queued(&s, p, done, Agent::Codex, &[]);
+    queued(&s, p, open, Agent::Antigravity, &[]);
+    claimed(&s);
+    claimed(&s);
+    set_task(&s, p, done, Status::Done);
+    assert_eq!(s.interrupt_runner("a").unwrap(), 2);
+    assert_eq!(status(&s, p, done), DispatchStatus::Queued);
+    assert_eq!(status(&s, p, open), DispatchStatus::Interrupted);
+}
+
+#[test]
+fn dispatching_assigns_the_task() {
+    let (s, p) = store_with_project();
+    let t = s.create_task(p, "t", "", Some(Agent::Antigravity)).unwrap().id;
+    let events = s.task_events(t).unwrap();
+    let d = queued(&s, p, t, Agent::Codex, &[]);
+    assert_eq!(task_state(&s, p, t), (Status::Todo, Some(Agent::Codex)));
+    assert_eq!(s.task_events(t).unwrap(), events);
+    assert_eq!(claimed(&s).id, d.id);
+
+    // A retry assigns it again.
+    report(&s, d.id, failure());
+    let patch = TaskPatch { assignee: Some(Agent::ClaudeCode), ..Default::default() };
+    s.update_task(p, t, patch).unwrap();
+    s.retry_dispatch(p, d.id).unwrap();
+    assert_eq!(task_state(&s, p, t), (Status::Todo, Some(Agent::Codex)));
+    assert_eq!(s.task_events(t).unwrap(), events);
+    assert_eq!(claimed(&s).id, d.id);
+}
+
+#[test]
+fn a_later_handoff_to_another_agent_wins() {
+    let (s, p) = store_with_project();
+    let t = task(&s, p);
+    let handed_over = queued(&s, p, t, Agent::Codex, &[]);
+    let next = queued(&s, p, task(&s, p), Agent::Codex, &[]);
+    let handoff = NewHandoff {
+        task_id: t,
+        from: Agent::ClaudeCode,
+        to: Some(Agent::Antigravity),
+        done: "d".into(),
+        next: "n".into(),
+        request: None,
+    };
+    s.add_handoff(p, handoff).unwrap();
+
+    assert_eq!(claimed(&s).id, next.id);
+    let cancelled = latest(&s, p, t).unwrap();
+    assert_eq!((cancelled.id, cancelled.status), (handed_over.id, DispatchStatus::Cancelled));
+    assert!(cancelled.reason.unwrap().contains("antigravity"));
 }
 
 #[test]
