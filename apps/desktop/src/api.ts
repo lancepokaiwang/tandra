@@ -191,6 +191,25 @@ export const claimDispatch = (held: number[]) =>
 export const reportDispatch = (id: number, attempt: number, progress: Progress) =>
   invoke<Dispatch | null>('dispatch_report', { id, attempt, progress })
 
+/** Notes which conversation an attempt has. Attempt 0 is the one that has dispatched the work. */
+export const linkDispatch = (projectId: number, id: number, attempt: number, conversation: string) =>
+  invoke<void>('dispatch_link', { projectId, id, attempt, conversation })
+
+/** A conversation that a dispatch has started. */
+export type DispatchLink = {
+  dispatch_id: number
+  task_id: number
+  /** Of the task. */
+  title: string
+  kind: Dispatch['kind']
+  agent: Agent
+  conversation: string
+  /** Null if the work was dispatched outside of the window. */
+  parent: { agent: Agent; conversation: string } | null
+}
+export const listDispatchLinks = (projectId: number) =>
+  invoke<DispatchLink[]>('dispatch_links', { projectId })
+
 const changeDispatch = (command: string) => (projectId: number, id: number) =>
   invoke<Dispatch>(command, { projectId, id })
 export const allowDispatch = changeDispatch('dispatch_allow')
@@ -297,6 +316,8 @@ export type ChatEvent =
       })
   | { type: 'working' }
   | { type: 'unsent' }
+  /** The agent has dispatched a task with Tandra. */
+  | { type: 'dispatched'; id: number }
   | { type: 'output'; id: string; text: string }
   | { type: 'settings'; settings: Setting[] }
   | { type: 'problem'; error: string }

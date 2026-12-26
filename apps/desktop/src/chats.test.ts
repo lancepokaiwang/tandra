@@ -171,3 +171,18 @@ test('a chat whose tool is ended does not start stopped work when it is connecte
   await new Promise((resolve) => setTimeout(resolve))
   expect(calls.filter((command) => command === 'chat_send')).toHaveLength(1)
 })
+
+test('a chat that dispatches work is noted as the one that did', async () => {
+  let say = (_: ChatEvent[]) => {}
+  const links: unknown[] = []
+  mockIPC((command, args) => {
+    if (command === 'dispatch_link') links.push(args)
+    if (command !== 'chat_open') return null
+    say = (args as { events: { onmessage: typeof say } }).events.onmessage
+    return 1
+  })
+  const chats = new Chats(3)
+  chats.open('c', 'claude', null)
+  say([{ type: 'ready', conversation: 'boss', model: null }, { type: 'dispatched', id: 7 }])
+  expect(links).toEqual([{ projectId: 3, id: 7, attempt: 0, conversation: 'boss' }])
+})

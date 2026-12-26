@@ -6,6 +6,7 @@ import {
   type ChatEvent,
   type ChatText,
   type ChatTool,
+  linkDispatch,
   openChat,
   type Setting,
   type Subscription,
@@ -303,11 +304,24 @@ export class Chats {
     // An earlier conversation keeps what it had.
     const wishes = resume === null ? wishesOf(this.memory.chosen(tool)) : []
     const chat = openChat(this.projectId, tool, resume, wishes, (events) => {
-      if (this.isOpen(key, chat)) this.change(key, (state) => reduce(state, events))
+      if (!this.isOpen(key, chat)) return
+      this.change(key, (state) => reduce(state, events))
+      this.note(key, events)
     })
     this.all.set(key, { tool, chat, state: { ...START, conversation: resume } })
     this.tell()
     chat.opened.catch((error) => this.fail(key, chat, error, true))
+  }
+
+  /** The work that a chat has dispatched is listed below it. */
+  private note(key: string, events: ChatEvent[]) {
+    const conversation = this.state(key)?.conversation
+    if (!conversation) return
+    for (const event of events) {
+      if (event.type !== 'dispatched') continue
+      // Without this, the work is listed below its task.
+      linkDispatch(this.projectId, event.id, 0, conversation).catch(() => {})
+    }
   }
 
   /** Starts the tool again, with the conversation as it was. */

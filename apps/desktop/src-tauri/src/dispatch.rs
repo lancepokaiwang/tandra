@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tandra_core::{Claimed, Dispatch, Progress};
+use tandra_core::{Claimed, Dispatch, DispatchLink, Progress};
 use tauri::{AppHandle, Manager, State};
 
 use crate::commands::{App, Result};
@@ -88,6 +88,23 @@ pub fn dispatch_report(
     progress: Progress,
 ) -> Result<Option<Dispatch>> {
     Ok(app.store()?.report_dispatch(id, &app.runner, attempt, progress)?)
+}
+
+/// `attempt` is 0 for the conversation that has dispatched the work.
+#[tauri::command(async)]
+pub fn dispatch_link(
+    app: State<App>,
+    project_id: i64,
+    id: i64,
+    attempt: i64,
+    conversation: String,
+) -> Result<()> {
+    Ok(app.store()?.link_dispatch(project_id, id, attempt, &conversation)?)
+}
+
+#[tauri::command(async)]
+pub fn dispatch_links(app: State<App>, project_id: i64) -> Result<Vec<DispatchLink>> {
+    Ok(app.store()?.dispatch_links(project_id)?)
 }
 
 #[tauri::command(async)]

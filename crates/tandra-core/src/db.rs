@@ -76,6 +76,12 @@ CREATE TABLE IF NOT EXISTS dispatch_dependencies (
     task_id     INTEGER NOT NULL REFERENCES tasks(id),
     PRIMARY KEY (dispatch_id, task_id)
 );
+CREATE TABLE IF NOT EXISTS dispatch_conversations (
+    dispatch_id  INTEGER NOT NULL REFERENCES dispatches(id),
+    attempt      INTEGER NOT NULL,
+    conversation TEXT NOT NULL,
+    PRIMARY KEY (dispatch_id, attempt)
+);
 ";
 
 #[derive(Debug, thiserror::Error)]

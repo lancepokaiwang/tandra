@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { type Claimed, claimDispatch, type Progress, type Project, reportDispatch } from './api'
+import { type Claimed, claimDispatch, linkDispatch, type Progress, type Project, reportDispatch } from './api'
 import { type Chats, type ChatState, isWorking } from './chats'
 import { isActive } from './components/Dispatch'
 
@@ -36,6 +36,8 @@ type Place = { chats: Chats; key: string }
 
 type Run = {
   claimed: Claimed
+  /** Whether the conversation of the chat is noted. */
+  linked?: boolean
   /** Missing until the view of the project has started the chat. */
   place?: Place
   /** The tool of the attempt before has not ended yet. */
@@ -80,7 +82,10 @@ export class Runner {
     let on = true
     let failed = 0
     const round = async () => {
-      for (const run of [...this.held.values()]) this.report(run)
+      for (const run of [...this.held.values()]) {
+        this.link(run)
+        this.report(run)
+      }
       for (const [id, { chats, key }] of [...this.places]) {
         if (!this.held.has(id) && !chats.has(key)) this.places.delete(id)
       }
@@ -118,6 +123,7 @@ export class Runner {
     run.place = place
     this.places.set(claimed.id, place)
     run.unsubscribe = place.chats.subscribe(() => {
+      this.link(run)
       if (JSON.stringify(this.progress(run)) !== run.told) this.report(run)
     })
     this.report(run)
@@ -135,6 +141,16 @@ export class Runner {
     this.endTool(run)
     await this.report(run)
     if (this.holds(run) && run.trouble !== undefined) throw run.trouble
+  }
+
+  /** Notes the conversation of the chat, so that the list can say who began it. */
+  private link(run: Run) {
+    const { id, project_id, attempts } = run.claimed
+    const conversation = run.place?.chats.state(run.place.key)?.conversation
+    if (run.linked || !conversation) return
+    run.linked = true
+    // The next round tries again.
+    linkDispatch(project_id, id, attempts, conversation).catch(() => (run.linked = false))
   }
 
   private take(claimed: Claimed) {

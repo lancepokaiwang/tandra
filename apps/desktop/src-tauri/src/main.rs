@@ -74,6 +74,8 @@ fn main() {
             commands::terminal_close,
             dispatch::dispatch_claim,
             dispatch::dispatch_report,
+            dispatch::dispatch_link,
+            dispatch::dispatch_links,
             dispatch::dispatch_allow,
             dispatch::dispatch_cancel,
             dispatch::dispatch_retry,

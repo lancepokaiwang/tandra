@@ -583,7 +583,7 @@ impl Store {
     }
 }
 
-fn find_dispatch(conn: &Connection, project_id: i64, id: i64) -> Result<Dispatch> {
+pub(crate) fn find_dispatch(conn: &Connection, project_id: i64, id: i64) -> Result<Dispatch> {
     let mut dispatch = conn
         .query_row(
             "SELECT * FROM dispatches WHERE id = ?1 AND project_id = ?2",

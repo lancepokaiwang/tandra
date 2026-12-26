@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use super::{
     Answer, ChatEvent, Choice, Grant, HelperKind, Kind, Named, OWN_SERVER, Out, Question, Role,
-    Setting, ToolState, Translator, ask, fields, join, news, output, plain, proposals, shorten,
-    string,
+    Setting, ToolState, Translator, ask, dispatched, fields, join, news, output, plain, proposals,
+    shorten, string,
 };
 
 const INITIALIZE: u64 = 1;
@@ -380,6 +380,16 @@ impl Codex {
     }
 
     fn notification(&mut self, method: &str, params: &Value, out: &mut Out) {
+        let item = &params["item"];
+        if method == "item/completed"
+            && item["type"] == "mcpToolCall"
+            && item["server"] == OWN_SERVER
+            && item["tool"] == "dispatch_task"
+            && item["status"] == "completed"
+        {
+            let texts = item["result"]["content"].as_array().into_iter().flatten();
+            out.events.extend(texts.filter_map(|t| t["text"].as_str()).find_map(dispatched));
+        }
         // Helpers can ask, too.
         if method == "serverRequest/resolved" {
             let id = params["requestId"].to_string();

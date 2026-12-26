@@ -66,6 +66,8 @@ pub enum ChatEvent {
     Idle { error: Option<String> },
     /// The tool has ended.
     Closed { error: Option<String> },
+    /// The agent, or a helper of it, has dispatched a task with Tandra.
+    Dispatched { id: i64 },
     /// Something that goes on beside the conversation. `None` leaves what was
     /// there.
     Helper {
@@ -234,6 +236,12 @@ fn proposals(options: &Value) -> Vec<Proposal> {
 /// The name of our own server, whose tools need no permission. It has to come
 /// from the tool that asks, and never from a text that an agent can write.
 const OWN_SERVER: &str = "tandra";
+
+/// The id of the dispatch, from the answer of our `dispatch_task`.
+fn dispatched(answer: &str) -> Option<ChatEvent> {
+    let answer: Value = serde_json::from_str(answer).ok()?;
+    Some(ChatEvent::Dispatched { id: answer["id"].as_i64()? })
+}
 
 /// A question for a permission. What cannot be described cannot be allowed.
 fn ask(

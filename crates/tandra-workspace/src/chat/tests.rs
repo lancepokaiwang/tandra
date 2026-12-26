@@ -1024,3 +1024,67 @@ fn antigravity_uses_the_tools_of_tandra_without_asking() {
     let never = request("call_mcp_tool", "tandra").replace("allow_once", "allow_always");
     assert_eq!(asked(&hear(&mut acp, &never)), (true, None));
 }
+
+const NONE: [i64; 0] = [];
+
+/// The dispatches that some events tell of.
+fn dispatched_in(out: &Out) -> Vec<i64> {
+    let id = |event: &ChatEvent| match event {
+        ChatEvent::Dispatched { id } => Some(*id),
+        _ => None,
+    };
+    out.events.iter().filter_map(id).collect()
+}
+
+#[test]
+fn claude_tells_which_work_it_has_dispatched() {
+    let call = |parent: &str, tool: &str, error: bool| {
+        format!(
+            r#"{{"type":"assistant","parent_tool_use_id":{parent},"message":{{"id":"m","content":[{{"type":"tool_use","id":"u","name":"{tool}","input":{{}}}}]}}}}
+{{"type":"user","parent_tool_use_id":{parent},"message":{{"content":[{{"type":"tool_result","tool_use_id":"u","is_error":{error},"content":[{{"type":"text","text":"{{\"id\":7,\"task_id\":3}}"}}]}}]}}}}"#
+        )
+    };
+    let dispatch = "mcp__tandra__dispatch_task";
+    let hear = |lines: &str| dispatched_in(&hear(&mut claude::Claude::default(), lines));
+    assert_eq!(hear(&call("null", dispatch, false)), [7]);
+    // A helper works for the same conversation.
+    assert_eq!(hear(&call("\"h\"", dispatch, false)), [7]);
+    assert_eq!(hear(&call("null", dispatch, true)), NONE);
+    assert_eq!(hear(&call("null", "mcp__tandra__create_task", false)), NONE);
+    assert_eq!(hear(&call("null", "mcp__other__dispatch_task", false)), NONE);
+}
+
+#[test]
+fn codex_tells_which_work_it_has_dispatched() {
+    let call = |server: &str, tool: &str, status: &str| {
+        format!(
+            r#"{{"method":"item/completed","params":{{"threadId":"t","item":{{"type":"mcpToolCall","id":"i","server":"{server}","tool":"{tool}","status":"{status}","arguments":{{}},"result":{{"content":[{{"type":"text","text":"{{\"id\":7}}"}}]}}}}}}}}"#
+        )
+    };
+    let mut codex = codex(None);
+    hear(&mut codex, THREAD);
+    let mut hear = |line: String| dispatched_in(&hear(&mut codex, &line));
+    assert_eq!(hear(call("tandra", "dispatch_task", "completed")), [7]);
+    assert_eq!(hear(call("tandra", "dispatch_task", "failed")), NONE);
+    assert_eq!(hear(call("tandra", "create_task", "completed")), NONE);
+    assert_eq!(hear(call("other", "dispatch_task", "completed")), NONE);
+}
+
+#[test]
+fn antigravity_tells_which_work_it_has_dispatched() {
+    let call = |server: &str, status: &str| {
+        format!(
+            r#"{{"method":"session/update","params":{{"update":{{"sessionUpdate":"tool_call","toolCallId":"c","name":"call_mcp_tool","status":"in_progress","rawInput":{{"ServerName":"{server}","ToolName":"dispatch_task"}}}}}}}}
+{{"method":"session/update","params":{{"update":{{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"{status}","content":[{{"type":"content","content":{{"type":"text","text":"{{\"id\":7}}"}}}}]}}}}}}"#
+        )
+    };
+    let mut new = acp(None);
+    hear(&mut new, r#"{"id":2,"result":{"sessionId":"s"}}"#);
+    assert_eq!(dispatched_in(&hear(&mut new, &call("tandra", "completed"))), [7]);
+    assert_eq!(dispatched_in(&hear(&mut new, &call("tandra", "failed"))), NONE);
+    assert_eq!(dispatched_in(&hear(&mut new, &call("other", "completed"))), NONE);
+    // What comes while a conversation loads was dispatched long ago.
+    let mut earlier = acp(Some("s"));
+    hear(&mut earlier, &call("tandra", "completed"));
+    assert_eq!(dispatched_in(&hear(&mut earlier, r#"{"id":2,"result":{}}"#)), NONE);
+}

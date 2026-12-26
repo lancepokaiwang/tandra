@@ -318,3 +318,32 @@ test.each(['chat_send', 'chat_open'])('a rejected %s fails with its text', async
   const { progress } = await working(command)
   expect(progress()).toEqual(failed(`${command} failed`))
 })
+
+const READY: ChatEvent = { type: 'ready', conversation: 'worker', model: null }
+
+test('the conversation of a run is noted once it is known', async () => {
+  const links: unknown[] = []
+  const app = await setUp({ dispatch_link: (link) => void links.push(link) })
+  app.say({ type: 'ready', conversation: null, model: null })
+  expect(links).toEqual([])
+  app.say(READY)
+  app.say({ type: 'working' })
+  await app.round()
+  expect(links).toEqual([{ projectId: 1, id: 40, attempt: 1, conversation: 'worker' }])
+})
+
+test('a conversation that could not be noted is tried again, and does not disturb the run', async () => {
+  let tries = 0
+  const app = await setUp({
+    dispatch_link: () => {
+      if (++tries === 1) throw new Error('database is locked')
+      return null
+    },
+  })
+  app.say(READY)
+  await app.round()
+  await app.round()
+  expect(tries).toBe(2)
+  expect(new Set(app.reports)).toEqual(new Set(['1 working']))
+  expect(app.errors).toEqual([])
+})

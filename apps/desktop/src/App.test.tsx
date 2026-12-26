@@ -52,6 +52,8 @@ beforeEach(() => {
     project_changes: () => ({ branch: 'main', changes: [] }),
     project_pulls: () => null,
     dispatch_claim: () => null,
+    dispatch_link: () => null,
+    dispatch_links: () => [],
     project_file: () => ({ kind: 'text', text: 'hello\nworld\n', truncated: false }),
   }
   mockIPC((command, args) => {

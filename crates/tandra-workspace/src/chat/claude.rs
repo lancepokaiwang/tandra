@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 
 use super::{
     Answer, ChatEvent, Choice, Grant, HelperKind, Kind, Named, OWN_SERVER, Out, PastHelper,
-    Question, Role, Setting, ToolState, Translator, ask, fields, join, news, output, plain,
-    proposals, shorten, string,
+    Question, Role, Setting, ToolState, Translator, ask, dispatched, fields, join, news, output,
+    plain, proposals, shorten, string,
 };
 
 #[derive(Default)]
@@ -39,6 +39,8 @@ pub struct Claude {
     listed: HashSet<String>,
     /// Those of them that the window knows and that still run.
     live: HashSet<String>,
+    /// Steps that dispatch a task, by their id.
+    dispatching: HashSet<String>,
     /// What each step does, by its id.
     titles: HashMap<String, String>,
     /// Where the output of a command in the background goes.
@@ -194,6 +196,24 @@ impl Claude {
             {
                 self.outputs.insert(task.clone(), path[..at + end.len()].into());
             }
+        }
+    }
+
+    /// Tells of work that was dispatched. A helper does that for the agent.
+    fn dispatches(&mut self, message: &Value, out: &mut Out) {
+        for block in message["message"]["content"].as_array().into_iter().flatten() {
+            if block["name"].as_str().and_then(own_tool) == Some("dispatch_task") {
+                self.dispatching.extend(string(&block["id"]));
+            }
+            let answered = block["tool_use_id"].as_str();
+            if !answered.is_some_and(|id| self.dispatching.remove(id)) || block["is_error"] == true
+            {
+                continue;
+            }
+            let texts = block["content"].as_array().into_iter().flatten();
+            let texts = texts.filter_map(|part| part["text"].as_str());
+            let mut answers = block["content"].as_str().into_iter().chain(texts);
+            out.events.extend(answers.find_map(dispatched));
         }
     }
 
@@ -357,6 +377,7 @@ impl Translator for Claude {
     }
 
     fn line(&mut self, message: &Value, out: &mut Out) {
+        self.dispatches(message, out);
         if message["parent_tool_use_id"].is_string() {
             self.inside(message, out);
             return;
