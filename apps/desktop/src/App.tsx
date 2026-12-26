@@ -55,7 +55,18 @@ export function App() {
     window.addEventListener('focus', seen)
     return () => window.removeEventListener('focus', seen)
   }, [selected])
-  const [runs, runner] = useDispatches(projects)
+  const load = useCallback(async () => {
+    const asked = ++version.current
+    try {
+      const list = await listProjects()
+      if (asked !== version.current) return
+      setProjects(list)
+      setListError(undefined)
+    } catch (e) {
+      if (asked === version.current) setListError(e)
+    }
+  }, [])
+  const [runs, runner] = useDispatches(projects, load)
   // Their projects are opened in the back, and stay open for the chats.
   useEffect(() => setVisited((ids) => [...new Set([...ids, ...runs.map((run) => run.project_id)])]), [runs])
   /** The task that was clicked in the overview. A new object for each click. */
@@ -85,22 +96,11 @@ export function App() {
   }
 
   useEffect(() => {
-    const load = async () => {
-      const asked = ++version.current
-      try {
-        const list = await listProjects()
-        if (asked !== version.current) return
-        setProjects(list)
-        setListError(undefined)
-      } catch (e) {
-        if (asked === version.current) setListError(e)
-      }
-    }
     load()
     // Projects can also be added on the command line.
     window.addEventListener('focus', load)
     return () => window.removeEventListener('focus', load)
-  }, [])
+  }, [load])
 
   const add = async () => {
     setActionError(undefined)

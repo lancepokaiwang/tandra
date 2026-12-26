@@ -2125,9 +2125,27 @@ test('a chat that cannot be opened fails the run once', async () => {
   expect(reports().filter((said) => said !== 'working')).toEqual(['failed: codex is not installed'])
 })
 
-test.each([['without its folder', 3], ['that is not in the list', 9]])('a run in a project %s fails', async (_, project_id) => {
+test('a run in a project that was added outside of the window loads the list and starts', async () => {
+  const { projects } = answers
+  const added = { id: 9, name: 'nine', path: 'C:\\nine', exists: true }
+  answers.projects = () => [...(projects!({}) as object[]), ...(sent('projects').length > 1 ? [added] : [])]
+  await running({ project_id: 9 })
+  await round()
+  await round()
+  expect(sent('projects')).toHaveLength(2)
+  expect(sent('chat_open')).toHaveLength(1)
+  expect(sent('chat_open')[0]).toMatchObject({ projectId: 9 })
+  expect(new Set(reports())).toEqual(new Set(['working']))
+})
+
+test.each([
+  ['without its folder', 3, 1],
+  ['that is not in the list', 9, 2],
+])('a run in a project %s fails once', async (_, project_id, loads) => {
   await running({ project_id })
   await round()
+  await round()
+  expect(sent('projects')).toHaveLength(loads)
   expect(reports()).toEqual(['failed: no_folder'])
   expect(sent('chat_open')).toEqual([])
 })
@@ -2203,12 +2221,24 @@ test('the reports of a run go out one after the other, and the last state wins',
   expect(reports()).toEqual(['working', 'rested'])
 })
 
-test('a run that fails while its agent goes on is stopped', async () => {
+test('a problem beside the turn leaves the run as it is', async () => {
   await running()
   await say(READY, { type: 'problem', error: 'not allowed' })
-  await settle()
-  expect(reports()).toEqual(['working', 'failed: not allowed'])
-  expect(sent('chat_interrupt')).toEqual([{ id: 1 }])
+  await round()
+  await say({ type: 'idle', error: null }, { type: 'problem', error: 'not allowed' })
+  await round()
+  expect([...new Set(reports())]).toEqual(['working', 'rested'])
+  expect(sent('chat_interrupt')).toEqual([])
+  expect(sent('dispatch_claim').at(-1)).toEqual({ held: [40] })
+})
+
+test('a run whose turn fails is reported once, and the helpers that go on are stopped', async () => {
+  await running()
+  await say(READY, { ...HELPER, can_stop: true }, { type: 'idle', error: 'limit reached' })
+  await round()
+  await round()
+  expect(reports()).toEqual(['working', 'failed: limit reached'])
+  expect(sent('chat_stop')).toEqual([{ id: 1, helper: 'h' }])
 })
 
 /** The task tab beside the chat of its run. */

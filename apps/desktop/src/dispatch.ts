@@ -21,7 +21,7 @@ function errorText(error: unknown): string {
 /** What the chat of a run says about the run. Without a state it was closed. */
 export function progressOf(state: ChatState | undefined): Progress {
   if (!state) return { state: 'failed', reason: 'closed' }
-  if (state.error !== undefined) return { state: 'failed', reason: errorText(state.error) }
+  if (state.failure !== undefined) return { state: 'failed', reason: errorText(state.failure) }
   if (state.closed) return { state: 'failed', reason: 'closed' }
   if (state.stopped) return { state: 'failed', reason: 'stopped' }
   if (state.asks.length > 0) return { state: 'asking' }
@@ -35,6 +35,8 @@ type Run = {
   claimed: Claimed
   /** Missing until the view of the project has started the chat. */
   place?: Place
+  /** Whether the list of projects was loaded again to find its project. */
+  search?: 'running' | 'over'
   /** Has failed for a reason that the chat does not know. Nothing changes that. */
   ending?: Progress
   /** The last progress that was sent, as JSON. */
@@ -55,7 +57,11 @@ export class Runner {
   private places = new Map<number, Place>()
   private claiming = false
 
-  constructor(private onRuns: (runs: Claimed[]) => void) {}
+  constructor(
+    private onRuns: (runs: Claimed[]) => void,
+    /** Loads `projects` again. */
+    private reload: () => Promise<void>,
+  ) {}
 
   /** Gives a function that ends it. */
   start() {
@@ -130,10 +136,23 @@ export class Runner {
   private progress(run: Run): Progress | undefined {
     if (run.ending) return run.ending
     if (run.place) return progressOf(run.place.chats.state(run.place.key))
-    const project = this.projects?.find(({ id }) => id === run.claimed.project_id)
+    const project = this.projectOf(run)
+    if (!project && run.search !== 'over') return undefined
     // Without its folder, no view would ever start the chat.
     if (!project?.exists) run.ending = { state: 'failed', reason: 'no_folder' }
     return run.ending
+  }
+
+  private projectOf = (run: Run) => this.projects?.find(({ id }) => id === run.claimed.project_id)
+
+  /**
+   * A project can have been added on the command line. The next round decides,
+   * when the window has had time to show the new list.
+   */
+  private async search(run: Run) {
+    run.search = 'running'
+    await this.reload()
+    run.search = 'over'
   }
 
   private holds = (run: Run) => this.held.get(run.claimed.id) === run
@@ -141,6 +160,7 @@ export class Runner {
   /** Joins the reports that are under way, which end with the latest state. */
   private report(run: Run): Promise<void> {
     if (run.sending) return run.sending
+    if (!run.place && !run.ending && !run.search && !this.projectOf(run)) this.search(run)
     if (!this.holds(run) || !this.progress(run)) return Promise.resolve()
     return (run.sending = this.send(run))
   }
@@ -207,9 +227,9 @@ export class Runner {
 }
 
 /** The runs of this window, and what looks after them. */
-export function useDispatches(projects: Project[] | undefined): [Claimed[], Runner] {
+export function useDispatches(projects: Project[] | undefined, reload: () => Promise<void>): [Claimed[], Runner] {
   const [runs, setRuns] = useState<Claimed[]>([])
-  const [runner] = useState(() => new Runner(setRuns))
+  const [runner] = useState(() => new Runner(setRuns, reload))
   useEffect(() => {
     runner.projects = projects
   }, [runner, projects])

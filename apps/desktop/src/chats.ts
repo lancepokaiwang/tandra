@@ -22,7 +22,10 @@ export type ChatState = {
   ready: boolean
   /** The tool has ended. */
   closed: boolean
+  /** The last problem, for the user. It need not have ended anything. */
   error: unknown
+  /** The error that has ended the last turn or the tool, until the next message. */
+  failure: unknown
   conversation: string | null
   settings: Setting[]
   /** What the user has written but not sent. */
@@ -69,6 +72,7 @@ export const START: ChatState = {
   ready: false,
   closed: false,
   error: undefined,
+  failure: undefined,
   conversation: null,
   settings: [],
   draft: '',
@@ -222,7 +226,7 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
         break
       case 'idle':
         rest()
-        state.error = event.error ?? undefined
+        state.error = state.failure = event.error ?? undefined
         break
       case 'closed':
         if (state.busy) takeBack()
@@ -235,7 +239,7 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
             : old,
         )
         state.closed = true
-        state.error = event.error ?? undefined
+        state.error = state.failure = event.error ?? undefined
     }
   }
   return state
@@ -297,6 +301,7 @@ export class Chats {
       undelivered: author === 'start' ? null : state.undelivered,
       offer: null,
       error: undefined,
+      failure: undefined,
       items: [...state.items, { kind: 'text', id, role: 'user', text }],
     }))
     entry.chat.send(text).catch((error) => {
@@ -331,7 +336,7 @@ export class Chats {
   prepare(key: string) {
     const entry = this.all.get(key)
     if (entry?.state.settings.length !== 0 || entry.state.closed) return
-    entry.chat.prepare().catch((error) => this.fail(key, entry.chat, error))
+    entry.chat.prepare().catch((error) => this.trouble(key, entry.chat, error))
   }
 
   /** The tool says afterwards what it has really become. */
@@ -340,12 +345,12 @@ export class Chats {
     if (!entry) return
     const settings = entry.state.settings.map((s) => (s.id === id ? { ...s, value } : s))
     this.change(key, (state) => ({ ...state, settings, error: undefined }))
-    entry.chat.set(id, value).catch((error) => this.fail(key, entry.chat, error))
+    entry.chat.set(id, value).catch((error) => this.trouble(key, entry.chat, error))
   }
 
   answer(key: string, ask: string, answer: Answer) {
     const entry = this.all.get(key)
-    entry?.chat.answer(ask, answer).catch((error) => this.fail(key, entry.chat, error))
+    entry?.chat.answer(ask, answer).catch((error) => this.trouble(key, entry.chat, error))
   }
 
   look(key: string, helper: string) {
@@ -361,7 +366,7 @@ export class Chats {
   interrupt(key: string) {
     const entry = this.all.get(key)
     this.change(key, (state) => ({ ...state, stopped: true }))
-    entry?.chat.interrupt().catch((error) => this.fail(key, entry.chat, error))
+    entry?.chat.interrupt().catch((error) => this.trouble(key, entry.chat, error, { busy: false, since: null }))
   }
 
   close(key: string): Promise<unknown> {
@@ -416,9 +421,15 @@ export class Chats {
 
   working = () => [...this.all.values()].filter(({ state }) => isWorking(state)).length
 
+  /** The message or the tool itself has failed, so there is no turn. */
   private fail(key: string, chat: Chat, error: unknown, closed = false) {
-    if (this.all.get(key)?.chat !== chat) return
-    this.change(key, (state) => ({ ...state, busy: false, since: null, closed: state.closed || closed, error }))
+    const closes = closed ? { closed } : {}
+    this.trouble(key, chat, error, { busy: false, since: null, failure: error, ...closes })
+  }
+
+  /** Something beside the turn has failed, which goes on. */
+  private trouble(key: string, chat: Chat, error: unknown, more: Partial<ChatState> = {}) {
+    if (this.all.get(key)?.chat === chat) this.change(key, (state) => ({ ...state, ...more, error }))
   }
 
   private change(key: string, next: (state: ChatState) => ChatState) {
