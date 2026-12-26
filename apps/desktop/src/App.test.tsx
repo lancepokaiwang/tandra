@@ -1518,6 +1518,73 @@ test('work whose dispatcher is deleted is listed below its task', async () => {
   expect(within(screen.getByRole('list', { name: '#21 Login API' })).getAllByRole('button')).toHaveLength(2)
 })
 
+const menuOf = async (name: string | RegExp) =>
+  userEvent.pointer({ keys: '[MouseRight]', target: await screen.findByRole('button', { name }) })
+const BOSS = /^Claude Code.*Plan the login/
+
+test('a conversation is deleted together with those that it has dispatched', async () => {
+  dispatchedChats()
+  answers.delete_conversation = () => null
+  await showChats()
+  await menuOf(BOSS)
+  await userEvent.click(await screen.findByRole('menuitem', { name: '刪除整組對話（3 個）…' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getAllByRole('listitem').map((one) => one.textContent)).toEqual([
+    'Plan the login',
+    expect.stringMatching(/執行 #21 Login API/),
+    expect.stringMatching(/驗收 #21 Login API/),
+  ])
+  expect(dialog.getByText(/Claude Code 的對話檔案會移到資源回收筒/)).toBeTruthy()
+  expect(dialog.getByText(/Codex 會永久刪除/)).toBeTruthy()
+  expect(deleted()).toEqual([])
+  await userEvent.click(dialog.getByRole('button', { name: '刪除' }))
+  await waitFor(() => expect(deleted().map(({ id }) => id)).toEqual(['review', 'work', 'boss']))
+  await waitFor(() => expect(screen.queryByText('Plan the login')).toBeNull())
+  // What does not belong to it stays.
+  expect(screen.getByRole('button', { name: /Fonts/ })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /#21/ })).toBeNull()
+})
+
+test('the group of a task is deleted from its own menu, except for what only its app can delete', async () => {
+  dispatchedChats()
+  answers.project_conversations = () => [
+    { tool: 'codex', conversations: [chat('codex', 'work', 'Take over task…', 2000)], error: null },
+    { tool: 'claude', conversations: [{ ...chat('claude', 'review', 'Review the…', 3000), resumable: false }], error: null },
+  ]
+  answers.delete_conversation = () => null
+  await showChats()
+  await menuOf('#21 Login API')
+  await userEvent.click(await screen.findByRole('menuitem', { name: '刪除整組對話（1 個）…' }))
+  expect(await screen.findByText(/另外 1 個只能在原本的應用程式裡刪除/)).toBeTruthy()
+  await userEvent.click(screen.getByRole('button', { name: '刪除' }))
+  await waitFor(() => expect(deleted().map(({ id }) => id)).toEqual(['work']))
+})
+
+test('a group in which an agent still works cannot be deleted at once', async () => {
+  dispatchedChats()
+  answers.agents = () => [agent({ tool: 'codex', id: 'work', state: 'busy' })]
+  await showChats()
+  await screen.findByRole('button', { name: /執行 #21/ })
+  await menuOf(BOSS)
+  const item = await screen.findByRole<HTMLButtonElement>('menuitem', { name: '刪除整組對話（還有對話在執行）' })
+  expect(item.disabled).toBe(true)
+})
+
+test('when one of a group cannot be deleted, its dispatcher stays', async () => {
+  dispatchedChats()
+  answers.delete_conversation = ({ id }) => {
+    if (id === 'work') throw { code: 'delete', detail: 'busy' }
+    return null
+  }
+  await showChats()
+  await menuOf(BOSS)
+  await userEvent.click(await screen.findByRole('menuitem', { name: /刪除整組/ }))
+  await userEvent.click(await screen.findByRole('button', { name: '刪除' }))
+  expect((await screen.findByRole('alert')).textContent).toMatch(/無法刪除.*busy/)
+  expect(deleted().map(({ id }) => id)).toEqual(['review', 'work'])
+  expect(within(below('Plan the login')!).getAllByRole('button')).toHaveLength(1)
+})
+
 test('the menu of a dispatched conversation is its own', async () => {
   dispatchedChats()
   await showChats()

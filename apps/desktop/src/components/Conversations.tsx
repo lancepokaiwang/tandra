@@ -22,6 +22,15 @@ const DEEPEST = 3
 const toolOf = (node: Node): Subscription | undefined =>
   node.type === 'conversation' ? node.conversation.tool : node.children[0] && toolOf(node.children[0])
 
+/** A conversation that the user may want to delete, and how the list calls it. */
+export type Doomed = { conversation: Conversation; name: string }
+
+/** The conversations of a group. Those that were dispatched come before their dispatcher. */
+const within = (node: Node): (Node & { type: 'conversation' })[] => [
+  ...node.children.flatMap(within),
+  ...(node.type === 'conversation' ? [node] : []),
+]
+
 /** Past conversations of one project. Reads them only while it is on screen. */
 export function Conversations(props: {
   projectId: number
@@ -43,8 +52,8 @@ export function Conversations(props: {
   isOpen: (conversation: Conversation) => boolean
   onOpen: (conversation: Conversation) => void
   onResume: (conversation: Conversation) => void
-  /** Asks first. */
-  onDelete: (conversation: Conversation) => void
+  /** Asks first. They are deleted in this order. `kept` counts those of the group that only their own app can delete. */
+  onDelete: (doomed: Doomed[], kept: number) => void
   onOrder: (order: ConversationOrder) => void
 }) {
   const t = useTexts()
@@ -70,7 +79,26 @@ export function Conversations(props: {
   const tree = buildTree(all, links ?? [])
   const failed = tools?.filter((tool) => tool.error !== null) ?? []
   const canOpen = (c: Conversation) => props.exists || !c.resumable || props.isOpen(c)
-  const menu = (e: MouseEvent, c: Conversation) =>
+  const nameOf = ({ conversation: c, link }: Node & { type: 'conversation' }) =>
+    link ? `${t.jobs[link.kind](link.task_id)} ${link.title}` : (c.title ?? t.untitled)
+  const deleteGroup = (node: Node) => {
+    const group = within(node)
+    const doomed = group.filter(({ conversation: c }) => c.resumable)
+    // Nobody should end the work of an agent without a look at it.
+    const busy = group.some(({ conversation: c }) => (stateOf(c) ?? 'idle') !== 'idle')
+    return {
+      label: busy ? t.deleteGroupBusy : t.deleteGroup(doomed.length),
+      icon: 'clear' as const,
+      disabled: busy || doomed.length === 0,
+      run: () =>
+        props.onDelete(
+          doomed.map((one) => ({ conversation: one.conversation, name: nameOf(one) })),
+          group.length - doomed.length,
+        ),
+    }
+  }
+  const menu = (e: MouseEvent, node: Node & { type: 'conversation' }) => {
+    const c = node.conversation
     openMenu(e, [
       { label: t.openChat, icon: 'chat', disabled: !canOpen(c), run: () => props.onOpen(c) },
       { label: t.resume, icon: c.tool, disabled: !c.resumable || !props.exists, run: () => props.onResume(c) },
@@ -81,8 +109,10 @@ export function Conversations(props: {
         disabled: !c.resumable,
         run: () => copyText(resumeCommand(c)),
       },
-      { label: t.deleteItem, icon: 'clear', disabled: !c.resumable, run: () => props.onDelete(c) },
+      { label: t.deleteItem, icon: 'clear', disabled: !c.resumable, run: () => props.onDelete([{ conversation: c, name: c.title ?? t.untitled }], 0) },
+      ...(node.children.length > 0 ? [deleteGroup(node)] : []),
     ])
+  }
   const stateOf = (c: Conversation) => props.agents.find((a) => a.tool === c.tool && a.id === c.id)?.state
   /** Whether something below it waits for the user. */
   const waits = (node: Node): boolean =>
@@ -106,14 +136,14 @@ export function Conversations(props: {
     return (
       <li key={node.key}>
         {node.type === 'task' ? (
-          <button className="row folder" title={label} {...fold}>
+          <button className="row folder" title={label} {...fold} onContextMenu={(e) => openMenu(e, [deleteGroup(node)])}>
             {arrow}
             <Icon name="task" size={13} />
             <span className="name">{label}</span>
             {hides && <AgentState state="waiting" />}
           </button>
         ) : (
-          <div className="twig" onContextMenu={(e) => menu(e, node.conversation)}>
+          <div className="twig" onContextMenu={(e) => menu(e, node)}>
             {node.children.length > 0 && (
               <button className="folder ghost" aria-label={label} title={label} {...fold}>
                 {arrow}
@@ -205,13 +235,17 @@ export function ImportFirst({ conversation: c }: { conversation: Conversation })
 }
 
 export function DeleteDialog(props: {
-  conversation: Conversation
+  doomed: Doomed[]
+  /** How many more of the group stay. */
+  kept: number
   onDelete: () => void
   onClose: () => void
 }) {
   const t = useTexts()
   const dialog = useRef<HTMLDialogElement>(null)
-  const { conversation: c } = props
+  const { doomed, kept } = props
+  const many = doomed.length > 1
+  const tools = [...new Set(doomed.map(({ conversation }) => conversation.tool))]
   // The browser gives the focus back only when the dialog itself closes.
   const close = () => dialog.current?.close()
   useEffect(() => dialog.current?.showModal(), [])
@@ -224,12 +258,26 @@ export function DeleteDialog(props: {
       onClick={(e) => e.target === e.currentTarget && close()}
     >
       <div className="settings-body">
-        <h2 id="delete-title">{t.deleteTitle}</h2>
-        <p className="what-goes">
-          <Icon name={c.tool} />
-          {c.title ?? t.untitled}
-        </p>
-        <p>{c.tool === 'claude' ? t.deleteToBin : t.deleteForGood(t.programs[c.tool])}</p>
+        <h2 id="delete-title">{many ? t.deleteManyTitle(doomed.length) : t.deleteTitle}</h2>
+        <ul className="all-that-goes">
+          {/* The dispatcher is the last to go, but the first in the list on the screen. */}
+          {[...doomed].reverse().map(({ conversation: c, name }) => (
+            <li key={`${c.tool} ${c.id}`} className="what-goes">
+              <Icon name={c.tool} />
+              {name}
+            </li>
+          ))}
+        </ul>
+        {tools.map((tool) => (
+          <p key={tool}>
+            {tool !== 'claude'
+              ? t.deleteForGood(t.programs[tool])
+              : tools.length > 1
+                ? t.deleteToBinOf(t.programs[tool])
+                : t.deleteToBin}
+          </p>
+        ))}
+        {kept > 0 && <p>{t.deleteKept(kept)}</p>}
         <p>{t.deleteClosed}</p>
         <footer>
           <button autoFocus onClick={close}>
