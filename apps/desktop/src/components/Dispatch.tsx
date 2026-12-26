@@ -71,7 +71,8 @@ export function DispatchView(props: {
     const last = other?.latest_dispatch
     const met = other?.status === 'done' && (!last || neverRan(last) || last.accepted === true)
     const name = other ? `#${id} ${other.title}` : `#${id}`
-    return { id, text: met ? name : t.unmet(name) }
+    const unmet = other?.status === 'done' ? t.unaccepted : t.unmet
+    return { id, text: met ? name : unmet(name) }
   })
   const reason = d.reason && reasonText(d.reason, t)
   const result =

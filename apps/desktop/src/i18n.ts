@@ -18,6 +18,8 @@ const en = {
   reviewedBy: 'Reviewed by',
   dependsOn: 'Waits for',
   unmet: (name: string) => `${name} (not finished)`,
+  /** It is done, but its dispatched work has not passed yet. */
+  unaccepted: (name: string) => `${name} (not accepted)`,
   reason: 'Reason',
   attempts: 'Runs',
   attempt: (n: number) => `Run ${n}`,
@@ -27,7 +29,7 @@ const en = {
   notReviewed: 'Not reviewed yet',
   reviewing: (state: string) => `Review: ${state}`,
   dispatchStatuses: {
-    pending: 'Needs your permission',
+    pending: 'Needs permission',
     queued: 'Queued',
     running: 'Running',
     waiting: 'Waiting for you',
@@ -387,6 +389,7 @@ const zhTW: Texts = {
   reviewedBy: '驗收者',
   dependsOn: '依賴任務',
   unmet: (name) => `${name}（未完成）`,
+  unaccepted: (name) => `${name}（未通過）`,
   reason: '原因',
   attempts: '次數',
   attempt: (n) => `第 ${n} 次`,

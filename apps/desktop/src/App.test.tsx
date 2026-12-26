@@ -1689,19 +1689,22 @@ test.each([
 })
 
 test('a dispatch says why it stopped, what it waits for and how often it has run', () => {
-  const shown = taskWith(dispatched({ status: 'failed', reason: 'stopped', attempts: 2, depends_on: [8, 9, 10] }))
+  const shown = taskWith(dispatched({ status: 'failed', reason: 'stopped', attempts: 2, depends_on: [8, 9, 10, 11] }))
   const tasks = [
     shown,
     taskWith(dispatched({ status: 'finished' }), { id: 8, title: 'Schema', status: 'done' }),
     taskWith(null, { id: 9, title: 'Docs', status: 'done' }),
     // Cancelled before it ever ran, which the core does not count.
     taskWith(dispatched({ status: 'cancelled' }), { id: 10, title: 'Icons', status: 'done' }),
+    taskWith(null, { id: 11, title: 'Tests' }),
   ]
   showDispatch(shown, { tasks })
   const text = screen.getByRole('region', { name: '派工' }).textContent
   expect(text).toContain('已停止。')
   expect(text).toContain('第 2 次')
-  expect(text).toContain('#8 Schema（未完成）')
+  // Done, but its work has not passed: it is not "unfinished".
+  expect(text).toContain('#8 Schema（未通過）')
+  expect(text).toContain('#11 Tests（未完成）')
   expect(text).toContain('#9 Docs')
   expect(text).not.toContain('#9 Docs（未完成）')
   expect(text).toContain('#10 Icons')
