@@ -52,6 +52,8 @@ beforeEach(() => {
     project_changes: () => ({ branch: 'main', changes: [] }),
     project_pulls: () => null,
     dispatch_claim: () => null,
+    dispatch_link: () => null,
+    dispatch_links: () => [],
     project_file: () => ({ kind: 'text', text: 'hello\nworld\n', truncated: false }),
   }
   mockIPC((command, args) => {
@@ -1365,6 +1367,145 @@ test('model, effort and permissions can be chosen', async () => {
   expect(screen.getByRole('alert').textContent).toContain('not allowed')
 })
 
+const choice = (kind: string, value: string, ...others: string[]) => ({
+  id: kind,
+  kind,
+  value,
+  options: [value, ...others].map((v) => ({ value: v, name: v.toUpperCase() })),
+})
+const wishes = () => sent('chat_open').map((chat) => chat.wishes)
+const AUTO = { kind: 'mode', value: 'auto' }
+
+test('a new chat starts in auto mode with the model and the effort that the user chose last', async () => {
+  render(<App />)
+  await newChat()
+  await say(READY, { type: 'settings', settings: [choice('model', 'big', 'small'), choice('effort', 'high', 'low'), choice('mode', 'ask', 'plan')] })
+  await userEvent.selectOptions(await screen.findByLabelText('模型'), 'SMALL')
+  await userEvent.selectOptions(screen.getByLabelText('思考強度'), '低')
+  await userEvent.selectOptions(screen.getByLabelText('權限'), 'plan')
+  const again = async (tool: string) => {
+    await userEvent.click(screen.getByRole('button', { name: '新對話' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: `與 ${tool} 的新對話` }))
+  }
+  await again('Codex')
+  await again('Claude Code')
+  await waitFor(() => expect(wishes()).toHaveLength(3))
+  expect(wishes()).toEqual([
+    [AUTO],
+    [{ kind: 'model', value: 'small' }, { kind: 'effort', value: 'low' }, AUTO],
+    // Each tool has models of its own.
+    [AUTO],
+  ])
+})
+
+test('what the tool changes by itself is not remembered', async () => {
+  render(<App />)
+  await newChat()
+  await say(READY, { type: 'settings', settings: [choice('model', 'big', 'small')] })
+  await say({ type: 'settings', settings: [choice('model', 'small', 'big')] })
+  await userEvent.click(screen.getByRole('button', { name: '新對話' }))
+  await userEvent.click(await screen.findByRole('menuitem', { name: '與 Codex 的新對話' }))
+  await waitFor(() => expect(wishes()).toEqual([[AUTO], [AUTO]]))
+})
+
+test('saved choices for new chats that make no sense are left out', async () => {
+  localStorage.setItem('tandra.settings', JSON.stringify({ chatDefaults: { codex: { model: 5, effort: 'low' }, shell: { model: 'x' } } }))
+  render(<App />)
+  await newChat()
+  await waitFor(() => expect(wishes()).toEqual([[{ kind: 'effort', value: 'low' }, AUTO]]))
+})
+
+test('an earlier conversation keeps its settings', async () => {
+  answers.project_conversations = oneChat('claude')
+  render(<App />)
+  await openProject('one')
+  await click('對話')
+  await click(/Fix it/)
+  await waitFor(() => expect(wishes()).toEqual([[]]))
+})
+
+/** One conversation of Claude Code has dispatched work to Codex, and reviews it in another one. */
+const dispatchedChats = () => {
+  answers.project_conversations = () => [
+    { tool: 'claude', conversations: [chat('claude', 'boss', 'Plan the login', 1000), chat('claude', 'review', 'Review the…', 3000)], error: null },
+    { tool: 'codex', conversations: [chat('codex', 'work', 'Take over task…', 2000), chat('codex', 'alone', 'Fonts', 2500)], error: null },
+  ]
+  const link = { dispatch_id: 1, task_id: 21, title: 'Login API', parent: { agent: 'claude-code', conversation: 'boss' } }
+  answers.dispatch_links = () => [
+    { ...link, kind: 'work', agent: 'codex', conversation: 'work' },
+    { ...link, kind: 'review', agent: 'claude-code', conversation: 'review' },
+  ]
+}
+const showChats = async () => {
+  render(<App />)
+  await openProject('one')
+  await click('對話')
+}
+const below = (name: string) => screen.queryByRole('list', { name: `「${name}」派出的對話` })
+
+test('dispatched conversations are below the one that dispatched them, and fold away', async () => {
+  dispatchedChats()
+  await showChats()
+  await screen.findByText('Plan the login')
+  const rows = within(below('Plan the login')!).getAllByRole('button')
+  expect(rows.map((row) => row.textContent)).toEqual([
+    expect.stringMatching(/驗收 #21.*Login API/),
+    expect.stringMatching(/執行 #21.*Login API/),
+  ])
+  const fold = screen.getByRole('button', { name: '「Plan the login」派出的對話' })
+  expect(fold.getAttribute('aria-expanded')).toBe('true')
+  await userEvent.click(fold)
+  expect(fold.getAttribute('aria-expanded')).toBe('false')
+  expect(below('Plan the login')).toBeNull()
+  // It stays that way while another list is shown.
+  await click('檔案')
+  await click('對話')
+  await screen.findByText('Plan the login')
+  expect(below('Plan the login')).toBeNull()
+  await click('「Plan the login」派出的對話')
+  await userEvent.click(within(below('Plan the login')!).getByRole('button', { name: /執行 #21/ }))
+  await waitFor(() => expect(sent('chat_open')).toMatchObject([{ tool: 'codex', resume: 'work' }]))
+})
+
+test('grouped by tool, dispatched conversations stay with the one that dispatched them', async () => {
+  dispatchedChats()
+  await showChats()
+  await click('依平台')
+  expect(within(screen.getByRole('list', { name: 'Codex' })).getAllByRole('button')).toHaveLength(1)
+  expect(within(screen.getByRole('list', { name: 'Claude Code' })).getByRole('button', { name: /執行 #21/ })).toBeTruthy()
+})
+
+test('work whose dispatcher is deleted is listed below its task', async () => {
+  dispatchedChats()
+  answers.delete_conversation = () => null
+  await showChats()
+  await userEvent.pointer({ keys: '[MouseRight]', target: await screen.findByRole('button', { name: /^Claude Code.*Plan the login/ }) })
+  await userEvent.click(await screen.findByRole('menuitem', { name: '刪除…' }))
+  await userEvent.click(await screen.findByRole('button', { name: '刪除' }))
+  const task = await screen.findByRole('button', { name: '#21 Login API' })
+  expect(task.getAttribute('aria-expanded')).toBe('true')
+  expect(within(screen.getByRole('list', { name: '#21 Login API' })).getAllByRole('button')).toHaveLength(2)
+})
+
+test('the menu of a dispatched conversation is its own', async () => {
+  dispatchedChats()
+  await showChats()
+  await userEvent.pointer({ keys: '[MouseRight]', target: await screen.findByRole('button', { name: /執行 #21/ }) })
+  await userEvent.click(await screen.findByRole('menuitem', { name: '開啟對話' }))
+  await waitFor(() => expect(sent('chat_open')).toMatchObject([{ resume: 'work' }]))
+})
+
+test('without the records of dispatches the conversations are listed as they are', async () => {
+  dispatchedChats()
+  answers.dispatch_links = () => {
+    throw { code: 'db', detail: 'locked' }
+  }
+  await showChats()
+  await screen.findByText('Plan the login')
+  expect(screen.getAllByRole('button', { name: /Plan the login|Review the|Take over|Fonts/ })).toHaveLength(4)
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
 test('the colors can be chosen, and stay that way', async () => {
   const { unmount } = render(<App />)
   await click('設定')
@@ -1575,6 +1716,43 @@ test('a chat that asks something shows in the sidebar at once', async () => {
   await waitFor(() => expect(place()).toContain('執行中'))
   await say({ type: 'ask', id: 'q', helper: null, title: 'command', detail: 'rm x', choices: ['allow', 'deny'], always: [], questions: [] })
   await waitFor(() => expect(place()).toContain('等你回覆'))
+})
+
+test('a question in the text shows wherever the chat is listed, until the user answers', async () => {
+  answers.project_conversations = oneChat('codex')
+  render(<App />)
+  await newChat()
+  await say(READY)
+  await userEvent.type(await composer(), 'go{Enter}')
+  await say({ type: 'text', id: 'a', role: 'agent', text: '要用 A 還是 B？', append: false }, { type: 'idle', error: null })
+  await click('對話')
+  const nav = () => within(screen.getByRole('navigation')).getByRole('button', { name: /^one/ }).textContent
+  const row = async () => (await screen.findByRole('button', { name: /Fix it/ })).textContent
+  const tab = () => screen.getByRole('tab').textContent
+  const WAITS = '等你回覆'
+  await waitFor(() => expect(nav()).toContain(WAITS))
+  expect([await row(), tab()]).toEqual([expect.stringContaining(WAITS), expect.stringContaining(WAITS)])
+  await userEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: /^總覽/ }))
+  const panel = within(await screen.findByRole('region', { name: 'AI 狀態' }))
+  await userEvent.click(await panel.findByRole('button', { name: new RegExp(WAITS) }))
+  // Looking at it is not an answer.
+  expect(nav()).toContain(WAITS)
+  await userEvent.type(await composer(), 'A{Enter}')
+  await waitFor(() => expect(nav()).not.toContain(WAITS))
+  expect(await row()).not.toContain(WAITS)
+  expect(tab()).not.toContain(WAITS)
+})
+
+test('a group that is folded away shows that something in it waits', async () => {
+  dispatchedChats()
+  answers.agents = () => [agent({ tool: 'codex', id: 'work' })]
+  await showChats()
+  const fold = await screen.findByRole('button', { name: /「Plan the login」派出的對話/ })
+  const boss = () => screen.getByRole('button', { name: /^Claude Code.*Plan the login/ }).textContent
+  await waitFor(() => expect(screen.getByRole('button', { name: /執行 #21/ }).textContent).toContain('等你回覆'))
+  expect(boss()).not.toContain('等你回覆')
+  await userEvent.click(fold)
+  expect(boss()).toContain('等你回覆')
 })
 
 test('a task is handed to another agent with one click', async () => {
@@ -2382,7 +2560,7 @@ test('a claimed task starts one chat in a project that was never opened, which s
   fireEvent.focus(window)
   await round()
   expect(sent('chat_open')).toHaveLength(1)
-  expect(sent('chat_open')[0]).toMatchObject({ projectId: 2, tool: 'codex', resume: null })
+  expect(sent('chat_open')[0]).toMatchObject({ projectId: 2, tool: 'codex', resume: null, wishes: [AUTO] })
   expect(messages()).toHaveLength(1)
   expect(messages()[0]).toContain('Take over task #7 "Fix it"')
   expect(messages()[0]).not.toContain('earlier run')

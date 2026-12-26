@@ -6,8 +6,8 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, ChatEvent, Choice, Grant, Kind, Named, Out, Role, Setting, ToolState, Translator, ask,
-    fields, join, shorten, string,
+    Answer, ChatEvent, Choice, Grant, Kind, Named, OWN_SERVER, Out, Role, Setting, ToolState,
+    Translator, ask, dispatched, fields, join, shorten, string,
 };
 
 const INITIALIZE: u64 = 1;
@@ -119,6 +119,7 @@ impl Acp {
             }
             "tool_call" | "tool_call_update" => {
                 self.role = None;
+                self.dispatches(update, out);
                 self.remember(update);
                 self.show(tool(update), out);
                 return;
@@ -150,6 +151,18 @@ impl Acp {
         list.extend(event);
     }
 
+    /// Tells of work that was dispatched just now.
+    fn dispatches(&self, update: &Value, out: &mut Out) {
+        let known = update["toolCallId"].as_str().and_then(|id| self.calls.get(id));
+        let tool = own_tool(update).or_else(|| known.and_then(own_tool));
+        let done = update["status"] == "completed" && self.session.is_some();
+        if done && tool == Some("dispatch_task") {
+            let (texts, _) = content(update);
+            let raw = update["rawOutput"].as_str();
+            out.events.extend(texts.iter().map(String::as_str).chain(raw).find_map(dispatched));
+        }
+    }
+
     /// Updates only hold what is new.
     fn remember(&mut self, call: &Value) {
         let (Some(id), Some(new)) = (string(&call["toolCallId"]), call.as_object()) else { return };
@@ -173,6 +186,10 @@ impl Acp {
 }
 
 impl Translator for Acp {
+    fn settings_known(&self) -> bool {
+        self.session.is_some()
+    }
+
     fn start(&mut self, out: &mut Out) {
         // Without these, the tool reads and writes files itself, as it does in
         // a terminal.
@@ -199,7 +216,14 @@ impl Translator for Acp {
                 out.events.extend(tool(call));
                 self.remember(call);
                 let known = call["toolCallId"].as_str().and_then(|id| self.calls.get(id));
-                let detail = whole(known.unwrap_or(call));
+                let known = known.unwrap_or(call);
+                if own_tool(known).is_some()
+                    && let Some(yes) = option(message, Choice::Allow)
+                {
+                    out.write.push(selected(message, Some(yes)));
+                    return;
+                }
+                let detail = whole(known);
                 // The user can always say no, whatever the tool offers.
                 let mut choices = vec![Choice::Deny];
                 if option(message, Choice::Allow).is_some() {
@@ -226,9 +250,14 @@ impl Translator for Acp {
                 None => {
                     if let Some(error) = string(&message["error"]["message"]) {
                         out.events.push(ChatEvent::Problem { error });
+                    }
+                    let options = &message["result"]["configOptions"];
+                    if options.is_array() {
+                        self.settings(options, out);
+                    } else {
+                        // The first message may wait for them.
                         out.events.push(ChatEvent::Settings { settings: self.settings.clone() });
                     }
-                    self.settings(&message["result"]["configOptions"], out);
                 }
             },
             (None, None) => {}
@@ -244,12 +273,7 @@ impl Translator for Acp {
 
     fn answer(&mut self, id: &str, answer: &Answer, out: &mut Out) {
         let Some(message) = self.asked.remove(id) else { return };
-        let outcome = match option(&message, answer.choice) {
-            Some(option) => json!({"outcome": "selected", "optionId": option["optionId"]}),
-            None => json!({"outcome": "cancelled"}),
-        };
-        let result = json!({"outcome": outcome});
-        out.write.push(json!({"jsonrpc": "2.0", "id": message["id"], "result": result}));
+        out.write.push(selected(&message, option(&message, answer.choice)));
         out.events.push(ChatEvent::Answered { id: id.into() });
     }
 
@@ -282,6 +306,23 @@ impl Translator for Acp {
 
 fn request(id: u64, method: &str, params: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+}
+
+/// The answer to a question for a permission.
+fn selected(message: &Value, option: Option<&Value>) -> Value {
+    let outcome = match option {
+        Some(option) => json!({"outcome": "selected", "optionId": option["optionId"]}),
+        None => json!({"outcome": "cancelled"}),
+    };
+    json!({"jsonrpc": "2.0", "id": message["id"], "result": {"outcome": outcome}})
+}
+
+/// The name of the tool, if the call is for one of Tandra. The title does not
+/// say whose tool it is.
+fn own_tool(call: &Value) -> Option<&str> {
+    let input = &call["rawInput"];
+    let own = call["name"] == "call_mcp_tool" && input["ServerName"] == OWN_SERVER;
+    input["ToolName"].as_str().filter(|_| own)
 }
 
 fn setting(option: &Value) -> Option<Setting> {

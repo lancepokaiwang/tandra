@@ -6,11 +6,14 @@ import {
   type ChatEvent,
   type ChatText,
   type ChatTool,
+  linkDispatch,
   openChat,
   type Setting,
   type Subscription,
   type Task,
+  type Wish,
 } from './api'
+import { asksInText } from './question'
 
 export type Item = ({ kind: 'text' } & ChatText) | ({ kind: 'tool' } & ChatTool)
 
@@ -39,6 +42,10 @@ export type ChatState = {
   author: Author
   /** A task that this chat should have taken over, but the tool never got it. */
   undelivered: string | null
+  /** The last turn has ended with a question in the text. */
+  asking: boolean
+  /** The run of this chat rests, but has no result. */
+  stuck: boolean
   /** New handoffs of which nobody knows whether this chat has written them. */
   offer: Offer | null
 }
@@ -83,6 +90,8 @@ export const START: ChatState = {
   stopped: false,
   author: 'user',
   undelivered: null,
+  asking: false,
+  stuck: false,
   offer: null,
 }
 
@@ -100,6 +109,16 @@ const UNKNOWN: Helper = {
 }
 
 export const isWorking = (state: ChatState) => state.busy || running(state).length > 0
+
+/** Whether nothing goes on before the user has said something. */
+export const needsUser = (state: ChatState) =>
+  state.asks.length > 0 || state.offer !== null || (!state.closed && (state.asking || state.stuck))
+
+/** What the agent has said last, unless the user has written since. */
+function lastWords(items: Item[]): string {
+  const last = items.findLast((item) => item.kind === 'text' && item.role !== 'thought')
+  return last?.kind === 'text' && last.role === 'agent' ? last.text : ''
+}
 
 export const running = (state: ChatState) => state.helpers.filter((helper) => helper.state === 'running')
 
@@ -155,6 +174,7 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
         break
       case 'working':
         state.busy = true
+        state.asking = state.stuck = false
         state.since ??= Date.now()
         break
       case 'text': {
@@ -227,6 +247,8 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
         takeBack()
         break
       case 'idle':
+        // What an earlier conversation has said was not said now.
+        if (state.busy) state.asking = !event.error && !state.stopped && asksInText(lastWords(items))
         rest()
         state.error = state.failure = event.error ?? undefined
         break
@@ -255,6 +277,21 @@ type Entry = {
   ended?: boolean
 }
 
+/** What the user has chosen last in a chat with a tool. */
+export type Chosen = Partial<Record<'model' | 'effort', string>>
+
+export type Memory = {
+  chosen: (tool: Subscription) => Chosen
+  choose: (tool: Subscription, chosen: Chosen) => void
+}
+
+/** What a model offers depends on it, so it comes first. */
+const wishesOf = ({ model, effort }: Chosen): Wish[] => [
+  ...(model === undefined ? [] : [{ kind: 'model' as const, value: model }]),
+  ...(effort === undefined ? [] : [{ kind: 'effort' as const, value: effort }]),
+  { kind: 'mode', value: 'auto' },
+]
+
 /**
  * The chats of one project. They live outside of the views, because the same
  * one can be seen on both sides, and goes on while another tab is in front.
@@ -266,7 +303,10 @@ export class Chats {
   private listeners = new Set<() => void>()
   private sent = 0
 
-  constructor(private projectId: number) {}
+  constructor(
+    private projectId: number,
+    private memory: Memory = { chosen: () => ({}), choose: () => {} },
+  ) {}
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener)
@@ -281,12 +321,27 @@ export class Chats {
   /** Does nothing if it is open already. */
   open(key: string, tool: Subscription, resume: string | null) {
     if (this.all.has(key)) return
-    const chat = openChat(this.projectId, tool, resume, (events) => {
-      if (this.isOpen(key, chat)) this.change(key, (state) => reduce(state, events))
+    // An earlier conversation keeps what it had.
+    const wishes = resume === null ? wishesOf(this.memory.chosen(tool)) : []
+    const chat = openChat(this.projectId, tool, resume, wishes, (events) => {
+      if (!this.isOpen(key, chat)) return
+      this.change(key, (state) => reduce(state, events))
+      this.note(key, events)
     })
     this.all.set(key, { tool, chat, state: { ...START, conversation: resume } })
     this.tell()
     chat.opened.catch((error) => this.fail(key, chat, error, true))
+  }
+
+  /** The work that a chat has dispatched is listed below it. */
+  private note(key: string, events: ChatEvent[]) {
+    const conversation = this.state(key)?.conversation
+    if (!conversation) return
+    for (const event of events) {
+      if (event.type !== 'dispatched') continue
+      // Without this, the work is listed below its task.
+      linkDispatch(this.projectId, event.id, 0, conversation).catch(() => {})
+    }
   }
 
   /** Starts the tool again, with the conversation as it was. */
@@ -312,6 +367,8 @@ export class Chats {
       stopped: false,
       author,
       undelivered: author === 'start' ? null : state.undelivered,
+      asking: false,
+      stuck: false,
       offer: null,
       error: undefined,
       failure: undefined,
@@ -328,6 +385,11 @@ export class Chats {
   deliver(key: string) {
     const text = this.state(key)?.undelivered
     if (text) this.send(key, text, 'start')
+  }
+
+  /** Says whether the run of a chat rests without a result. */
+  setStuck(key: string, stuck: boolean) {
+    if (this.state(key)?.stuck !== stuck) this.change(key, (state) => ({ ...state, stuck }))
   }
 
   /** Lets the user say which handoff is meant. */
@@ -357,6 +419,11 @@ export class Chats {
     const entry = this.all.get(key)
     if (!entry) return
     const settings = entry.state.settings.map((s) => (s.id === id ? { ...s, value } : s))
+    const kind = settings.find((s) => s.id === id)?.kind
+    // Every new chat starts with the same mode.
+    if (kind === 'model' || kind === 'effort') {
+      this.memory.choose(entry.tool, { ...this.memory.chosen(entry.tool), [kind]: value })
+    }
     this.change(key, (state) => ({ ...state, settings, error: undefined }))
     entry.chat.set(id, value).catch((error) => this.trouble(key, entry.chat, error))
   }
@@ -438,7 +505,7 @@ export class Chats {
       [...this.all].map(([chat, { tool, state }]): Local => ({
         tool,
         id: state.conversation,
-        state: state.asks.length > 0 || state.offer ? 'waiting' : isWorking(state) ? 'busy' : 'idle',
+        state: needsUser(state) ? 'waiting' : isWorking(state) ? 'busy' : 'idle',
         chat,
       })),
     )

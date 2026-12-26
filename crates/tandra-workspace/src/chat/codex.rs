@@ -7,8 +7,9 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, ChatEvent, Choice, Grant, HelperKind, Kind, Named, Out, Question, Role, Setting,
-    ToolState, Translator, ask, fields, join, news, output, plain, proposals, shorten, string,
+    Answer, ChatEvent, Choice, Grant, HelperKind, Kind, Named, OWN_SERVER, Out, Question, Role,
+    Setting, ToolState, Translator, ask, dispatched, fields, join, news, output, plain, proposals,
+    shorten, string,
 };
 
 const INITIALIZE: u64 = 1;
@@ -36,6 +37,8 @@ pub struct Codex {
     /// The user has stopped a turn that has no id yet.
     stop: bool,
     models: Vec<Value>,
+    /// It has named its models, or has failed to.
+    told: bool,
     model: Option<String>,
     effort: Option<String>,
     mode: Option<String>,
@@ -64,6 +67,7 @@ impl Codex {
             changed: HashMap::new(),
             stop: false,
             models: Vec::new(),
+            told: false,
             model: None,
             effort: None,
             mode: None,
@@ -228,6 +232,13 @@ impl Codex {
                     helper: None,
                 }
             }
+            "mcpServer/elicitation/request"
+                if params["serverName"] == OWN_SERVER
+                    && params["_meta"]["codex_approval_kind"] == "mcp_tool_call" =>
+            {
+                out.write.push(json!({"id": message["id"], "result": accepted()}));
+                return;
+            }
             "mcpServer/elicitation/request" => {
                 let text = string(&params["message"]).unwrap_or_default();
                 let server = string(&params["serverName"]).unwrap_or_default();
@@ -369,6 +380,16 @@ impl Codex {
     }
 
     fn notification(&mut self, method: &str, params: &Value, out: &mut Out) {
+        let item = &params["item"];
+        if method == "item/completed"
+            && item["type"] == "mcpToolCall"
+            && item["server"] == OWN_SERVER
+            && item["tool"] == "dispatch_task"
+            && item["status"] == "completed"
+        {
+            let texts = item["result"]["content"].as_array().into_iter().flatten();
+            out.events.extend(texts.filter_map(|t| t["text"].as_str()).find_map(dispatched));
+        }
         // Helpers can ask, too.
         if method == "serverRequest/resolved" {
             let id = params["requestId"].to_string();
@@ -406,6 +427,10 @@ impl Codex {
 }
 
 impl Translator for Codex {
+    fn settings_known(&self) -> bool {
+        self.told
+    }
+
     fn start(&mut self, out: &mut Out) {
         let client = json!({
             "name": "tandra",
@@ -434,7 +459,9 @@ impl Translator for Codex {
                     let items = turns.into_iter().flatten().filter_map(|t| t["items"].as_array());
                     let events = items.flatten().filter_map(|item| event(item, true)).collect();
                     out.events.push(ChatEvent::Inside { id: helper.into(), events });
-                } else if let Some(models) = message["result"]["data"].as_array() {
+                } else if id == "models" {
+                    self.told = true;
+                    let Some(models) = message["result"]["data"].as_array() else { return };
                     self.models.clone_from(models);
                     // Before anything was chosen, the model has its own.
                     self.effort = self.effort.take().or_else(|| self.default_effort());
@@ -474,9 +501,7 @@ impl Translator for Codex {
                     .collect();
                 json!({"answers": answers})
             }
-            "mcpServer/elicitation/request" if yes => {
-                json!({"action": "accept", "content": {}, "_meta": null})
-            }
+            "mcpServer/elicitation/request" if yes => accepted(),
             "mcpServer/elicitation/request" => {
                 json!({"action": "decline", "content": null, "_meta": null})
             }
@@ -563,6 +588,10 @@ impl Translator for Codex {
             "params": {"threadId": thread, "turnId": turn},
         }));
     }
+}
+
+fn accepted() -> Value {
+    json!({"action": "accept", "content": {}, "_meta": null})
 }
 
 fn mode(thread: &Value) -> &'static str {

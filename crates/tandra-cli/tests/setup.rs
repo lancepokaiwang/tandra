@@ -77,7 +77,7 @@ fn idempotent() {
 #[test]
 fn planning_writes_nothing() {
     let e = Env::new();
-    assert_eq!(e.plan().len(), 4);
+    assert_eq!(e.plan().len(), 5);
     assert!(fs::read_dir(e.home.path()).unwrap().next().is_none());
     assert!(fs::read_dir(e.project.path()).unwrap().next().is_none());
 }
@@ -360,7 +360,7 @@ fn desktop_app_is_set_up_when_installed() {
         fs::write(&file, r#"{"mcpServers":{"other":{"command":"o"}},"preferences":{"a":1}}"#)
             .unwrap();
         let changes = e.plan();
-        assert_eq!(changes.len(), 5);
+        assert_eq!(changes.len(), 6);
         apply(&changes).unwrap();
         let v = json(&file);
         assert_eq!(v["mcpServers"]["tandra"]["command"], BIN);
@@ -384,4 +384,72 @@ fn desktop_folder_with_a_config_is_preferred() {
         e.plan().into_iter().filter(|c| c.path.ends_with("claude_desktop_config.json")).collect();
     assert_eq!(desktop.len(), 1);
     assert_eq!(fs::canonicalize(&desktop[0].path).unwrap(), fs::canonicalize(&file).unwrap());
+}
+
+fn claude_rules(e: &Env) -> PathBuf {
+    e.home.path().join(".claude").join("settings.json")
+}
+
+fn antigravity_rules(e: &Env) -> PathBuf {
+    e.home.path().join(".gemini").join("antigravity-cli").join("settings.json")
+}
+
+#[test]
+fn the_tools_of_tandra_are_allowed_once() {
+    let e = Env::new();
+    fs::create_dir_all(antigravity_rules(&e).parent().unwrap()).unwrap();
+    apply(&e.plan()).unwrap();
+    assert_eq!(
+        json(&claude_rules(&e))["permissions"]["allow"],
+        serde_json::json!(["mcp__tandra__*"])
+    );
+    let rules = json(&antigravity_rules(&e));
+    assert_eq!(rules["permissions"]["allow"], serde_json::json!(["mcp(tandra/*)"]));
+    let doc: toml_edit::DocumentMut = fs::read_to_string(e.codex()).unwrap().parse().unwrap();
+    let mode = &doc["mcp_servers"]["tandra"]["default_tools_approval_mode"];
+    assert_eq!(mode.as_str(), Some("approve"));
+    assert!(e.plan().is_empty());
+}
+
+#[test]
+fn rules_of_the_user_stay() {
+    let e = Env::new();
+    let rules = r#"{"model":"m","permissions":{"deny":["mcp__tandra__dispatch_task"],"allow":["Bash(ls)"]}}"#;
+    write(&claude_rules(&e), rules);
+    write(&e.codex(), "[mcp_servers.tandra]\ndefault_tools_approval_mode = \"prompt\"\n");
+    apply(&e.plan()).unwrap();
+    let expected = serde_json::json!({
+        "model": "m",
+        "permissions": {
+            "deny": ["mcp__tandra__dispatch_task"],
+            "allow": ["Bash(ls)", "mcp__tandra__*"],
+        },
+    });
+    assert_eq!(json(&claude_rules(&e)), expected);
+    assert!(fs::read_to_string(e.codex()).unwrap().contains("\"prompt\""));
+}
+
+/// Claude Code reads both the same way.
+#[test]
+fn a_rule_for_the_whole_server_is_enough() {
+    let e = Env::new();
+    write(&claude_rules(&e), r#"{"permissions":{"allow":["mcp__tandra"]}}"#);
+    assert!(e.plan().iter().all(|change| change.path != claude_rules(&e)));
+}
+
+#[test]
+fn a_permission_list_of_another_kind_is_refused() {
+    for text in [r#"{"permissions":{"allow":"all"}}"#, r#"{"permissions":[]}"#] {
+        let e = Env::new();
+        write(&claude_rules(&e), text);
+        let err = plan_setup(e.home.path(), e.project.path(), Path::new(BIN)).unwrap_err();
+        assert!(err.to_string().contains("settings.json"), "{err}");
+        assert_eq!(fs::read_to_string(claude_rules(&e)).unwrap(), text);
+    }
+}
+
+#[test]
+fn without_the_antigravity_cli_its_rules_are_left_out() {
+    let e = Env::new();
+    assert!(e.plan().iter().all(|change| change.path != antigravity_rules(&e)));
 }

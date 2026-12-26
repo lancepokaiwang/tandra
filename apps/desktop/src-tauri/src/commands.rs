@@ -13,7 +13,7 @@ use tandra_history::{
 };
 use tandra_workspace::{
     Answer, ChatEvent, Chats, ClaudeSession, Diff, Entry, GitStatus, Limit, PastHelper, Preview,
-    Program, Pulls, TerminalEvent, Terminals, claude_sessions,
+    Program, Pulls, TerminalEvent, Terminals, Wish, claude_sessions,
     delete_conversation as delete_with_tool, git_diff, git_status, list_dir, open_in_vscode,
     open_pulls, preview, show_in_file_manager, usage,
 };
@@ -308,6 +308,7 @@ pub async fn chat_open(
     project_id: i64,
     tool: Program,
     resume: Option<String>,
+    wishes: Vec<Wish>,
     events: Channel<Vec<ChatEvent>>,
 ) -> Result<u32> {
     in_background(move || {
@@ -326,7 +327,15 @@ pub async fn chat_open(
             file: helper.transcript,
         });
         let emit = move |all| drop(events.send(all));
-        Ok(app.chats.open(tool, &root, resume.as_deref(), &history, helpers.collect(), emit)?)
+        Ok(app.chats.open(
+            tool,
+            &root,
+            resume.as_deref(),
+            &history,
+            helpers.collect(),
+            wishes,
+            emit,
+        )?)
     })
     .await
 }

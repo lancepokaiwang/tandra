@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState } from 'react'
-import { setWindowTheme } from './api'
+import { setWindowTheme, type Subscription } from './api'
+import type { Chosen } from './chats'
 import type { Language } from './i18n'
 
 export type ConversationOrder = 'time' | 'tool'
@@ -21,6 +22,8 @@ export type Settings = {
   browseWidth: number
   conversationOrder: ConversationOrder
   autoUpdate: boolean
+  /** What new chats with each tool start with. */
+  chatDefaults: Partial<Record<Subscription, Chosen>>
 }
 
 export const FONT_SIZES = [11, 12, 13, 14, 15, 16, 18, 20]
@@ -41,6 +44,19 @@ const DEFAULTS: Settings = {
   browseWidth: BROWSE_WIDTH.normal,
   conversationOrder: 'time',
   autoUpdate: true,
+  chatDefaults: {},
+}
+
+function readChosen(saved: unknown): Settings['chatDefaults'] {
+  const all: Settings['chatDefaults'] = {}
+  for (const tool of ['claude', 'codex', 'antigravity'] as const) {
+    const { model, effort } = (saved as Record<string, Record<string, unknown> | null> | null)?.[tool] ?? {}
+    all[tool] = {
+      ...(typeof model === 'string' && { model }),
+      ...(typeof effort === 'string' && { effort }),
+    }
+  }
+  return all
 }
 
 /** Takes over only what is valid, because the file can come from any version. */
@@ -67,6 +83,7 @@ function read(): Settings {
         : DEFAULTS.browseWidth,
     conversationOrder: choose(saved.conversationOrder, ['time', 'tool'], DEFAULTS.conversationOrder),
     autoUpdate: choose(saved.autoUpdate, [true, false], DEFAULTS.autoUpdate),
+    chatDefaults: readChosen(saved.chatDefaults),
   }
 }
 

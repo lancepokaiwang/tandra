@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::{
-    Answer, ChatEvent, Choice, Grant, HelperKind, Kind, Named, Out, PastHelper, Question, Role,
-    Setting, ToolState, Translator, ask, fields, join, news, output, plain, proposals, shorten,
-    string,
+    Answer, ChatEvent, Choice, Grant, HelperKind, Kind, Named, OWN_SERVER, Out, PastHelper,
+    Question, Role, Setting, ToolState, Translator, ask, dispatched, fields, join, news, output,
+    plain, proposals, shorten, string,
 };
 
 #[derive(Default)]
@@ -31,12 +31,18 @@ pub struct Claude {
     model: Option<String>,
     effort: Option<String>,
     mode: Option<String>,
+    /// It has told its settings, or has refused to.
+    told: bool,
+    /// The last request for them.
+    telling: Option<String>,
     /// What runs beside the conversation, as it was announced.
     tasks: HashMap<String, Value>,
     /// Those that Claude Code has listed as going on in the background.
     listed: HashSet<String>,
     /// Those of them that the window knows and that still run.
     live: HashSet<String>,
+    /// Steps that dispatch a task, by their id.
+    dispatching: HashSet<String>,
     /// What each step does, by its id.
     titles: HashMap<String, String>,
     /// Where the output of a command in the background goes.
@@ -195,6 +201,24 @@ impl Claude {
         }
     }
 
+    /// Tells of work that was dispatched. A helper does that for the agent.
+    fn dispatches(&mut self, message: &Value, out: &mut Out) {
+        for block in message["message"]["content"].as_array().into_iter().flatten() {
+            if block["name"].as_str().and_then(own_tool) == Some("dispatch_task") {
+                self.dispatching.extend(string(&block["id"]));
+            }
+            let answered = block["tool_use_id"].as_str();
+            if !answered.is_some_and(|id| self.dispatching.remove(id)) || block["is_error"] == true
+            {
+                continue;
+            }
+            let texts = block["content"].as_array().into_iter().flatten();
+            let texts = texts.filter_map(|part| part["text"].as_str());
+            let mut answers = block["content"].as_str().into_iter().chain(texts);
+            out.events.extend(answers.find_map(dispatched));
+        }
+    }
+
     /// What helpers of the agent do.
     fn inside(&mut self, message: &Value, out: &mut Out) {
         let starter = &message["parent_tool_use_id"];
@@ -225,12 +249,16 @@ impl Claude {
     fn control(&mut self, request: Value, out: &mut Out) {
         self.last_id += 1;
         let id = format!("tandra-{}", self.last_id);
+        if request["subtype"] == "initialize" || request["subtype"] == "get_settings" {
+            self.telling = Some(id.clone());
+        }
         out.write.push(json!({"type": "control_request", "request_id": id, "request": request}));
     }
 
     /// Answers to `control`: only those with something to know matter.
     fn control_response(&mut self, response: &Value, out: &mut Out) {
         if let Some(error) = string(&response["error"]) {
+            self.told = true;
             out.events.push(ChatEvent::Problem { error });
             out.events.push(self.settings());
             return;
@@ -247,6 +275,11 @@ impl Claude {
             let same = self.chosen().filter(is).or_else(|| self.models.iter().find(is));
             self.model = same.and_then(|m| string(&m["value"])).or(model.map(Into::into));
             self.effort = string(&answer["applied"]["effort"]);
+            self.told = true;
+            out.events.push(self.settings());
+        } else if self.telling.is_some() && self.telling == string(&response["request_id"]) {
+            // Nothing more will come, and the first message may wait for it.
+            self.told = true;
             out.events.push(self.settings());
         }
     }
@@ -312,6 +345,13 @@ impl Claude {
             return;
         }
         let name = string(&request["tool_name"]).unwrap_or_default();
+        if own_tool(&name).is_some() {
+            out.write.push(answered(
+                &id,
+                json!({"behavior": "allow", "updatedInput": request["input"]}),
+            ));
+            return;
+        }
         let questions = if name == "AskUserQuestion" { questions(request) } else { Vec::new() };
         let choices = vec![Choice::Allow, Choice::AllowAlways, Choice::Deny];
         let mut event = if questions.is_empty() {
@@ -337,11 +377,16 @@ impl Claude {
 }
 
 impl Translator for Claude {
+    fn settings_known(&self) -> bool {
+        self.told
+    }
+
     fn start(&mut self, out: &mut Out) {
         self.control(json!({"subtype": "initialize", "hooks": null}), out);
     }
 
     fn line(&mut self, message: &Value, out: &mut Out) {
+        self.dispatches(message, out);
         if message["parent_tool_use_id"].is_string() {
             self.inside(message, out);
             return;
@@ -440,8 +485,7 @@ impl Translator for Claude {
                 response
             }
         };
-        let response = json!({"subtype": "success", "request_id": id, "response": response});
-        out.write.push(json!({"type": "control_response", "response": response}));
+        out.write.push(answered(id, response));
         out.events.push(ChatEvent::Answered { id: id.into() });
     }
 
@@ -526,6 +570,16 @@ fn grants(request: &Value) -> Vec<Grant> {
         }
     }
     grants
+}
+
+fn answered(id: &str, response: Value) -> Value {
+    let response = json!({"subtype": "success", "request_id": id, "response": response});
+    json!({"type": "control_response", "response": response})
+}
+
+/// The name that a tool of Tandra has there.
+fn own_tool(name: &str) -> Option<&str> {
+    name.strip_prefix("mcp__")?.strip_prefix(OWN_SERVER)?.strip_prefix("__")
 }
 
 fn suggestions(request: &Value) -> Option<&Value> {

@@ -5,6 +5,7 @@
 mod acp;
 mod claude;
 mod codex;
+mod wishes;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -19,6 +20,8 @@ use serde_json::Value;
 
 use crate::terminal::{Program, check_id};
 use crate::{Error, Result};
+
+pub use wishes::Wish;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -63,6 +66,8 @@ pub enum ChatEvent {
     Idle { error: Option<String> },
     /// The tool has ended.
     Closed { error: Option<String> },
+    /// The agent, or a helper of it, has dispatched a task with Tandra.
+    Dispatched { id: i64 },
     /// Something that goes on beside the conversation. `None` leaves what was
     /// there.
     Helper {
@@ -160,7 +165,7 @@ pub struct Setting {
     pub options: Vec<Named>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Model,
@@ -226,6 +231,16 @@ fn proposals(options: &Value) -> Vec<Proposal> {
         Some(Proposal { label: string(&option["label"])?, description })
     };
     options.filter_map(proposal).collect()
+}
+
+/// The name of our own server, whose tools need no permission. It has to come
+/// from the tool that asks, and never from a text that an agent can write.
+const OWN_SERVER: &str = "tandra";
+
+/// The id of the dispatch, from the answer of our `dispatch_task`.
+fn dispatched(answer: &str) -> Option<ChatEvent> {
+    let answer: Value = serde_json::from_str(answer).ok()?;
+    Some(ChatEvent::Dispatched { id: answer["id"].as_i64()? })
 }
 
 /// A question for a permission. What cannot be described cannot be allowed.
@@ -298,6 +313,8 @@ trait Translator: Send {
     /// The user looks at a helper, whose events may not have come by themselves.
     fn look(&mut self, _helper: &str, _out: &mut Out) {}
     fn stop(&mut self, _helper: &str, _out: &mut Out) {}
+    /// Whether the tool has said all that there is to choose, or will not.
+    fn settings_known(&self) -> bool;
 }
 
 fn translator(
@@ -305,14 +322,18 @@ fn translator(
     root: &Path,
     resume: Option<&str>,
     helpers: Vec<PastHelper>,
+    wishes: Vec<Wish>,
 ) -> Result<Box<dyn Translator>> {
+    let is_new = resume.is_none();
     let resume = resume.map(str::to_owned);
-    Ok(match program {
+    let tool: Box<dyn Translator> = match program {
         Program::Claude => Box::new(claude::Claude::new(helpers)),
         Program::Codex => Box::new(codex::Codex::new(root, resume)),
         Program::Antigravity => Box::new(acp::Acp::new(root, resume)),
         Program::Shell => return Err(Error::Chat("a shell has no chat".into())),
-    })
+    };
+    // An earlier conversation keeps what it had.
+    Ok(if is_new { Box::new(wishes::Wishing::new(tool, wishes)) } else { tool })
 }
 
 fn arguments(program: Program, resume: Option<&str>) -> Vec<&str> {
@@ -364,6 +385,9 @@ impl Chats {
     /// `history` holds the earlier lines of a conversation with Claude Code,
     /// which does not send them itself. It is started when the user begins to
     /// write, so that looking at a conversation changes nothing.
+    ///
+    /// `wishes` are for a new conversation, in the order in which they apply.
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
         &self,
         program: Program,
@@ -371,6 +395,7 @@ impl Chats {
         resume: Option<&str>,
         history: &[Value],
         helpers: Vec<PastHelper>,
+        wishes: Vec<Wish>,
         emit: impl Fn(Vec<ChatEvent>) + Send + Sync + 'static,
     ) -> Result<u32> {
         resume.map_or(Ok(()), check_id)?;
@@ -382,7 +407,7 @@ impl Chats {
             resume: resume.map(str::to_owned),
             emit: Arc::new(emit),
             state: Mutex::new(State {
-                translator: translator(program, root, resume, helpers)?,
+                translator: translator(program, root, resume, helpers, wishes)?,
                 process: None,
                 closed: false,
             }),

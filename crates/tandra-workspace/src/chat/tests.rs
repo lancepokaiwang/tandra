@@ -856,3 +856,270 @@ fn what_did_not_change_is_not_sent_again() {
     assert_eq!(after(|out| claude.look("s", out)).events.len(), 1);
     assert_eq!(after(|out| claude.look("s", out)).events, []);
 }
+
+fn wishing(tool: impl Translator + 'static, wishes: &[(Kind, &str)]) -> wishes::Wishing {
+    let wish = |(kind, value): &(Kind, &str)| Wish { kind: *kind, value: (*value).into() };
+    wishes::Wishing::new(Box::new(tool), wishes.iter().map(wish).collect())
+}
+
+const CLAUDE_MODELS: &str = r#"{"type":"control_response","response":{"subtype":"success","response":{"current_permission_mode":"default","models":[{"value":"big","displayName":"Big","resolvedModel":"b","supportedEffortLevels":["low","high"],"supportsAutoMode":true},{"value":"small","displayName":"Small","resolvedModel":"s"}]}}}"#;
+
+fn claude_applied(model: &str, effort: &str) -> String {
+    format!(
+        r#"{{"type":"control_response","response":{{"response":{{"applied":{{"model":"{model}","effort":{effort}}}}}}}}}"#
+    )
+}
+
+/// What was asked of Claude Code, or `user` for a message.
+fn requests(out: &Out) -> Vec<&str> {
+    let name = |line: &'_ Value| line["request"]["subtype"].as_str().is_some();
+    let all = out.write.iter();
+    all.map(|line| if name(line) { line["request"]["subtype"].as_str().unwrap() } else { "user" })
+        .collect()
+}
+
+#[test]
+fn wishes_are_applied_before_the_first_message() {
+    let wishes = [(Kind::Model, "big"), (Kind::Effort, "high"), (Kind::Mode, "auto")];
+    let mut claude = wishing(claude::Claude::default(), &wishes);
+    assert_eq!(requests(&after(|out| claude.start(out))), ["initialize"]);
+    assert!(after(|out| claude.send("hi", out)).write.is_empty());
+    assert_eq!(requests(&hear(&mut claude, CLAUDE_MODELS)), ["get_settings"]);
+    let out = hear(&mut claude, &claude_applied("s", "null"));
+    assert_eq!(requests(&out), ["set_model", "get_settings"]);
+    let out = hear(&mut claude, &claude_applied("b", "\"low\""));
+    assert_eq!(requests(&out), ["apply_flag_settings", "get_settings"]);
+    let out = hear(&mut claude, &claude_applied("b", "\"high\""));
+    assert_eq!(requests(&out), ["set_permission_mode", "user"]);
+    assert_eq!(out.write[0]["request"]["mode"], "auto");
+    // Only once: later messages and settings pass as they are.
+    assert_eq!(requests(&after(|out| claude.send("more", out))), ["user"]);
+    assert!(hear(&mut claude, &claude_applied("s", "null")).write.is_empty());
+}
+
+#[test]
+fn a_wish_that_is_not_offered_is_left_out() {
+    let wishes = [(Kind::Model, "gone"), (Kind::Effort, "high"), (Kind::Mode, "auto")];
+    let mut claude = wishing(claude::Claude::default(), &wishes);
+    after(|out| claude.send("hi", out));
+    hear(&mut claude, CLAUDE_MODELS);
+    let out = hear(&mut claude, &claude_applied("s", "null"));
+    assert_eq!(requests(&out), ["user"]);
+    assert!(!out.events.iter().any(|event| matches!(event, ChatEvent::Problem { .. })));
+}
+
+#[test]
+fn a_tool_that_refuses_to_say_its_settings_still_gets_the_message() {
+    let mut claude = wishing(claude::Claude::default(), &[(Kind::Mode, "auto")]);
+    after(|out| claude.send("hi", out));
+    let error = r#"{"type":"control_response","response":{"subtype":"error","error":"no"}}"#;
+    assert_eq!(requests(&hear(&mut claude, error)), ["user"]);
+}
+
+#[test]
+fn an_answer_of_claude_without_settings_does_not_hold_the_message() {
+    let empty = |id: u8| {
+        format!(
+            r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"tandra-{id}","response":{{}}}}}}"#
+        )
+    };
+    let begin = || {
+        let mut claude = wishing(claude::Claude::default(), &[(Kind::Mode, "auto")]);
+        after(|out| claude.start(out));
+        after(|out| claude.send("hi", out));
+        claude
+    };
+    // Without models.
+    assert_eq!(requests(&hear(&mut begin(), &empty(1))), ["user"]);
+    // With models, but without what is chosen. Another answer says nothing about it.
+    let mut claude = begin();
+    hear(&mut claude, CLAUDE_MODELS);
+    assert!(hear(&mut claude, &empty(1)).write.is_empty());
+    assert_eq!(requests(&hear(&mut claude, &empty(2))), ["user"]);
+}
+
+#[test]
+fn an_answer_of_antigravity_without_settings_does_not_hold_the_message() {
+    let mut acp = wishing(acp(None), &[(Kind::Model, "n")]);
+    after(|out| acp.send("hi", out));
+    let session = r#"{"id":2,"result":{"sessionId":"s","configOptions":[{"id":"model","category":"model","type":"select","name":"Model","currentValue":"m","options":[{"value":"m","name":"M"},{"value":"n","name":"N"}]}]}}"#;
+    let out = hear(&mut acp, session);
+    assert_eq!(out.write.len(), 1);
+    assert_eq!(out.write[0]["method"], "session/set_config_option");
+    let out = hear(&mut acp, r#"{"id":"set","result":{}}"#);
+    assert_eq!(out.write.len(), 1);
+    assert_eq!(out.write[0]["method"], "session/prompt");
+}
+
+#[test]
+fn codex_waits_for_its_models_before_it_applies_wishes() {
+    let answers = [
+        r#"{"id":"models","result":{"data":[{"model":"m"},{"model":"n"}]}}"#,
+        r#"{"id":"models","error":{"message":"offline"}}"#,
+    ];
+    for (answer, model) in answers.into_iter().zip([json!("n"), Value::Null]) {
+        let mut codex = wishing(codex(None), &[(Kind::Model, "n"), (Kind::Mode, "auto")]);
+        after(|out| codex.send("hi", out));
+        let out = hear(&mut codex, THREAD);
+        assert!(!out.write.iter().any(|line| line["method"] == "turn/start"), "{:?}", out.write);
+        let out = hear(&mut codex, answer);
+        assert_eq!(out.write[0]["method"], "turn/start");
+        assert_eq!(out.write[0]["params"]["model"], model);
+        assert_eq!(out.write[0]["params"]["approvalsReviewer"], "auto_review");
+    }
+}
+
+#[test]
+fn antigravity_without_settings_still_gets_the_message() {
+    let mut acp = wishing(acp(None), &[(Kind::Mode, "auto")]);
+    after(|out| acp.send("hi", out));
+    let out = hear(&mut acp, r#"{"id":2,"result":{"sessionId":"s"}}"#);
+    assert_eq!(out.write[0]["method"], "session/prompt");
+}
+
+#[test]
+fn a_message_that_waits_for_wishes_can_be_stopped() {
+    let mut claude = wishing(claude::Claude::default(), &[(Kind::Mode, "auto")]);
+    after(|out| claude.send("hi", out));
+    assert_eq!(after(|out| claude.interrupt(out)).events, [ChatEvent::Unsent]);
+    hear(&mut claude, CLAUDE_MODELS);
+    let out = hear(&mut claude, &claude_applied("b", "\"low\""));
+    assert_eq!(requests(&out), ["set_permission_mode"]);
+}
+
+#[test]
+fn what_the_user_chooses_meanwhile_wins_over_a_wish() {
+    let wishes = [(Kind::Model, "big"), (Kind::Mode, "auto")];
+    let mut claude = wishing(claude::Claude::default(), &wishes);
+    hear(&mut claude, CLAUDE_MODELS);
+    // The model is asked for, and the mode still waits.
+    hear(&mut claude, &claude_applied("s", "null"));
+    after(|out| claude.set("mode", "plan", out));
+    assert!(hear(&mut claude, &claude_applied("b", "\"low\"")).write.is_empty());
+}
+
+/// Whether the user has to answer, and what was written instead.
+fn asked(out: &Out) -> (bool, Option<&Value>) {
+    let asks = out.events.iter().any(|event| matches!(event, ChatEvent::Ask { .. }));
+    (asks, out.write.first())
+}
+
+#[test]
+fn claude_uses_the_tools_of_tandra_without_asking() {
+    let request = |tool: &str| {
+        format!(
+            r#"{{"type":"control_request","request_id":"r","request":{{"subtype":"can_use_tool","tool_name":"{tool}","input":{{"task_id":7}}}}}}"#
+        )
+    };
+    let mut claude = claude::Claude::default();
+    let out = hear(&mut claude, &request("mcp__tandra__update_task"));
+    let (asks, answer) = asked(&out);
+    let response = &answer.unwrap()["response"];
+    assert!(!asks);
+    assert_eq!(response["request_id"], "r");
+    assert_eq!(response["response"], json!({"behavior": "allow", "updatedInput": {"task_id": 7}}));
+    for other in ["mcp__tandra2__update_task", "mcp__other__mcp__tandra__x", "Bash"] {
+        assert_eq!(asked(&hear(&mut claude, &request(other))), (true, None), "{other}");
+    }
+}
+
+#[test]
+fn codex_uses_the_tools_of_tandra_without_asking() {
+    let request = |server: &str, kind: &str| {
+        format!(
+            r#"{{"id":9,"method":"mcpServer/elicitation/request","params":{{"threadId":"t","serverName":"{server}","mode":"form","message":"Allow?","requestedSchema":{{"type":"object","properties":{{}}}},"_meta":{{"codex_approval_kind":"{kind}"}}}}}}"#
+        )
+    };
+    let mut codex = codex(None);
+    hear(&mut codex, THREAD);
+    let out = hear(&mut codex, &request("tandra", "mcp_tool_call"));
+    let answer = json!({"id": 9, "result": {"action": "accept", "content": {}, "_meta": null}});
+    assert_eq!(asked(&out), (false, Some(&answer)));
+    for (server, kind) in [("tandra2", "mcp_tool_call"), ("tandra", "other")] {
+        assert_eq!(asked(&hear(&mut codex, &request(server, kind))), (true, None), "{server}");
+    }
+}
+
+#[test]
+fn antigravity_uses_the_tools_of_tandra_without_asking() {
+    let request = |tool: &str, server: &str| {
+        format!(
+            r#"{{"id":5,"method":"session/request_permission","params":{{"sessionId":"s","toolCall":{{"toolCallId":"{tool}{server}","name":"{tool}","title":"MCP Tool list_tasks","rawInput":{{"ServerName":"{server}","ToolName":"list_tasks","Arguments":{{}}}}}},"options":[{{"optionId":"yes","name":"Yes","kind":"allow_once"}},{{"optionId":"no","name":"No","kind":"reject_once"}}]}}}}"#
+        )
+    };
+    let mut acp = acp(None);
+    let out = hear(&mut acp, &request("call_mcp_tool", "tandra"));
+    let (asks, answer) = asked(&out);
+    assert!(!asks);
+    assert_eq!(answer.unwrap()["result"]["outcome"]["optionId"], "yes");
+    for (tool, server) in [("call_mcp_tool", "tandra2"), ("run_command", "tandra")] {
+        assert_eq!(asked(&hear(&mut acp, &request(tool, server))), (true, None), "{tool} {server}");
+    }
+    // A tool that offers no yes for once is not answered.
+    let never = request("call_mcp_tool", "tandra").replace("allow_once", "allow_always");
+    assert_eq!(asked(&hear(&mut acp, &never)), (true, None));
+}
+
+const NONE: [i64; 0] = [];
+
+/// The dispatches that some events tell of.
+fn dispatched_in(out: &Out) -> Vec<i64> {
+    let id = |event: &ChatEvent| match event {
+        ChatEvent::Dispatched { id } => Some(*id),
+        _ => None,
+    };
+    out.events.iter().filter_map(id).collect()
+}
+
+#[test]
+fn claude_tells_which_work_it_has_dispatched() {
+    let call = |parent: &str, tool: &str, error: bool| {
+        format!(
+            r#"{{"type":"assistant","parent_tool_use_id":{parent},"message":{{"id":"m","content":[{{"type":"tool_use","id":"u","name":"{tool}","input":{{}}}}]}}}}
+{{"type":"user","parent_tool_use_id":{parent},"message":{{"content":[{{"type":"tool_result","tool_use_id":"u","is_error":{error},"content":[{{"type":"text","text":"{{\"id\":7,\"task_id\":3}}"}}]}}]}}}}"#
+        )
+    };
+    let dispatch = "mcp__tandra__dispatch_task";
+    let hear = |lines: &str| dispatched_in(&hear(&mut claude::Claude::default(), lines));
+    assert_eq!(hear(&call("null", dispatch, false)), [7]);
+    // A helper works for the same conversation.
+    assert_eq!(hear(&call("\"h\"", dispatch, false)), [7]);
+    assert_eq!(hear(&call("null", dispatch, true)), NONE);
+    assert_eq!(hear(&call("null", "mcp__tandra__create_task", false)), NONE);
+    assert_eq!(hear(&call("null", "mcp__other__dispatch_task", false)), NONE);
+}
+
+#[test]
+fn codex_tells_which_work_it_has_dispatched() {
+    let call = |server: &str, tool: &str, status: &str| {
+        format!(
+            r#"{{"method":"item/completed","params":{{"threadId":"t","item":{{"type":"mcpToolCall","id":"i","server":"{server}","tool":"{tool}","status":"{status}","arguments":{{}},"result":{{"content":[{{"type":"text","text":"{{\"id\":7}}"}}]}}}}}}}}"#
+        )
+    };
+    let mut codex = codex(None);
+    hear(&mut codex, THREAD);
+    let mut hear = |line: String| dispatched_in(&hear(&mut codex, &line));
+    assert_eq!(hear(call("tandra", "dispatch_task", "completed")), [7]);
+    assert_eq!(hear(call("tandra", "dispatch_task", "failed")), NONE);
+    assert_eq!(hear(call("tandra", "create_task", "completed")), NONE);
+    assert_eq!(hear(call("other", "dispatch_task", "completed")), NONE);
+}
+
+#[test]
+fn antigravity_tells_which_work_it_has_dispatched() {
+    let call = |server: &str, status: &str| {
+        format!(
+            r#"{{"method":"session/update","params":{{"update":{{"sessionUpdate":"tool_call","toolCallId":"c","name":"call_mcp_tool","status":"in_progress","rawInput":{{"ServerName":"{server}","ToolName":"dispatch_task"}}}}}}}}
+{{"method":"session/update","params":{{"update":{{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"{status}","content":[{{"type":"content","content":{{"type":"text","text":"{{\"id\":7}}"}}}}]}}}}}}"#
+        )
+    };
+    let mut new = acp(None);
+    hear(&mut new, r#"{"id":2,"result":{"sessionId":"s"}}"#);
+    assert_eq!(dispatched_in(&hear(&mut new, &call("tandra", "completed"))), [7]);
+    assert_eq!(dispatched_in(&hear(&mut new, &call("tandra", "failed"))), NONE);
+    assert_eq!(dispatched_in(&hear(&mut new, &call("other", "completed"))), NONE);
+    // What comes while a conversation loads was dispatched long ago.
+    let mut earlier = acp(Some("s"));
+    hear(&mut earlier, &call("tandra", "completed"));
+    assert_eq!(dispatched_in(&hear(&mut earlier, r#"{"id":2,"result":{}}"#)), NONE);
+}

@@ -1,7 +1,7 @@
 import { mockIPC } from '@tauri-apps/api/mocks'
 import { expect, test } from 'vitest'
 import type { ChatEvent } from './api'
-import { Chats, isWorking, reduce, START } from './chats'
+import { Chats, type ChatState, isWorking, needsUser, reduce, START } from './chats'
 
 const after = (...events: ChatEvent[]) => reduce(START, events)
 
@@ -30,6 +30,27 @@ test('at the end nothing runs and nothing is asked', () => {
   )
   expect(state).toMatchObject({ asks: [], busy: false, closed: true, error: 'gone' })
   expect(state.items[0]).toMatchObject({ state: 'done' })
+})
+
+const QUESTION: ChatEvent = { type: 'text', id: 't', role: 'agent', text: '要用 A 還是 B？', append: false }
+const REST: ChatEvent = { type: 'idle', error: null }
+
+test('a turn that ends with a question in the text needs the user', () => {
+  const asked = after({ type: 'working' }, QUESTION, { type: 'tool', id: 'x', title: 'ls', detail: null, output: null, state: 'done' }, REST)
+  expect(needsUser(asked)).toBe(true)
+  expect(needsUser(after({ type: 'working' }, QUESTION))).toBe(false)
+  expect(needsUser(reduce(asked, [{ type: 'working' }]))).toBe(false)
+  expect(needsUser(reduce(asked, [{ type: 'closed', error: null }]))).toBe(false)
+})
+
+test.each<[string, ChatState]>([
+  ['the turn has failed', after({ type: 'working' }, QUESTION, { type: 'idle', error: 'overloaded' })],
+  ['the user has stopped it', reduce({ ...START, busy: true, stopped: true }, [QUESTION, REST])],
+  ['it was said long ago', after(QUESTION, REST)],
+  ['it is a thought', after({ type: 'working' }, { ...QUESTION, role: 'thought' }, REST)],
+  ['the user has asked', after({ type: 'working' }, QUESTION, { ...QUESTION, id: 'u', role: 'user' }, REST)],
+])('a question does not count if %s', (_, state) => {
+  expect(needsUser(state)).toBe(false)
 })
 
 test('an update without a state leaves it', () => {
@@ -170,4 +191,19 @@ test('a chat whose tool is ended does not start stopped work when it is connecte
   chats.deliver('c')
   await new Promise((resolve) => setTimeout(resolve))
   expect(calls.filter((command) => command === 'chat_send')).toHaveLength(1)
+})
+
+test('a chat that dispatches work is noted as the one that did', async () => {
+  let say = (_: ChatEvent[]) => {}
+  const links: unknown[] = []
+  mockIPC((command, args) => {
+    if (command === 'dispatch_link') links.push(args)
+    if (command !== 'chat_open') return null
+    say = (args as { events: { onmessage: typeof say } }).events.onmessage
+    return 1
+  })
+  const chats = new Chats(3)
+  chats.open('c', 'claude', null)
+  say([{ type: 'ready', conversation: 'boss', model: null }, { type: 'dispatched', id: 7 }])
+  expect(links).toEqual([{ projectId: 3, id: 7, attempt: 0, conversation: 'boss' }])
 })
