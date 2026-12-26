@@ -17,7 +17,7 @@ import {
   type Subscription,
   type Task,
 } from '../api'
-import { type Chats, titleOf } from '../chats'
+import { type Chats, goesOn, titleOf } from '../chats'
 import type { Drafts } from '../drafts'
 import { type Texts, useTexts } from '../i18n'
 import * as panes from '../panes'
@@ -25,7 +25,7 @@ import type { Panes, Shown, Tab } from '../panes'
 import { AgentState } from './Agents'
 import { ChatView } from './Chat'
 import { ImportFirst } from './Conversations'
-import { UnsavedDialog } from './Dialogs'
+import { LeaveChatDialog, UnsavedDialog } from './Dialogs'
 import { fileIcon, Icon, type IconName } from './Icon'
 import { type MenuItem, useMenu, usePathItems } from './Menu'
 import { DiffView, FileView } from './Preview'
@@ -45,6 +45,8 @@ type Props = {
   chats: Chats
   /** The files that were changed but not saved. */
   drafts: Drafts
+  /** Lets the chats go on after their tabs are closed. */
+  onBehind: (items: Shown[]) => void
   /** Starts a new chat. */
   onChat: (tool: Subscription) => void
   /** Starts another agent with a task. */
@@ -133,7 +135,7 @@ export function Editor(props: Props) {
         >
           <Tabs {...props} at={at} onGoal={(next) => (goal.current = next)} />
           {group.tabs.map((tab) => (
-            <Content key={tab.key} {...props} tab={tab} visible={tab.key === group.current} />
+            <Content key={tab.key} {...props} at={at} tab={tab} visible={tab.key === group.current} />
           ))}
         </section>
       ))}
@@ -177,17 +179,32 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
     props.onGoal('if lost')
     onChange((p) => panes.close(p, at, key))
   }
+  /** The chats that the user wants to close while they do something, and what closes them. */
+  const [busy, setBusy] = useState<{ items: Shown[]; close: () => void }>()
+  const isBeside = (key: string) =>
+    props.panes.groups.some((other) => other !== group && other.tabs.some((tab) => tab.key === key))
+  /** Asks first if that would end the work of an AI. */
+  const closeAll = (tabs: Tab[], close: () => void) => {
+    const working = tabs.filter(({ key }) => {
+      const state = props.chats.state(key)
+      const isRun = props.runs.some((run) => props.chatOf(run.id) === key)
+      return state && !state.closed && !isBeside(key) && (goesOn(state) || isRun)
+    })
+    if (working.length > 0) setBusy({ items: working.map((tab) => tab.item), close })
+    else close()
+  }
   const close = (key: string) => {
     const tab = group.tabs.find((tab) => tab.key === key)
     // It can go on on the other side.
-    const beside = props.panes.groups.some((other) => other !== group && other.tabs.some((tab) => tab.key === key))
-    if (tab?.item.type === 'file' && dirty(tab) && !beside) setLeaving({ key, path: tab.item.path })
-    else leave(key)
+    if (tab?.item.type === 'file' && dirty(tab) && !isBeside(key)) setLeaving({ key, path: tab.item.path })
+    else if (tab) closeAll([tab], () => leave(key))
   }
   /** Those that are not saved stay. */
   const closeOthers = (key: string) => {
     const saved = group.tabs.filter((tab) => tab.key !== key && !dirty(tab))
-    onChange((p) => saved.reduce((rest, tab) => panes.close(rest, at, tab.key), panes.show(p, at, key)))
+    closeAll(saved, () =>
+      onChange((p) => saved.reduce((rest, tab) => panes.close(rest, at, tab.key), panes.show(p, at, key))),
+    )
   }
   const keys = (e: KeyboardEvent) => {
     if ((e.target as Element).getAttribute('role') !== 'tab') return
@@ -292,6 +309,17 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
       >
         <Icon name="beside" />
       </button>
+      {busy && (
+        <LeaveChatDialog
+          count={busy.items.length}
+          onStop={busy.close}
+          onBehind={() => {
+            props.onBehind(busy.items)
+            busy.close()
+          }}
+          onClose={() => setBusy(undefined)}
+        />
+      )}
       {leaving && (
         <UnsavedDialog
           name={leaving.path}
@@ -307,7 +335,7 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
   )
 }
 
-const Content = (props: Props & { tab: Tab; visible: boolean }) => {
+const Content = (props: Props & { at: number; tab: Tab; visible: boolean }) => {
   const { item } = props.tab
   const { project, visible, tasks } = props
   const openMenu = useMenu()
@@ -327,7 +355,19 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
     const copy: MenuItem = { label: t.copy, icon: 'copy', disabled: !text, run: () => copyText(text) }
     openMenu(e, [copy, ...itemsOf(project, item, pathItems)])
   }
-  const chat = (tool: Subscription, resume: string | null, quiet?: boolean) => (
+  const chat = (tool: Subscription, resume: string | null, quiet?: boolean) => props.tab.asleep ? (
+    <div className="blank asleep">
+      <Icon name={tool} size={36} />
+      <p>{t.chatAsleep(t.programs[tool])}</p>
+      <button
+        className="primary"
+        disabled={!project.exists}
+        onClick={() => props.onChange((p) => panes.show(p, props.at, props.tab.key))}
+      >
+        {t.wakeChat}
+      </button>
+    </div>
+  ) : (
     <ChatView
       project={project}
       chats={props.chats}
@@ -383,6 +423,7 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
         <TaskView
           task={task}
           tasks={tasks!}
+          refresh={refresh.current}
           missing={!project.exists}
           here={here}
           hasChat={here && props.chatOf(latest!.id) !== undefined}

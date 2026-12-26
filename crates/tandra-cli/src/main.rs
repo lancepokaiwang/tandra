@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use tandra_cli::i18n::{Lang, Msg, detect_lang, t};
-use tandra_cli::setup::{apply, plan_setup, preview, reformats};
+use tandra_cli::setup::{SetupError, apply, describe, digest, plan_setup, preview, reformats};
 use tandra_core::{Context, Error, Project, Status, Store, Task, TaskPatch};
 
 #[derive(Parser)]
@@ -26,9 +26,7 @@ enum Command {
     },
     #[command(subcommand)]
     Task(TaskCommand),
-    Setup {
-        project: Option<PathBuf>,
-    },
+    Setup(SetupArgs),
 }
 
 #[derive(Subcommand)]
@@ -65,6 +63,21 @@ struct UpdateArgs {
     title: Option<String>,
     #[arg(long)]
     desc: Option<String>,
+}
+
+/// The hidden ones are for the window, which shows the changes itself.
+#[derive(Args)]
+struct SetupArgs {
+    project: Option<PathBuf>,
+    /// Prints the plan. Without a project, only the settings of the agents.
+    #[arg(long, hide = true, conflicts_with = "apply")]
+    json: bool,
+    /// Writes the plan if it is still the one with this digest.
+    #[arg(long, hide = true)]
+    apply: Option<String>,
+    /// Where `tandra-mcp` is, if it is not next to this program.
+    #[arg(long, hide = true)]
+    server: Option<PathBuf>,
 }
 
 fn status_parser() -> impl TypedValueParser<Value = Status> {
@@ -145,8 +158,12 @@ fn open_store(lang: Lang) -> Result<Store, Error> {
 /// Errors come back already translated.
 fn run(command: Command, lang: Lang) -> Result<(), String> {
     let failed = |e: Error| t(lang, Msg::Failed(&e));
-    if let Command::Setup { project } = &command {
-        return setup(project.as_deref().unwrap_or(Path::new(".")), lang);
+    if let Command::Setup(args) = &command {
+        return if args.json || args.apply.is_some() {
+            quiet_setup(args, lang)
+        } else {
+            setup(args, lang)
+        };
     }
     let store = open_store(lang).map_err(failed)?;
     let resolve = |path: &Path| -> Result<Project, Error> {
@@ -154,7 +171,7 @@ fn run(command: Command, lang: Lang) -> Result<(), String> {
     };
     let here = || resolve(Path::new("."));
     match command {
-        Command::Setup { .. } => unreachable!("handled above"),
+        Command::Setup(_) => unreachable!("handled above"),
         Command::Project(ProjectCommand::Add { path, name }) => {
             let path = absolute(&path).map_err(failed)?;
             let shown = path.to_string_lossy();
@@ -204,19 +221,50 @@ fn run(command: Command, lang: Lang) -> Result<(), String> {
     Ok(())
 }
 
-/// Shows every change and writes only after a `y`.
-fn setup(project: &Path, lang: Lang) -> Result<(), String> {
+fn project_folder(project: &Path, lang: Lang) -> Result<PathBuf, String> {
     let project = absolute(project).map_err(|e| t(lang, Msg::Failed(&e)))?;
     if !project.is_dir() {
         return Err(t(lang, Msg::FolderNotFound(&project.to_string_lossy())));
     }
+    Ok(project)
+}
+
+/// The home folder, and the server that the agents have to start.
+fn setup_places(args: &SetupArgs, lang: Lang) -> Result<(PathBuf, PathBuf), String> {
     let home = std::env::home_dir().ok_or_else(|| t(lang, Msg::SetupNoHome))?;
-    let server = std::env::current_exe()
-        .map_err(|e| t(lang, Msg::Failed(&e.into())))?
-        .with_file_name(format!("tandra-mcp{}", std::env::consts::EXE_SUFFIX));
+    let server = match &args.server {
+        Some(server) => server.clone(),
+        None => std::env::current_exe()
+            .map_err(|e| t(lang, Msg::Failed(&e.into())))?
+            .with_file_name(format!("tandra-mcp{}", std::env::consts::EXE_SUFFIX)),
+    };
     if !server.is_file() {
         return Err(t(lang, Msg::SetupNoServer(&server)));
     }
+    Ok((home, server))
+}
+
+/// Asks nothing: the window has shown the plan, and the user has agreed there.
+fn quiet_setup(args: &SetupArgs, lang: Lang) -> Result<(), String> {
+    let project = args.project.as_deref().map(|p| project_folder(p, lang)).transpose()?;
+    let (home, server) = setup_places(args, lang)?;
+    let failed = |e| t(lang, Msg::SetupFailed(&e));
+    let changes = plan_setup(&home, project.as_deref(), &server).map_err(failed)?;
+    let Some(shown) = &args.apply else {
+        println!("{}", describe(&home, &changes));
+        return Ok(());
+    };
+    if *shown != digest(&changes) {
+        let path = changes.into_iter().next().map(|c| c.path).unwrap_or(home);
+        return Err(failed(SetupError::ChangedSincePreview { path }));
+    }
+    apply(&changes).map_err(failed)
+}
+
+/// Shows every change and writes only after a `y`.
+fn setup(args: &SetupArgs, lang: Lang) -> Result<(), String> {
+    let project = project_folder(args.project.as_deref().unwrap_or(Path::new(".")), lang)?;
+    let (home, server) = setup_places(args, lang)?;
     for name in ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
         if std::env::var_os(name).is_some_and(|v| !v.is_empty()) {
             eprintln!("{}", t(lang, Msg::SetupEnvIgnored(name)));
@@ -232,7 +280,7 @@ fn setup(project: &Path, lang: Lang) -> Result<(), String> {
         Err(e) => return Err(t(lang, Msg::Failed(&e))),
     }
     let failed = |e| t(lang, Msg::SetupFailed(&e));
-    let changes = plan_setup(&home, &project, &server).map_err(failed)?;
+    let changes = plan_setup(&home, project.as_path(), &server).map_err(failed)?;
     if changes.is_empty() {
         println!("{}", t(lang, Msg::SetupNothing));
         return Ok(());

@@ -18,6 +18,6 @@ pub use dispatch::{
 pub use link::{DispatchLink, LinkParent};
 pub use path::normalize_path;
 pub use project::Project;
-pub use record::{Context, Decision, Handoff, NewHandoff, TaskWithHandoff};
+pub use record::{Context, Decision, Handoff, NewHandoff, TaskHistory, TaskWithHandoff};
 pub use task::{Agent, Status, Task, TaskEvent, TaskPatch};
 pub use work::Work;

@@ -255,9 +255,39 @@ export const renameProject = (projectId: number, name: string) =>
 /** Forgets the project and its records. The folder stays. */
 export const removeProject = (projectId: number) => invoke<void>('remove_project', { projectId })
 
-export type TaskChange = Partial<Pick<Task, 'title' | 'description' | 'status'>> & { assignee?: Agent }
-export const updateTask = ({ project_id, id }: Task, change: TaskChange) =>
-  invoke<void>('update_task', { projectId: project_id, taskId: id, ...change })
+/** With `null` as the agent, the task belongs to nobody. */
+export type TaskChange = Partial<Pick<Task, 'title' | 'description' | 'status' | 'assignee'>>
+export const updateTask = ({ project_id, id }: Task, { assignee, ...change }: TaskChange) =>
+  invoke<void>('update_task', {
+    projectId: project_id,
+    taskId: id,
+    ...change,
+    ...(assignee === null ? { unassign: true } : assignee && { assignee }),
+  })
+
+export type NewTask = {
+  title: string
+  description: string
+  assignee: Agent | null
+  /** The bigger task that it is a part of. */
+  parentId: number | null
+  after: number[]
+}
+/** Gives the number of the task. */
+export const createTask = (projectId: number, task: NewTask) => invoke<number>('create_task', { projectId, ...task })
+
+/** All that has happened to a task, each list with the oldest first. */
+export type TaskHistory = {
+  events: { task_id: number; from: Task['status'] | null; to: Task['status']; at: string }[]
+  handoffs: Handoff[]
+  dispatches: Dispatch[]
+}
+export const readTaskHistory = (projectId: number, taskId: number) =>
+  invoke<TaskHistory>('task_history', { projectId, taskId })
+
+export type Decision = { id: number; content: string; reason: string; at: string }
+/** Newest first. */
+export const listDecisions = (projectId: number) => invoke<Decision[]>('decisions', { projectId })
 
 export const deleteTask = ({ project_id, id }: Task) =>
   invoke<void>('delete_task', { projectId: project_id, taskId: id })
@@ -398,6 +428,34 @@ export async function setWindowTheme(theme: 'light' | 'dark' | null) {
   await getCurrentWindow().setTheme(theme)
 }
 
+/**
+ * Asks before the window closes. Gives the end of it. The window must never be
+ * stuck, so it closes if the question itself fails.
+ */
+export function onCloseRequested(mayClose: () => Promise<boolean>): () => void {
+  let stop = () => {}
+  let over = false
+  // Outside of the app, there is no window that asks.
+  Promise.resolve()
+    .then(() =>
+      getCurrentWindow().onCloseRequested(async (event) => {
+        if (!(await mayClose().catch(() => true))) event.preventDefault()
+      }),
+    )
+    .then((end) => (over ? end() : (stop = end)))
+    .catch(() => {})
+  return () => {
+    over = true
+    stop()
+  }
+}
+
+/** Closes the window without asking again. */
+export const closeWindow = () => getCurrentWindow().destroy()
+
+/** How many terminals run something that would end with them. */
+export const countBusyTerminals = () => invoke<number>('terminals_busy')
+
 export type ChatText = { id: string; role: 'user' | 'agent' | 'thought'; text: string }
 export type ChatTool = {
   id: string
@@ -531,6 +589,8 @@ export type Terminal = {
   opened: Promise<unknown>
   write(data: string): void
   resize(cols: number, rows: number): void
+  /** Whether something would end with it. */
+  isBusy(): Promise<boolean>
   close(): void
 }
 
@@ -580,6 +640,7 @@ function runTerminal(
     opened,
     write: (data) => send('terminal_write', { data }),
     resize: (cols, rows) => send('terminal_resize', { cols, rows }),
+    isBusy: async () => invoke<boolean>('terminal_busy', { id: await opened }),
     close: () => send('terminal_close', {}),
   }
 }
@@ -626,6 +687,20 @@ export const savePicture = async (name: string, png: Blob) =>
 
 export const copyPicture = (png: Blob) =>
   navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+
+/** What connects the tools to the shared tasks and handoffs. */
+export type Setup = {
+  changes: { path: string; is_new: boolean; preview: string; reformats: boolean }[]
+  /** Those that are connected already. */
+  connected: Record<Subscription, boolean>
+  /** Names exactly these changes. */
+  digest: string
+}
+/** With a project, its instructions for the agents are part of it. */
+export const readSetup = (projectId: number | null, language: string) => invoke<Setup>('setup_plan', { projectId, language })
+/** Fails if other changes would be needed now than those that were shown. */
+export const applySetup = (projectId: number | null, digest: string, language: string) =>
+  invoke<void>('setup_apply', { projectId, digest, language })
 
 export const readTokens = () => invoke<Tokens>('tokens')
 

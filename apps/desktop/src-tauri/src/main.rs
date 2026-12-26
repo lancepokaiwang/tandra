@@ -5,6 +5,7 @@ mod bundled;
 mod commands;
 mod dispatch;
 mod ime;
+mod setup;
 mod update;
 
 use commands::App;
@@ -72,7 +73,10 @@ fn main() {
             commands::create_project,
             commands::rename_project,
             commands::remove_project,
+            commands::create_task,
             commands::update_task,
+            commands::task_history,
+            commands::decisions,
             commands::delete_task,
             commands::project_files,
             commands::project_old_picture,
@@ -92,7 +96,11 @@ fn main() {
             commands::terminal_account,
             commands::terminal_write,
             commands::terminal_resize,
+            commands::terminal_busy,
+            commands::terminals_busy,
             commands::terminal_close,
+            setup::setup_plan,
+            setup::setup_apply,
             dispatch::dispatch_claim,
             dispatch::dispatch_report,
             dispatch::dispatch_link,

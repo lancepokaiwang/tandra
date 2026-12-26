@@ -13,6 +13,8 @@ export type Local = {
   title?: string
   /** How the last turn has ended, if not by itself. */
   end?: 'failed' | 'stopped'
+  /** Whether closing it would end something. */
+  open?: boolean
 }
 
 export type Now = Omit<Session, 'id' | 'since'> & {

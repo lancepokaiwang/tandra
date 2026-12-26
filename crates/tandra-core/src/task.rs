@@ -92,6 +92,8 @@ pub struct TaskPatch {
     pub description: Option<String>,
     pub status: Option<Status>,
     pub assignee: Option<Agent>,
+    /// Leaves the task to nobody. Counts only without `assignee`.
+    pub unassign: bool,
     /// 0 makes it a task of its own again.
     pub parent_id: Option<i64>,
     /// Replaces the whole list.
@@ -256,7 +258,7 @@ pub(crate) fn patch_task(
         title: patch.title.unwrap_or(old.title),
         description: patch.description.unwrap_or(old.description),
         status: patch.status.unwrap_or(old.status),
-        assignee: patch.assignee.or(old.assignee),
+        assignee: patch.assignee.or(old.assignee.filter(|_| !patch.unassign)),
         updated_at: now(conn)?,
         ..old
     };

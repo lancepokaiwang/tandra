@@ -21,6 +21,7 @@ import {
   listDispatchLinks,
   listTasks,
   openIn,
+  type Program,
   type Project,
   readChanges,
   retryDispatch,
@@ -28,13 +29,15 @@ import {
   type Subscription,
   type Task,
 } from '../api'
-import { Chats } from '../chats'
+import { ChatDrafts } from '../chatDrafts'
+import { Chats, goesOn, needsUser } from '../chats'
 import { Drafts } from '../drafts'
 import type { Runner } from '../dispatch'
 import { useLoaded, useRefresh, useSlider } from '../hooks'
 import { useTexts } from '../i18n'
 import { openerIcon, openerName, useOpeners } from '../openers'
 import { EMPTY, forget, keep, keyOf, open, openBehind, type Panes, show as front, type Shown } from '../panes'
+import { readTabs, saveTabs } from '../tabs'
 import { addTaskChat, readTaskChats } from '../taskChats'
 import { needOf } from '../tasks'
 import { guessLink } from '../tree'
@@ -43,7 +46,7 @@ import { Changes } from './Changes'
 import { Conversations, DeleteDialog, type Doomed } from './Conversations'
 import { AutoDispatchSwitch, type DispatchAct, isActive, isUnstarted } from './Dispatch'
 import { Editor } from './Editor'
-import { FileTree } from './FileTree'
+import { FileSearch } from './FileSearch'
 import { Icon } from './Icon'
 import { useMenu, usePathItems } from './Menu'
 import { type AllPulls, PullList } from './Pulls'
@@ -54,6 +57,8 @@ import { Terminals } from './Terminals'
 const WORK_MIN = 215
 const TERMINALS_MIN = 120
 const SPLITTER = 8
+/** A chat without a tab ends so long after its last word. */
+const BEHIND_MS = 10_000
 
 /** Brings a tab to the front, on the side where it is. */
 function toFront(panes: Panes, key: string | undefined): Panes {
@@ -61,11 +66,22 @@ function toFront(panes: Panes, key: string | undefined): Panes {
   return key !== undefined && at >= 0 ? front(panes, at, key) : panes
 }
 
+/** What to show, chosen outside of the view of the project. */
+export type Target =
+  | { task: number }
+  /** `mine` says that it was a chat of this window. */
+  | { agent: Now; mine?: boolean }
+  | { file: string }
+  | { conversation: Conversation }
+  | { begin: { tool: Subscription; message?: string; behind?: boolean } }
+
+/** What the user can see of a project. */
+export type Visible = { chats: string[]; tasks: number[]; terminal: Program | null }
+
 export function ProjectView(props: {
   project: Project
   active: boolean
-  /** A task or an agent to show, chosen outside of this view. */
-  target: { task: number } | { agent: Now } | { begin: { tool: Subscription; message: string } } | undefined
+  target: Target | undefined
   /** Counts the changes of tasks that the user has made by hand. */
   edits: number
   /** The tasks that the user has deleted. */
@@ -81,6 +97,10 @@ export function ProjectView(props: {
   onLive: (id: number, count: number) => void
   onLocal: (id: number, now: Local[]) => void
   onError: (error: unknown) => void
+  /** Gets what is in front now, as JSON of `Visible`. */
+  onVisible: (id: number, visible: string) => void
+  /** The user has done something with a dispatch here. */
+  onTasks: () => void
   /** The project as it has just been saved. */
   onProject: (project: Project) => void
   /** Looks again whether the folders of the projects are there. */
@@ -94,17 +114,20 @@ export function ProjectView(props: {
   const t = useTexts()
   const [tab, setTab] = useState<'files' | 'changes' | 'tasks' | 'conversations' | 'pulls'>(project.general ? 'conversations' : 'files')
   const [drafts] = useState(() => new Drafts(project.id))
-  // What was not saved is open again after a restart.
+  const [chatDrafts] = useState(() => new ChatDrafts(project.id))
+  // The tabs are open again after a restart, and so is what was not saved.
   const [shownIn, setPanes] = useState<Panes>(() =>
-    drafts.dirty().reduce((all, path) => openBehind(all, { type: 'file', path }), EMPTY),
+    drafts.dirty().reduce((all, path) => openBehind(all, { type: 'file', path }), project.exists ? readTabs(project.id) : EMPTY),
   )
   useEffect(() => {
-    window.addEventListener('pagehide', drafts.keep)
+    const all = [drafts, chatDrafts]
+    const keepAll = () => all.forEach((one) => one.keep())
+    window.addEventListener('pagehide', keepAll)
     return () => {
-      window.removeEventListener('pagehide', drafts.keep)
-      drafts.stop()
+      window.removeEventListener('pagehide', keepAll)
+      all.forEach((one) => one.stop())
     }
-  }, [drafts])
+  }, [chatDrafts, drafts])
   const { groups, focus } = shownIn
   const pulls = props.pulls.answers[project.id]
   const openPulls = pulls?.value?.pulls.length ?? 0
@@ -128,20 +151,33 @@ export function ProjectView(props: {
           latest.current.onSettings({
             chatModes: withMode(latest.current.settings.chatModes, conversation, mode),
           }),
-      }),
+      }, chatDrafts),
   )
   const working = useSyncExternalStore(chats.subscribe, chats.working)
   const [running, setRunning] = useState(0)
   /** Conversations that go on in a terminal: the tool and the id. */
   const [inTerminals, setInTerminals] = useState<string[]>([])
-  const lastChat = useRef(0)
-  const newChat = (tool: Subscription, message?: string): string => {
-    const item: Shown = { type: 'chat', tool, number: ++lastChat.current }
+  const [lastChat] = useState(() => {
+    const open = shownIn.groups.flatMap((group) => group.tabs.map(({ item }) => (item.type === 'chat' ? item.number : 0)))
+    return { current: Math.max(chatDrafts.last(), ...open) }
+  })
+  /** Chats that go on without a tab, by their keys. */
+  const [behind, setBehind] = useState<Record<string, Shown>>({})
+  const isShown = (key: string) => groups.some((group) => group.tabs.some((tab) => tab.key === key))
+  /** Shows a chat that is open here, also one without a tab. */
+  const bring = (key: string | undefined) =>
+    setPanes((p) => {
+      const item = key === undefined || p.groups.some((group) => group.tabs.some((tab) => tab.key === key)) ? undefined : behind[key]
+      return item ? open(p, item, true) : toFront(p, key)
+    })
+  /** `behind` leaves the tab in front where it is: nobody has asked for this chat now. */
+  const newChat = (tool: Subscription, message?: string, behind = false): string => {
+    const item: Shown = { type: 'chat', tool, number: ++lastChat.current, quiet: behind }
     if (message) {
       chats.open(keyOf(item), tool, null)
       chats.send(keyOf(item), message, 'start')
-    }
-    setPanes((p) => open(p, item, true))
+    } else chatDrafts.pass(tool, keyOf(item), [...groups.flatMap((group) => group.tabs.map((tab) => tab.key)), ...Object.keys(behind)])
+    setPanes((p) => (behind ? openBehind(p, item) : open(p, item, true)))
     return keyOf(item)
   }
   /** The chats that were started here for a task, and the conversations that they became. */
@@ -189,8 +225,7 @@ export function ProjectView(props: {
   const act = async (task: Task, what: DispatchAct) => {
     const dispatch = task.latest_dispatch
     if (!dispatch) return
-    // Closing the tab would have ended the run, so there is one.
-    if (what === 'open') return setPanes((p) => toFront(p, runner.chatOf(dispatch.id)))
+    if (what === 'open') return bring(runner.chatOf(dispatch.id))
     if (acting.current.has(dispatch.id)) return
     acting.current.add(dispatch.id)
     onError(undefined)
@@ -211,6 +246,7 @@ export function ProjectView(props: {
       acting.current.delete(dispatch.id)
     }
     setChanged((n) => n + 1)
+    props.onTasks()
   }
   const [saving, setSaving] = useState(false)
   const switchDispatch = async (on: boolean) => {
@@ -274,7 +310,7 @@ export function ProjectView(props: {
   const itemOf = (c: Conversation): Shown => {
     const key = chats.find(c.tool, c.id)
     const tabs = groups.flatMap((group) => group.tabs)
-    return tabs.find((tab) => tab.key === key)?.item ?? { type: 'conversation', conversation: c }
+    return tabs.find((tab) => tab.key === key)?.item ?? behind[key ?? ''] ?? { type: 'conversation', conversation: c }
   }
   const chat = shown?.type === 'chat' || shown?.type === 'conversation' ? keyOf(shown) : ''
   const conversation = useSyncExternalStore(
@@ -282,9 +318,31 @@ export function ProjectView(props: {
     () => chats.state(chat)?.conversation ?? undefined,
   )
   useEffect(
-    () => chats.keepOnly(shownIn.groups.flatMap((group) => group.tabs.map((tab) => tab.key))),
-    [chats, shownIn],
+    () => chats.keepOnly([...shownIn.groups.flatMap((group) => group.tabs.map((tab) => tab.key)), ...Object.keys(behind)]),
+    [behind, chats, shownIn],
   )
+  useEffect(() => {
+    if (exists) saveTabs(project.id, shownIn, chats.state, chatDrafts)
+  }, [chatDrafts, chats, exists, now, project.id, shownIn])
+  const leaveBehind = (keys: string[]) =>
+    setBehind((all) => Object.fromEntries(Object.entries(all).filter(([key]) => !keys.includes(key))))
+  // One that has a tab again is a chat like all others.
+  useEffect(() => {
+    const again = Object.keys(behind).filter(isShown)
+    if (again.length > 0) leaveBehind(again)
+  }, [behind, shownIn])
+  useEffect(() => {
+    const over = Object.keys(behind).filter((key) => {
+      const state = chats.state(key)
+      if (!state) return true
+      const isRun = runs.some((run) => runner.chatOf(run.id) === key)
+      // The reason of a failure is only here.
+      return !isRun && !goesOn(state) && !needsUser(state) && state.queue.length === 0 && state.failure === undefined
+    })
+    if (over.length === 0) return
+    const timer = setTimeout(() => leaveBehind(over), BEHIND_MS)
+    return () => clearTimeout(timer)
+  }, [behind, chats, now, runner, runs])
   useEffect(() => () => chats.keepOnly([]), [chats])
   // The runner lets each run start only once, however often this is asked.
   // After `keepOnly`, which would close a chat whose tab is not there yet.
@@ -303,6 +361,29 @@ export function ProjectView(props: {
       })
     }
   }, [runs, runner, chats, t, exists])
+  const [front, setFront] = useState<Program | null>(null)
+  const { onVisible } = props
+  const inFront = groups.flatMap((group) => group.tabs.filter((tab) => tab.key === group.current && !tab.asleep))
+  const visible: Visible = {
+    chats: inFront.filter(({ item }) => item.type === 'chat' || item.type === 'conversation').map((tab) => tab.key),
+    tasks: inFront.flatMap(({ item }) => (item.type === 'task' ? [item.id] : [])),
+    terminal: front,
+  }
+  const inSight = JSON.stringify(visible)
+  useEffect(() => onVisible(project.id, inSight), [inSight, onVisible, project.id])
+  /** The program in a terminal, and the conversation in the list, that should come to the front. */
+  const [attend, setAttend] = useState<{ tool: Subscription }>()
+  const [reveal, setReveal] = useState<{ tool: Subscription; id: string }>()
+  const showAgent = ({ chat, tool, id, state }: Now, mine: boolean) => {
+    const waits = (JSON.parse(blocked) as Local[]).some((one) => one.tool === tool)
+    if (chat && (isShown(chat) || behind[chat])) bring(chat)
+    else if (id && (mine || inTerminals.includes(`${tool} ${id}`))) showConversation(tool, id)
+    else if (state === 'waiting' && waits) setAttend({ tool })
+    else if (id) {
+      setReveal({ tool, id })
+      setRemoved((n) => n + 1)
+    } else onError(t.chatGone)
+  }
   /** The conversation to go on with. A new object for each click. */
   const [resume, setResume] = useState<{ conversation: Conversation }>()
   /** Counts deletions, after which the list is read again. */
@@ -348,7 +429,7 @@ export function ProjectView(props: {
   const showConversation = async (tool: Subscription, id: string) => {
     onError(undefined)
     const key = chats.find(tool, id)
-    if (key && groups.some((group) => group.tabs.some((tab) => tab.key === key))) return setPanes((p) => toFront(p, key))
+    if (key && (isShown(key) || behind[key])) return bring(key)
     try {
       const all = (await listConversations(project.id)).flatMap((one) => one.conversations)
       const found = all.find((one) => one.tool === tool && one.id === id)
@@ -367,11 +448,11 @@ export function ProjectView(props: {
     for (const run of runs) {
       const key = run.task_id === task.id ? runner.chatOf(run.id) : undefined
       const tool = TOOL_OF[run.to]
-      if (key) add({ key: `${tool} ${chats.state(key)?.conversation ?? key}`, tool, kind: run.kind, live: true, open: () => setPanes((p) => toFront(p, key)) })
+      if (key) add({ key: `${tool} ${chats.state(key)?.conversation ?? key}`, tool, kind: run.kind, live: true, open: () => bring(key) })
     }
     for (const [key, id] of Object.entries(taken)) {
       const tool = id === task.id ? chats.toolOf(key) : undefined
-      if (tool) add({ key: `${tool} ${chats.state(key)?.conversation ?? key}`, tool, kind: 'taken', live: false, open: () => setPanes((p) => toFront(p, key)) })
+      if (tool) add({ key: `${tool} ${chats.state(key)?.conversation ?? key}`, tool, kind: 'taken', live: false, open: () => bring(key) })
     }
     for (const { tool, id, task: of } of taskChats.toReversed()) {
       if (of === task.id) add({ key: `${tool} ${id}`, tool, kind: 'taken', live: false, open: () => showConversation(tool, id) })
@@ -412,13 +493,24 @@ export function ProjectView(props: {
     if (!target || reached.current === target) return
     reached.current = target
     if ('begin' in target) {
-      newChat(target.begin.tool, target.begin.message)
+      newChat(target.begin.tool, target.begin.message, target.begin.behind)
       return
     }
     if ('agent' in target) {
       setTab('conversations')
-      const { chat } = target.agent
-      setPanes((p) => toFront(p, chat))
+      showAgent(target.agent, !!target.mine)
+      return
+    }
+    if ('file' in target) {
+      setTab('files')
+      show({ type: 'file', path: target.file })
+      return
+    }
+    if ('conversation' in target) {
+      const { conversation: c } = target
+      setTab('conversations')
+      if (inTerminals.includes(`${c.tool} ${c.id}`)) setResume({ conversation: c })
+      else show(itemOf(c))
       return
     }
     setTab('tasks')
@@ -518,12 +610,14 @@ export function ProjectView(props: {
     try {
       await chats.close(keyOf(item))
       await deleteConversation(project.id, c)
+      chatDrafts.drop(`${c.tool} ${c.id}`)
+      leaveBehind([keyOf(item)])
       setPanes((p) => forget(p, item))
       setGone((all) => [...all, keyOf({ type: 'conversation', conversation: c })])
       return true
     } catch (error) {
       onError(error)
-      if (groups.some((group) => group.tabs.some((tab) => tab.key === keyOf(item)))) {
+      if (isShown(keyOf(item))) {
         chats.open(keyOf(item), c.tool, c.id)
       }
       return false
@@ -675,7 +769,7 @@ export function ProjectView(props: {
             </button>
           </div>
           <div className="scroll" hidden={tab !== 'files' || !exists}>
-            <FileTree
+            <FileSearch
               project={project}
               refresh={files.current}
               selected={shown?.type === 'file' ? shown.path : undefined}
@@ -694,6 +788,8 @@ export function ProjectView(props: {
           <div className="scroll" hidden={tab !== 'tasks'}>
             <AutoDispatchSwitch project={project} onChange={switchDispatch} />
             <Tasks
+              projectId={project.id}
+              refresh={refresh}
               tasks={tasks}
               selected={shown?.type === 'task' ? shown.id : undefined}
               onOpen={(id) => show({ type: 'task', id })}
@@ -710,13 +806,19 @@ export function ProjectView(props: {
               <Conversations
                 gone={gone}
                 folded={folded}
+                reveal={reveal}
+                onRevealed={(found) => {
+                  setReveal(undefined)
+                  if (!found) onError(t.chatGone)
+                }}
+                onUnfold={(keys) => setFolded((all) => all.filter((one) => !keys.includes(one)))}
                 onFold={(key) =>
                   setFolded((all) => (all.includes(key) ? all.filter((one) => one !== key) : [...all, key]))
                 }
                 exists={exists}
                 isOpen={(c) =>
                   inTerminals.includes(`${c.tool} ${c.id}`) ||
-                  groups.some((group) => group.tabs.some((tab) => tab.key === keyOf(itemOf(c))))
+                  isShown(keyOf(itemOf(c))) || behind[keyOf(itemOf(c))] !== undefined
                 }
                 agents={props.agents.filter((agent) => agent.project_id === project.id)}
                 projectId={project.id}
@@ -727,6 +829,7 @@ export function ProjectView(props: {
                   const item = itemOf(conversation)
                   chats.close(keyOf(item)).then(() => setResume({ conversation }))
                   setPanes((p) => forget(p, item))
+                  leaveBehind([keyOf(item)])
                 }}
                 onDelete={(all, kept) => setDoomed({ all, kept })}
                 onOrder={(conversationOrder) => props.onSettings({ conversationOrder })}
@@ -766,6 +869,7 @@ export function ProjectView(props: {
           chatOf={runner.chatOf}
           chats={chats}
           drafts={drafts}
+          onBehind={(items) => setBehind((all) => ({ ...all, ...Object.fromEntries(items.map((item) => [keyOf(item), item])) }))}
           onChat={(tool) => newChat(tool)}
           onHandOver={(task, to) => {
             onError(undefined)
@@ -797,6 +901,8 @@ export function ProjectView(props: {
         active={active}
         open={terminalsOpen}
         onToggle={setTerminalsOpen}
+        attend={attend}
+        onFront={setFront}
         resume={resume} onLive={setRunning} onConversations={setInTerminals} onBlocked={tellBlocked} />
       {doomed && (
         <DeleteDialog

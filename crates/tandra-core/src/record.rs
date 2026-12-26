@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::db::now;
 use crate::task::{find_task, patch_task};
-use crate::{Agent, Dispatch, Error, Project, Result, Status, Store, Task, TaskPatch};
+use crate::{Agent, Dispatch, Error, Project, Result, Status, Store, Task, TaskEvent, TaskPatch};
 
 const CONTEXT_HANDOFFS: i64 = 5;
 const CONTEXT_DECISIONS: i64 = 10;
@@ -51,6 +51,14 @@ pub struct TaskWithHandoff {
     pub latest_handoff: Option<Handoff>,
     /// The latest work dispatch, or its review if there is one.
     pub latest_dispatch: Option<Dispatch>,
+}
+
+/// Everything that has happened to a task. Every list is oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TaskHistory {
+    pub events: Vec<TaskEvent>,
+    pub handoffs: Vec<Handoff>,
+    pub dispatches: Vec<Dispatch>,
 }
 
 /// What an agent needs to resume work. Every list is newest first.
@@ -126,6 +134,34 @@ impl Store {
             .collect())
     }
 
+    pub fn task_history(&self, project_id: i64, task_id: i64) -> Result<TaskHistory> {
+        find_task(&self.conn, project_id, task_id)?;
+        let handoffs = self
+            .conn
+            .prepare("SELECT * FROM handoffs WHERE task_id = ?1 ORDER BY id")?
+            .query_map([task_id], Handoff::from_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(TaskHistory {
+            events: self.task_events(task_id)?,
+            handoffs,
+            dispatches: self.dispatches_of(task_id)?,
+        })
+    }
+
+    /// All of the project, newest first.
+    pub fn decisions(&self, project_id: i64) -> Result<Vec<Decision>> {
+        self.latest_decisions(project_id, -1)
+    }
+
+    /// A negative `limit` means all.
+    fn latest_decisions(&self, project_id: i64, limit: i64) -> Result<Vec<Decision>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT * FROM decisions WHERE project_id = ?1 ORDER BY id DESC LIMIT ?2")?;
+        let rows = stmt.query_map([project_id, limit], Decision::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn add_decision(&self, project_id: i64, content: &str, reason: &str) -> Result<Decision> {
         if content.trim().is_empty() {
             return Err(Error::Invalid("decision content is empty".into()));
@@ -150,11 +186,7 @@ impl Store {
             .prepare("SELECT * FROM handoffs WHERE project_id = ?1 ORDER BY id DESC LIMIT ?2")?
             .query_map([project_id, CONTEXT_HANDOFFS], Handoff::from_row)?
             .collect::<rusqlite::Result<_>>()?;
-        let decisions = self
-            .conn
-            .prepare("SELECT * FROM decisions WHERE project_id = ?1 ORDER BY id DESC LIMIT ?2")?
-            .query_map([project_id, CONTEXT_DECISIONS], Decision::from_row)?
-            .collect::<rusqlite::Result<_>>()?;
+        let decisions = self.latest_decisions(project_id, CONTEXT_DECISIONS)?;
         Ok(Context { project, tasks: self.list_tasks(project_id, false)?, handoffs, decisions })
     }
 }

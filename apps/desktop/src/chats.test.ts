@@ -29,7 +29,18 @@ test('at the end nothing runs and nothing is asked', () => {
     { type: 'closed', error: 'gone' },
   )
   expect(state).toMatchObject({ asks: [], busy: false, closed: true, error: 'gone' })
-  expect(state.items[0]).toMatchObject({ state: 'done' })
+  // Nobody knows whether it was finished.
+  expect(state.items[0]).toMatchObject({ state: 'stopped' })
+})
+
+test('what still ran when the turn was cut off was not finished', () => {
+  const step: ChatEvent = { type: 'tool', id: 'a', title: 'ls', detail: null, output: null, state: 'running' }
+  const end = (error: string | null): ChatEvent => ({ type: 'idle', error })
+  const states = (state: ChatState) => state.items.map((item) => item.kind === 'tool' && item.state)
+  expect(states(after({ type: 'working' }, step, end('overloaded')))).toEqual(['stopped'])
+  expect(states(reduce({ ...START, busy: true, stopped: true }, [step, end(null)]))).toEqual(['stopped'])
+  // Some tools do not report the end of each step.
+  expect(states(after({ type: 'working' }, step, end(null)))).toEqual(['done'])
 })
 
 const QUESTION: ChatEvent = { type: 'text', id: 't', role: 'agent', text: '要用 A 還是 B？', append: false }
@@ -94,6 +105,7 @@ test('a helper has a conversation of its own, and can outlive the turn', () => {
 test('nothing goes on after the tool has ended', () => {
   const state = after({ ...news, state: 'running' }, { type: 'closed', error: null })
   expect(isWorking(state)).toBe(false)
+  expect(state.helpers[0]).toMatchObject({ state: 'stopped' })
 })
 
 test('the output of a stopped task says so, even when its end was heard first', () => {
@@ -124,7 +136,7 @@ test('a helper that nobody has announced does not run, and its steps end with th
   const step: ChatEvent = { type: 'tool', id: 's', title: 'x', detail: null, output: null, state: 'running' }
   expect(isWorking(after({ type: 'inside', id: 'h', events: [step] }))).toBe(false)
   const closed = after({ ...news, state: 'running' }, { type: 'inside', id: 'h', events: [step] }, { type: 'closed', error: null })
-  expect(closed.helpers[0]!.inside.items).toMatchObject([{ state: 'done' }])
+  expect(closed.helpers[0]!.inside.items).toMatchObject([{ state: 'stopped' }])
 })
 
 test('a chat whose tool is ended keeps its text and the reason, and can be opened again', async () => {

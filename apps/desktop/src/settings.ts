@@ -43,7 +43,7 @@ export const DEFAULT_WIDGETS: Widget[] = [
   { id: 'waiting', w: 4, h: 6 },
   { id: 'in_progress', w: 4, h: 6 },
   { id: 'todo', w: 4, h: 6 },
-  { id: 'usage', w: 12, h: 7 },
+  { id: 'usage', w: 12, h: 5 },
   { id: 'pulls', w: 12, h: 4 },
   { id: 'projects', w: 8, h: 8 },
   { id: 'activity', w: 4, h: 8 },

@@ -1,4 +1,4 @@
-import { type MouseEvent, useEffect, useRef } from 'react'
+import { type MouseEvent, useEffect, useRef, useState } from 'react'
 import type { Now } from '../agents'
 import { type Conversation, copyText, type DispatchLink, listConversations, listDispatchLinks, resumeCommand, type Subscription } from '../api'
 import { useLoaded } from '../hooks'
@@ -7,6 +7,7 @@ import { keyOf } from '../panes'
 import { type ConversationOrder, useSettings } from '../settings'
 import { buildTree, type Node } from '../tree'
 import { AgentState } from './Agents'
+import { Filter } from './Filter'
 import { Icon } from './Icon'
 import { useMenu } from './Menu'
 
@@ -31,6 +32,15 @@ const within = (node: Node): (Node & { type: 'conversation' })[] => [
   ...(node.type === 'conversation' ? [node] : []),
 ]
 
+/** The keys from the top of the list down to a node. */
+function pathTo(nodes: Node[], key: string): string[] | undefined {
+  for (const node of nodes) {
+    if (node.key === key) return [key]
+    const below = pathTo(node.children, key)
+    if (below) return [node.key, ...below]
+  }
+}
+
 /** Past conversations of one project. Reads them only while it is on screen. */
 export function Conversations(props: {
   projectId: number
@@ -46,6 +56,11 @@ export function Conversations(props: {
   /** The keys of the nodes whose conversations are folded away. */
   folded: string[]
   onFold: (key: string) => void
+  onUnfold: (keys: string[]) => void
+  /** One that should be found in the list. A new object for each request. */
+  reveal?: { tool: Subscription; id: string }
+  /** Says whether it is in the list. */
+  onRevealed: (found: boolean) => void
   /** Whether the folder of the project is there, which an agent needs. */
   exists: boolean
   /** Those that are open already can always be shown. */
@@ -65,6 +80,36 @@ export function Conversations(props: {
     // Without the links, the list is only less clear.
     () => Promise.all([listConversations(props.projectId), listDispatchLinks(props.projectId).catch(() => [])]),
   )
+  const [wanted, setWanted] = useState('')
+  /** The one that was asked for last. A new object for each request. */
+  const [asked, setAsked] = useState<{ key: string }>()
+  const lit = asked?.key
+  const list = useRef<HTMLDivElement>(null)
+  const { reveal } = props
+  /** An old list may not have it yet, so a second one has to miss it, too. */
+  const missed = useRef<{ reveal: object; value: object }>(undefined)
+  useEffect(() => {
+    if (!reveal || !value) return
+    const path = pathTo(treeOf(value), `${reveal.tool} ${reveal.id}`)
+    if (path) {
+      setWanted('')
+      setAsked({ key: path.at(-1)! })
+      props.onUnfold(path.slice(0, -1))
+      props.onRevealed(true)
+    } else if (missed.current?.reveal !== reveal) missed.current = { reveal, value }
+    else if (missed.current.value !== value) props.onRevealed(false)
+  }, [reveal, value])
+  useEffect(() => {
+    if (!lit) return
+    const row = [...list.current!.querySelectorAll<HTMLElement>('[data-conversation]')].find((one) => one.dataset.conversation === lit)
+    row?.scrollIntoView({ block: 'nearest' })
+    row?.focus()
+  }, [asked])
+  const treeOf = ([tools, links]: NonNullable<typeof value>) =>
+    buildTree(
+      tools.flatMap((tool) => tool.conversations).filter((c) => !props.gone.includes(keyOf({ type: 'conversation', conversation: c }))),
+      links,
+    )
   if (error !== undefined) {
     return (
       <p role="alert" className="error">
@@ -72,11 +117,8 @@ export function Conversations(props: {
       </p>
     )
   }
-  const [tools, links] = value ?? []
-  const all = (tools ?? [])
-    .flatMap((tool) => tool.conversations)
-    .filter((c) => !props.gone.includes(keyOf({ type: 'conversation', conversation: c })))
-  const tree = buildTree(all, links ?? [])
+  const [tools] = value ?? []
+  const tree = value ? treeOf(value) : []
   const failed = tools?.filter((tool) => tool.error !== null) ?? []
   const canOpen = (c: Conversation) => props.exists || !c.resumable || props.isOpen(c)
   const nameOf = ({ conversation: c, link }: Node & { type: 'conversation' }) =>
@@ -119,6 +161,11 @@ export function Conversations(props: {
     node.children.some(
       (child) => (child.type === 'conversation' && stateOf(child.conversation) === 'waiting') || waits(child),
     )
+  const query = wanted.trim().toLowerCase()
+  const found = query
+    ? tree.flatMap(within).filter((node) => `${nameOf(node)} ${node.conversation.title ?? ''}`.toLowerCase().includes(query))
+    : []
+  const away = lit && props.agents.find((a) => `${a.tool} ${a.id}` === lit && a.state !== 'idle' && !a.chat)
   const row = (node: Node, depth = 0) => {
     const open = !props.folded.includes(node.key)
     /** What is folded away must not be missed. */
@@ -165,11 +212,15 @@ export function Conversations(props: {
     const state = hides ? 'waiting' : stateOf(c)
     return (
       <button
-        className="row"
+        className={lit === `${c.tool} ${c.id}` ? 'row lit' : 'row'}
+        data-conversation={`${c.tool} ${c.id}`}
         title={c.title ?? t.untitled}
         aria-current={current ? 'true' : undefined}
         disabled={!canOpen(c)}
-        onClick={() => props.onOpen(c)}
+        onClick={() => {
+          setAsked(undefined)
+          props.onOpen(c)
+        }}
       >
         <span className={`by ${c.tool}`} role="img" aria-label={t.programs[c.tool]}>
           <Icon name={c.tool} size={13} />
@@ -182,16 +233,22 @@ export function Conversations(props: {
     )
   }
   return (
-    <div className="conversations">
+    <div className="conversations" ref={list}>
+      {tree.length > 0 && <Filter label={t.filterConversations} value={wanted} onChange={setWanted} />}
+      {away && (
+        <p role="status" className="hint">
+          {t.answerThere(t.programs[away.tool])}
+        </p>
+      )}
       {failed.map(({ tool, error }) => (
         <p key={tool} role="alert" className="error">
           {t.historyFailed(t.programs[tool], error ?? '')}
         </p>
       ))}
-      {value && all.length === 0 && failed.length === 0 && (
+      {value && tree.length === 0 && failed.length === 0 && (
         <p className="hint">{t.noConversations}</p>
       )}
-      {all.length > 0 && (
+      {tree.length > 0 && !query && (
         <div className="order" role="group" aria-label={t.order}>
           {ORDERS.map((o) => (
             <button key={o} aria-pressed={o === order} onClick={() => props.onOrder(o)}>
@@ -200,7 +257,19 @@ export function Conversations(props: {
           ))}
         </div>
       )}
-      {order === 'time' ? (
+      {query ? (
+        found.length > 0 ? (
+          <ul aria-label={t.conversations}>
+            {found.map((node) => (
+              <li key={node.key} onContextMenu={(e) => menu(e, node)}>
+                {conversation(node.conversation, node.link, false)}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="empty">{t.nothingFound}</p>
+        )
+      ) : order === 'time' ? (
         <ul aria-label={t.conversations}>{tree.map((node) => row(node))}</ul>
       ) : (
         tools?.map(({ tool }) => {

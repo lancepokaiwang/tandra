@@ -24,23 +24,25 @@ export function withFolders(files: string[]): string[] {
   return [...files, ...folders]
 }
 
+/** How well a path or a name fits, from 0 for the best to 3, or null if it does not. */
+export function rank(path: string, wanted: string): number | null {
+  const all = path.toLowerCase()
+  const name = all.slice(all.lastIndexOf('/', all.length - 2) + 1)
+  if (name.startsWith(wanted)) return 0
+  if (name.includes(wanted)) return 1
+  if (all.includes(wanted)) return 2
+  // The letters in this order, as in the search of editors.
+  let at = -1
+  for (const letter of wanted) if ((at = all.indexOf(letter, at + 1)) < 0) return null
+  return 3
+}
+
 /** The best matches first: the name counts more than the folders before it. */
 export function search(paths: string[], query: string, limit = 50): string[] {
   const wanted = query.toLowerCase().replaceAll('\\', '/')
-  const rank = (path: string): number | null => {
-    const all = path.toLowerCase()
-    const name = all.slice(all.lastIndexOf('/', all.length - 2) + 1)
-    if (name.startsWith(wanted)) return 0
-    if (name.includes(wanted)) return 1
-    if (all.includes(wanted)) return 2
-    // The letters in this order, as in the search of editors.
-    let at = -1
-    for (const letter of wanted) if ((at = all.indexOf(letter, at + 1)) < 0) return null
-    return 3
-  }
   return paths
     .flatMap((path) => {
-      const at = rank(path)
+      const at = rank(path, wanted)
       return at === null ? [] : [{ path, at }]
     })
     .sort((a, b) => a.at - b.at || a.path.length - b.path.length || a.path.localeCompare(b.path))

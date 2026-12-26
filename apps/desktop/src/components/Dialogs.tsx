@@ -134,7 +134,7 @@ export function RenameDialog(props: { project: Project; onRename: (name: string)
   )
 }
 
-const AGENTS: Agent[] = ['claude-code', 'codex', 'antigravity']
+export const AGENTS: Agent[] = ['claude-code', 'codex', 'antigravity']
 export const STATUSES: Task['status'][] = ['todo', 'in_progress', 'waiting', 'done']
 
 export function TaskDialog(props: { task: Task; onSave: (change: TaskChange) => unknown; onClose: Close }) {
@@ -149,7 +149,7 @@ export function TaskDialog(props: { task: Task; onSave: (change: TaskChange) => 
     ...(title.trim() !== task.title && { title: title.trim() }),
     ...(description !== task.description && { description }),
     ...(status !== task.status && { status }),
-    ...(assignee && assignee !== task.assignee && { assignee }),
+    ...(assignee !== task.assignee && { assignee }),
   })
   return (
     <Dialog form title={t.editTaskTitle} onClose={props.onClose}>
@@ -176,8 +176,8 @@ export function TaskDialog(props: { task: Task; onSave: (change: TaskChange) => 
             </label>
             <label className="field">
               {t.taskAgent}
-              <select value={assignee ?? ''} onChange={(e) => setAssignee(e.target.value as Agent)}>
-                {task.assignee === null && <option value="">{t.unassigned}</option>}
+              <select value={assignee ?? ''} onChange={(e) => setAssignee((e.target.value || null) as Agent | null)}>
+                <option value="">{t.unassigned}</option>
                 {AGENTS.map((one) => (
                   <option key={one} value={one}>
                     {t.agents[one]}
@@ -274,6 +274,35 @@ export function NewProjectDialog(props: {
           </div>
         </Form>
       )}
+    </Dialog>
+  )
+}
+
+/** Before the tabs of chats close whose AI still does something. */
+export function LeaveChatDialog(props: { count: number; onStop: () => void; onBehind: () => void; onClose: Close }) {
+  const t = useTexts()
+  return (
+    <Dialog title={t.leaveChatTitle(props.count)} onClose={props.onClose}>
+      {(close) => {
+        const after = (act: () => void) => () => {
+          act()
+          close()
+        }
+        return (
+          <div>
+            <p>{t.leaveChatText}</p>
+            <footer>
+              <button onClick={close}>{t.cancel}</button>
+              <button className="danger" onClick={after(props.onStop)}>
+                {t.stopAndClose}
+              </button>
+              <button className="primary" autoFocus onClick={after(props.onBehind)}>
+                {t.goOnBehind}
+              </button>
+            </footer>
+          </div>
+        )
+      }}
     </Dialog>
   )
 }

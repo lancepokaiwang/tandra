@@ -58,6 +58,7 @@ export function Overview(props: {
       ),
     }
   }
+  const actions = useTaskActions()
   const states = (['waiting', 'busy'] as const).flatMap((state) => {
     const count = props.agents.filter((agent) => agent.state === state).length
     return count > 0 ? [{ state, count }] : []
@@ -80,6 +81,10 @@ export function Overview(props: {
             ))}
           </button>
         )}
+        <button onClick={() => actions.add()}>
+          <Icon name="plus" size={14} />
+          {t.newTask}
+        </button>
         {JSON.stringify(widgets) !== JSON.stringify(DEFAULT_WIDGETS) && (
           <button onClick={() => props.onWidgets(DEFAULT_WIDGETS)}>
             <Icon name="refresh" size={14} />

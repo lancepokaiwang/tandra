@@ -5,6 +5,7 @@ import '@xterm/xterm/css/xterm.css'
 import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useId, useRef, useState } from 'react'
 import { type Conversation, copyText, openTerminal, pasteText, type Program, type Terminal } from '../api'
 import { useSlider } from '../hooks'
+import { ConfirmDialog } from './Dialogs'
 import { describeError, useTexts } from '../i18n'
 import { type Palette, useDark, useSettings } from '../settings'
 import { Icon } from './Icon'
@@ -23,6 +24,10 @@ export function Terminals(props: {
   /** Closed, there is only a bar, and the programs go on. */
   open: boolean
   onToggle: (open: boolean) => void
+  /** The program that needs an answer, which should come to the front. A new object for each request. */
+  attend?: { tool: Program }
+  /** Gets the program in front, or null if none can be seen. */
+  onFront?: (program: Program | null) => void
   /** A conversation to go on with, chosen outside of this panel. */
   resume: { conversation: Conversation } | undefined
   /** Gets the number of programs that run now. */
@@ -38,6 +43,8 @@ export function Terminals(props: {
   const openMenu = useMenu()
   const [tabs, setTabs] = useState<Tab[]>([])
   const [current, setCurrent] = useState(0)
+  const latest = useRef({ tabs, current })
+  latest.current = { tabs, current }
   const nextKey = useRef(1)
   const panel = useRef<HTMLDivElement>(null)
   /** Counts how often the user wants to go into the terminal in front. */
@@ -68,10 +75,22 @@ export function Terminals(props: {
     const next = panel.current!.querySelector<HTMLElement>('[data-current] button, .launcher:enabled')
     ;(next ?? panel.current!.querySelector<HTMLElement>('.launch'))?.focus()
   }, [tabs])
+  const programs = useRef(new Map<number, Terminal>())
+  /** The one that the user wants to close although something runs in it. */
+  const [busy, setBusy] = useState<Tab>()
+  const ask = async (tab: Tab) => {
+    // One that does not answer has nothing to lose.
+    const runs = !tab.ended && (await programs.current.get(tab.key)?.isBusy().catch(() => false))
+    if (runs) setBusy(tab)
+    else close(tab.key)
+  }
   const close = (key: number) => {
+    programs.current.delete(key)
+    // Another one can have been opened while this one was asked.
+    const { tabs, current } = latest.current
     const index = tabs.findIndex((tab) => tab.key === key)
     const rest = tabs.filter((tab) => tab.key !== key)
-    setTabs(rest)
+    setTabs((all) => all.filter((tab) => tab.key !== key))
     closed.current = true
     if (key === current) setCurrent((rest[index] ?? rest.at(-1))?.key ?? 0)
   }
@@ -101,6 +120,18 @@ export function Terminals(props: {
     } else start(tool, id)
     // Only a new request counts, not a change of the tabs.
   }, [resume])
+
+  const { attend, onFront } = props
+  useEffect(() => {
+    const waiting = attend && tabs.find((tab) => tab.blocked && !tab.ended && (tab.program === attend.tool || tab.program === 'shell'))
+    if (!waiting) return
+    setCurrent(waiting.key)
+    onToggle(true)
+    setEntered((n) => n + 1)
+    // Only a new request counts, not a change of the tabs.
+  }, [attend])
+  const front = (open && tabs.find((tab) => tab.key === current && !tab.ended)?.program) || null
+  useEffect(() => onFront?.(front), [front, onFront])
 
   const running = tabs.filter((tab) => !tab.ended).length
   useEffect(() => onLive(running), [onLive, running])
@@ -220,7 +251,7 @@ export function Terminals(props: {
                 <button
                   className="close"
                   aria-label={t.closeTerminal(name(tab))}
-                  onClick={() => close(tab.key)}
+                  onClick={() => ask(tab)}
                 >
                   <Icon name="close" size={12} />
                 </button>
@@ -239,7 +270,11 @@ export function Terminals(props: {
       {tabs.map((tab) => (
         <Screen
           key={tab.key}
-          start={(...rest) => openTerminal(projectId, tab.program, tab.resume, ...rest)}
+          start={(...rest) => {
+            const terminal = openTerminal(projectId, tab.program, tab.resume, ...rest)
+            programs.current.set(tab.key, terminal)
+            return terminal
+          }}
           visible={active && open && tab.key === current}
           entered={entered}
           hint={hint}
@@ -247,6 +282,15 @@ export function Terminals(props: {
           onBlock={(blocked) => block(tab.key, blocked)}
         />
       ))}
+      {busy && (
+        <ConfirmDialog
+          title={t.closeTerminalTitle}
+          texts={[t.closeTerminalText(name(busy))]}
+          act={t.stopAndClose}
+          onAct={() => close(busy.key)}
+          onClose={() => setBusy(undefined)}
+        />
+      )}
     </div>
   )
 }

@@ -4,6 +4,7 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -20,7 +21,7 @@ When you start a task, set it to in_progress with update_task; set it to done wh
 Before you stop, call add_handoff with what is done and what comes next.
 <!-- tandra:end -->";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Change {
     pub path: PathBuf,
     /// `None` when the file does not exist yet.
@@ -49,20 +50,64 @@ type Result<T> = std::result::Result<T, SetupError>;
 /// Returns the new text, or a description of what is wrong with the old one.
 type Edit<'a> = &'a dyn Fn(&str) -> std::result::Result<String, String>;
 
+/// The file of each agent that names its MCP servers.
+fn server_files(home: &Path) -> [(&'static str, PathBuf); 3] {
+    [
+        ("claude", home.join(".claude.json")),
+        ("codex", home.join(".codex").join("config.toml")),
+        ("antigravity", home.join(".gemini").join("config").join("mcp_config.json")),
+    ]
+}
+
+/// The plan for the window, which shows it before anything is written.
+pub fn describe(home: &Path, changes: &[Change]) -> Value {
+    let shown = changes.iter().map(|c| {
+        json!({
+            "path": c.path,
+            "is_new": c.before.is_none(),
+            "preview": preview(c),
+            "reformats": reformats(c),
+        })
+    });
+    let connected = server_files(home)
+        .map(|(agent, file)| (agent.to_owned(), changes.iter().all(|c| c.path != file).into()));
+    json!({
+        "changes": shown.collect::<Vec<_>>(),
+        "connected": Map::from_iter(connected),
+        "digest": digest(changes),
+    })
+}
+
+/// Tells whether a plan is still the one that was shown.
+pub fn digest(changes: &[Change]) -> String {
+    let mut hasher = DefaultHasher::new();
+    changes.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
 /// Works out every change without writing. Files that need none are left out.
-pub fn plan_setup(home: &Path, project: &Path, mcp_bin: &Path) -> Result<Vec<Change>> {
+/// Without a project, only the settings of the agents count.
+pub fn plan_setup<'a>(
+    home: &Path,
+    project: impl Into<Option<&'a Path>>,
+    mcp_bin: &Path,
+) -> Result<Vec<Change>> {
     let bin = mcp_bin.to_string_lossy();
     let json_edit = |text: &str| edit_json(text, &bin);
     let toml_edit = |text: &str| edit_toml(text, &bin);
     let claude_rule = |text: &str| allow(text, &["mcp__tandra__*", "mcp__tandra"]);
     let antigravity_rule = |text: &str| allow(text, &["mcp(tandra/*)"]);
+    let [(_, claude), (_, codex), (_, antigravity)] = server_files(home);
     let mut files: Vec<(PathBuf, Edit)> = vec![
-        (home.join(".claude.json"), &json_edit),
+        (claude, &json_edit),
         (home.join(".claude").join("settings.json"), &claude_rule),
-        (home.join(".codex").join("config.toml"), &toml_edit),
-        (home.join(".gemini").join("config").join("mcp_config.json"), &json_edit),
-        (project.join("AGENTS.md"), &edit_instructions),
+        (codex, &toml_edit),
+        (antigravity, &json_edit),
     ];
+    let project = project.into();
+    if let Some(project) = project {
+        files.push((project.join("AGENTS.md"), &edit_instructions));
+    }
     let antigravity_cli = home.join(".gemini").join("antigravity-cli");
     if antigravity_cli.is_dir() {
         files.push((antigravity_cli.join("settings.json"), &antigravity_rule));
@@ -70,8 +115,7 @@ pub fn plan_setup(home: &Path, project: &Path, mcp_bin: &Path) -> Result<Vec<Cha
     if let Some(folder) = desktop_app_folder(home) {
         files.push((folder.join(DESKTOP_CONFIG), &json_edit));
     }
-    let claude_md = project.join("CLAUDE.md");
-    if claude_md.exists() {
+    if let Some(claude_md) = project.map(|p| p.join("CLAUDE.md")).filter(|file| file.exists()) {
         files.push((claude_md, &edit_instructions));
     }
     let mut changes = Vec::new();

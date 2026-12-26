@@ -50,6 +50,9 @@ export function TextEditor(props: {
   const [where, setWhere] = useState({ line: 1, column: 1, selected: 0 })
   const [language, setLanguage] = useState('')
   const wrapping = useRef(new Compartment())
+  /** The words of the editor itself, which change with the language. */
+  const wording = useRef(new Compartment())
+  const words = [EditorState.phrases.of(t.editorPhrases), EditorView.contentAttributes.of({ 'aria-label': t.editorText(nameOf(path)) })]
   const latest = useRef(props)
   latest.current = props
 
@@ -81,8 +84,7 @@ export function TextEditor(props: {
           highlightActiveLine(),
           highlightSelectionMatches(),
           search({ top: true }),
-          EditorState.phrases.of(t.editorPhrases),
-          EditorView.contentAttributes.of({ 'aria-label': t.editorText(nameOf(path)) }),
+          wording.current.of(words),
           speaks.of([]),
           wrapping.current.of([]),
           keymap.of([
@@ -122,7 +124,12 @@ export function TextEditor(props: {
       over = true
       editor.destroy()
     }
-  }, [path, t])
+  }, [path])
+
+  // Without a new editor, which would forget the cursor and what can be undone.
+  useEffect(() => {
+    view.current!.dispatch({ effects: wording.current.reconfigure(words) })
+  }, [t])
 
   // Only the part that is different, so that the cursor and the view stay.
   useEffect(() => {
@@ -138,11 +145,11 @@ export function TextEditor(props: {
       changes: { from, to: old.length - end, insert: text.slice(from, text.length - end) },
       annotations: Outside.of(true),
     })
-  }, [text, path, t])
+  }, [text, path])
 
   useEffect(() => {
     view.current!.dispatch({ effects: wrapping.current.reconfigure(wrap ? EditorView.lineWrapping : []) })
-  }, [wrap, path, t])
+  }, [wrap, path])
 
   return (
     <div className="text-editor">

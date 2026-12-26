@@ -2,6 +2,8 @@ import { useEffect, useId, useRef, useState } from 'react'
 import type { Subscription, Task } from '../api'
 import { describeError, timeAgo, useTexts } from '../i18n'
 import { before, blockers, inOrder, isOver, needOf, partsOf, wholeOf } from '../tasks'
+import { Filter } from './Filter'
+import { Decisions, TaskTimeline } from './History'
 import { type DispatchAct, DispatchView, dispatchLabel, isActive } from './Dispatch'
 import { Icon } from './Icon'
 import { useMenu } from './Menu'
@@ -18,6 +20,8 @@ export type ChatOfTask = {
 }
 
 export function Tasks(props: {
+  projectId: number
+  refresh: number
   tasks: { value?: Task[]; error?: unknown }
   selected: number | undefined
   onOpen: (id: number) => void
@@ -31,6 +35,8 @@ export function Tasks(props: {
   const openMenu = useMenu()
   const actions = useTaskActions()
   const [showDone, setShowDone] = useState(false)
+  const [showDecisions, setShowDecisions] = useState(false)
+  const [wanted, setWanted] = useState('')
   /** The big tasks whose parts are folded away. */
   const [folded, setFolded] = useState<number[]>([])
   const { value, error } = props.tasks
@@ -49,7 +55,25 @@ export function Tasks(props: {
     )
   }
   if (!value) return null
-  if (value.length === 0) return <p className="hint">{t.noTasks}</p>
+  const head = (
+    <Filter label={t.filterTasks} value={wanted} onChange={setWanted}>
+      <button aria-label={t.newTask} title={t.newTask} onClick={() => actions.add(props.projectId, props.onOpen)}>
+        <Icon name="plus" size={14} />
+      </button>
+    </Filter>
+  )
+  const decisions = (
+    <Decisions projectId={props.projectId} refresh={props.refresh} open={showDecisions} onToggle={() => setShowDecisions(!showDecisions)} />
+  )
+  if (value.length === 0) {
+    return (
+      <>
+        {head}
+        <p className="hint">{t.noTasks}</p>
+        {decisions}
+      </>
+    )
+  }
 
   const row = (task: Task, step?: number) => {
     const need = needOf(task)
@@ -135,6 +159,22 @@ export function Tasks(props: {
       </section>
     )
 
+  const query = wanted.trim().toLowerCase()
+  if (query) {
+    const found = value.filter((task) => `#${task.id} ${task.title}`.toLowerCase().includes(query))
+    return (
+      <>
+        {head}
+        {found.length === 0 && <p className="empty">{t.nothingFound}</p>}
+        <ul className="task-group">
+          {found.map((task) => (
+            <li key={task.id}>{row(task)}</li>
+          ))}
+        </ul>
+      </>
+    )
+  }
+
   const over = value.filter((task) => {
     let top = task
     for (let whole = wholeOf(top, value); whole; whole = wholeOf(top, value)) top = whole
@@ -148,6 +188,7 @@ export function Tasks(props: {
   const rest = alone.filter((task) => !needy.includes(task))
   return (
     <>
+      {head}
       {list(t.statuses.waiting, 'waiting', needy)}
       {wholes.map((whole) => {
         const parts = partsOf(whole, value)
@@ -190,6 +231,7 @@ export function Tasks(props: {
           )}
         </section>
       )}
+      {decisions}
     </>
   )
 }
@@ -199,6 +241,7 @@ const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
 export function TaskView(props: {
   task: Task
   tasks: Task[]
+  refresh: number
   /** Without the folder of the project, no agent can start. */
   missing: boolean
   /** Whether this window runs its dispatch. */
@@ -333,6 +376,7 @@ export function TaskView(props: {
           </dl>
         </section>
       )}
+      <TaskTimeline task={task} refresh={props.refresh} />
     </article>
   )
 }

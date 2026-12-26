@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { beginProject, ended, type Local, merge, type Now } from './agents'
 import {
   addProject,
+  closeWindow,
+  countBusyTerminals,
   createProject,
   generalProject,
   listActivity,
@@ -9,49 +11,67 @@ import {
   listOpenTasks,
   listProjects,
   notify,
+  onCloseRequested,
   type Project,
   removeProject,
   renameProject,
   restartToUpdate,
-  type Subscription,
 } from './api'
-import { type NewProject, NewProjectDialog } from './components/Dialogs'
+import { ConfirmDialog, type NewProject, NewProjectDialog } from './components/Dialogs'
+import { FirstSteps } from './components/FirstSteps'
 import { MenuProvider } from './components/Menu'
-import { Notices } from './components/Notices'
+import { LOOKS, Notices, noticeText } from './components/Notices'
 import { Overview } from './components/Overview'
 import { ProjectActionsProvider } from './components/ProjectActions'
 import { type Place, ProjectList } from './components/ProjectList'
-import { ProjectView } from './components/ProjectView'
+import { ProjectView, type Target, type Visible } from './components/ProjectView'
 import { usePulls } from './components/Pulls'
+import { QuickOpen, useQuickKeys } from './components/QuickOpen'
 import { Report } from './components/Report'
 import { SchedulesPage } from './components/SchedulesPage'
 import { SettingsDialog } from './components/SettingsDialog'
 import { TaskActionsProvider } from './components/TaskActions'
 import { useUsage } from './components/Usage'
 import { useDispatches } from './dispatch'
+import { forgetChatDrafts } from './chatDrafts'
 import { forgetDrafts } from './drafts'
 import { useLoaded, useRefresh } from './hooks'
+import { Icon } from './components/Icon'
 import { describeError, detectLanguage, texts, TextsContext } from './i18n'
-import { MOST, newsOf, type Notice } from './notices'
+import { MOST, needKey, type News, newsOf, type Notice, readNotices, saveNotices, taskNews } from './notices'
 import { type Schedule, useSchedules } from './schedules'
 import { needOf } from './tasks'
 import { SettingsContext, useSettingsStore } from './settings'
 import { chime } from './sound'
+import { forgetTabs } from './tabs'
 import { useUpdates } from './updates'
 
 /** The overview asks git about every project, so it does that less often. */
 const OVERVIEW_MS = 5000
 /** Without the focus three times as long, which is still less than 10 s. */
 const AGENTS_MS = 2500
+/** The window must not wait longer for an answer before it closes. */
+const ASK_MS = 2000
+
+const PLACE = 'tandra.place'
+/** What was selected when Tandra was closed. */
+function readPlace(): Place {
+  try {
+    const place: unknown = JSON.parse(localStorage.getItem(PLACE) ?? 'null')
+    return typeof place === 'number' || place === 'schedules' || place === 'report' ? place : null
+  } catch {
+    return null
+  }
+}
 
 export function App() {
   const [settings, changeSettings] = useSettingsStore()
   const [settingsOpen, setSettingsOpen] = useState(false)
   const updates = useUpdates(settings.autoUpdate)
   const [projects, setProjects] = useState<Project[]>()
-  const [selected, setSelected] = useState<Place>(null)
+  const [selected, setSelected] = useState<Place>(readPlace)
   // Projects that were opened once stay mounted, so their terminals go on.
-  const [visited, setVisited] = useState<number[]>([])
+  const [visited, setVisited] = useState<number[]>(typeof selected === 'number' ? [selected] : [])
   const [live, setLive] = useState<Record<number, number>>({})
   const [listError, setListError] = useState<unknown>()
   const [actionError, setActionError] = useState<unknown>()
@@ -100,9 +120,7 @@ export function App() {
   // Their projects are opened in the back, and stay open for the chats.
   useEffect(() => setVisited((ids) => [...new Set([...ids, ...runs.map((run) => run.project_id)])]), [runs])
   /** The task that was clicked in the overview. A new object for each click. */
-  const [target, setTarget] = useState<
-    { project: number } & ({ task: number } | { agent: Now } | { begin: { tool: Subscription; message: string } })
-  >()
+  const [target, setTarget] = useState<{ project: number } & Target>()
 
   const language =
     settings.language === 'system' ? detectLanguage(navigator.languages) : settings.language
@@ -111,9 +129,43 @@ export function App() {
     document.documentElement.lang = language
   }, [language])
 
-  const [notices, setNotices] = useState<Notice[]>([])
+  const [notices, setNotices] = useState<Notice[]>(readNotices)
   const [noticesOpen, setNoticesOpen] = useState(false)
-  const lastNotice = useRef(0)
+  useEffect(() => saveNotices(notices), [notices])
+  const lastNotice = useRef(Math.max(0, ...notices.map((one) => one.id)))
+  /** What can be seen of each project if it is selected, as JSON. */
+  const [visible, setVisible] = useState<Record<number, string>>({})
+  const tellVisible = useCallback((id: number, now: string) => setVisible((all) => ({ ...all, [id]: now })), [])
+  /** Whether the user looks at what the news is about. */
+  const sees = (one: News) => {
+    if (one.project_id !== selected || !visible[selected] || !document.hasFocus()) return false
+    const now = JSON.parse(visible[selected]) as Visible
+    if (one.task !== undefined) return now.tasks.includes(one.task)
+    if (one.chat) return now.chats.includes(one.chat)
+    return now.terminal === 'shell' || (now.terminal !== null && now.terminal === one.tool)
+  }
+  // `refresh` changes when the focus comes back.
+  useEffect(() => {
+    if (notices.some((one) => !one.read && sees(one))) {
+      setNotices((all) => all.map((one) => (!one.read && sees(one) ? { ...one, read: true } : one)))
+    }
+  }, [notices, visible, selected, refresh])
+  const announce = (news: News[]) => {
+    if (news.length === 0) return
+    const at = new Date().toISOString()
+    const fresh = news.map((one): Notice => ({ ...one, id: ++lastNotice.current, at, read: sees(one) }))
+    setNotices((all) => [...fresh.toReversed(), ...all].slice(0, MOST))
+    const unseen = fresh.filter((one) => !one.read)
+    if (unseen.length === 0) return
+    // One sound for all, and the one that needs the user counts most.
+    if (settings.sound) chime(LOOKS[(unseen.find((one) => LOOKS[one.kind] === 'waiting') ?? unseen[0]!).kind])
+    if (!settings.notify || document.hasFocus()) return
+    for (const one of unseen) {
+      const name = projects?.find((p) => p.id === one.project_id)?.name
+      // The notice in the window is still there if the system shows none.
+      notify(noticeText(one, t), [one.title, name].filter(Boolean).join('\n')).catch(() => {})
+    }
+  }
   /** Undefined until the first list of agents is there. What was before is no news. */
   const known = useRef<{ local: Record<number, Local[]>; agents: Now[] }>(undefined)
   useEffect(() => {
@@ -121,26 +173,28 @@ export function App() {
     const now = { local, agents }
     const news = known.current ? newsOf(known.current, now) : []
     known.current = now
-    if (news.length === 0) return
-    const focused = document.hasFocus()
-    const at = new Date().toISOString()
-    const fresh = news.map((one) => {
-      // The user looks at the project, and sees it there.
-      const read = focused && one.project_id === selected
-      return { ...one, id: ++lastNotice.current, at, read }
-    })
-    setNotices((all) => [...fresh.toReversed(), ...all].slice(0, MOST))
-    const unseen = fresh.filter((one) => !one.read)
-    if (unseen.length === 0) return
-    // One sound for all, and the one that needs the user counts most.
-    if (settings.sound) chime((unseen.find((one) => one.kind === 'waiting') ?? unseen[0]!).kind)
-    if (!settings.notify || focused) return
-    for (const { kind, tool, title, project_id } of unseen) {
-      const name = projects?.find((p) => p.id === project_id)?.name
-      // The notice in the window is still there if the system shows none.
-      notify(t.noticeKinds[kind](t.programs[tool]), [title, name].filter(Boolean).join('\n')).catch(() => {})
-    }
+    announce(news)
   }, [local, agents, sessions.value])
+  /** The dispatches that had a chat in this window, which says itself what it needs. */
+  const chatted = useRef(new Set<number>())
+  useEffect(() => {
+    for (const run of runs) if (runner.chatOf(run.id)) chatted.current.add(run.id)
+  }, [runs, runner, local])
+  /** The tasks that the user has changed by hand, until they are read again. */
+  const touched = useRef(new Set<number>())
+  const needs = useRef<Set<string>>(undefined)
+  useEffect(() => {
+    if (!tasks.value) return
+    const news = needs.current ? taskNews(needs.current, tasks.value) : []
+    needs.current = new Set(tasks.value.flatMap((task) => needKey(task) ?? []))
+    const told = tasks.value.filter((task) => {
+      const { latest_dispatch: dispatch } = task
+      return touched.current.has(task.id) || (dispatch?.status !== 'pending' && chatted.current.has(dispatch?.id ?? 0))
+    })
+    touched.current.clear()
+    announce(news.filter((one) => !told.some((task) => task.id === one.task)))
+  }, [tasks.value])
+  const needy = tasks.value?.filter((task) => needOf(task) === 'allow') ?? []
   const showNotices = (open: boolean) => {
     setNoticesOpen(open)
     // They are marked as new while the user reads them.
@@ -149,7 +203,8 @@ export function App() {
   /** What waits for the user counts until it is answered. */
   const unseen =
     agents.filter((agent) => agent.state === 'waiting').length +
-    notices.filter((one) => !one.read && one.kind !== 'waiting').length
+    needy.length +
+    notices.filter((one) => !one.read && one.kind !== 'waiting' && one.kind !== 'allow').length
 
   const select = (id: Place) => {
     setActionError(undefined)
@@ -157,15 +212,23 @@ export function App() {
     if (typeof id === 'number') setVisited((ids) => (ids.includes(id) ? ids : [...ids, id]))
   }
 
+  useEffect(() => localStorage.setItem(PLACE, JSON.stringify(selected)), [selected])
+  // The project can be gone since the last time.
+  useEffect(() => {
+    if (projects && typeof selected === 'number' && !projects.some((p) => p.id === selected)) setSelected(null)
+  }, [projects, selected])
+
   const openTask = (project: number, task: number) => {
     select(project)
     setTarget({ project, task })
   }
 
-  const openAgent = (agent: Now) => {
-    select(agent.project_id)
-    setTarget({ project: agent.project_id, agent })
+  const openTarget = (project: number, target: Target) => {
+    select(project)
+    setTarget({ project, ...target })
   }
+  const [quick, setQuick] = useState(false)
+  useQuickKeys(() => setQuick(true))
 
   // Projects can also be added on the command line, and folders can be moved
   // away. `refresh` changes with the focus, too.
@@ -173,14 +236,19 @@ export function App() {
     load()
   }, [load, refresh])
 
-  const enter = (project: Project) => {
+  const enter = (project: Project, show = true) => {
     version.current++
     setProjects((list = []) => [...list.filter((p) => p.id !== project.id), project])
-    select(project.id)
+    if (show) select(project.id)
   }
+  /** Whether the first steps are shown. Not known until the first list is there. */
+  const [starting, setStarting] = useState<boolean>()
+  useEffect(() => {
+    if (projects) setStarting((now) => now ?? projects.every((p) => p.general))
+  }, [projects])
   const add = async () => {
     const project = await addProject()
-    if (project) enter(project)
+    if (project) enter(project, !(starting && selected === null))
   }
   /** Without the place for chats that belong to none. */
   const folders = useMemo(() => projects?.filter((p) => !p.general), [projects])
@@ -188,20 +256,23 @@ export function App() {
   const openGeneral = () =>
     general ? select(general.id) : generalProject().then(enter).catch(setActionError)
   /** Its project works in the back, so the user is not taken away from what they do. */
-  const run = ({ project, tool, prompt }: Schedule) => {
+  const run = ({ project, tool, prompt }: Schedule, behind: boolean) => {
     setVisited((ids) => (ids.includes(project) ? ids : [...ids, project]))
-    setTarget({ project, begin: { tool, message: prompt } })
+    setTarget({ project, begin: { tool, message: prompt, behind } })
   }
   /** One after the other, because a project looks at one target at a time. */
   const [waitingRuns, setWaitingRuns] = useState<Schedule[]>([])
   useEffect(() => {
     const [first, ...others] = waitingRuns
     if (!first) return
-    if (projects?.some((p) => p.id === first.project && p.exists)) run(first)
-    else setActionError(t.scheduleFailed(first.title))
+    run(first, true)
     setWaitingRuns(others)
   }, [waitingRuns])
-  const schedules = useSchedules(projects !== undefined, (one) => setWaitingRuns((all) => [...all, one]))
+  const schedules = useSchedules(projects !== undefined, {
+    canRun: (one) => !!projects?.some((p) => p.id === one.project && p.exists),
+    onRun: (one) => setWaitingRuns((all) => [...all, one]),
+    onBlocked: (one) => setActionError(t.scheduleFailed(one.title)),
+  })
   const [creating, setCreating] = useState(false)
   const create = async ({ parent, name, purpose, git, agent }: NewProject) => {
     const project = await createProject(parent, name, purpose, git)
@@ -226,12 +297,43 @@ export function App() {
     setLocal(({ [id]: _, ...rest }) => rest)
     if (selected === id) setSelected(null)
     forgetDrafts(id)
+    forgetChatDrafts(id)
+    forgetTabs(id)
     schedules.forget(id)
   }
 
-  const update = () => {
+  const locals = useRef(local)
+  locals.current = local
+  /** What would end with the window, or nothing. */
+  const countWork = async () => {
+    const chats = Object.values(locals.current).flat().filter((one) => one.open).length
+    const late = new Promise<number>((done) => setTimeout(done, ASK_MS, 0))
+    const terminals = await Promise.race([countBusyTerminals().catch(() => 0), late])
+    return chats + terminals > 0 ? { chats, terminals } : undefined
+  }
+  /** Asks before the window closes, or before it starts again with an update. */
+  const [leaving, setLeaving] = useState<{ chats: number; terminals: number; update: boolean }>()
+  /** All that is kept for the next time is written down when the page goes. */
+  const writeDown = () => window.dispatchEvent(new Event('pagehide'))
+  useEffect(
+    () =>
+      onCloseRequested(async () => {
+        const work = await countWork()
+        if (work) setLeaving({ ...work, update: false })
+        else writeDown()
+        return !work
+      }),
+    [],
+  )
+  const restart = () => {
+    writeDown()
+    return restartToUpdate()
+  }
+  const update = async () => {
     setActionError(undefined)
-    restartToUpdate().catch(setActionError)
+    const work = await countWork()
+    if (work) setLeaving({ ...work, update: true })
+    else restart().catch(setActionError)
   }
 
   const countLive = useCallback(
@@ -249,9 +351,11 @@ export function App() {
       <SettingsContext value={settings}>
         <MenuProvider onError={setActionError}>
           <TaskActionsProvider
-            onChange={(gone) => {
+            projects={folders?.filter((p) => p.exists) ?? []}
+            onChange={(id, gone) => {
+              touched.current.add(id)
               setEdits((n) => n + 1)
-              if (gone !== undefined) setDeleted((all) => [...all, gone])
+              if (gone) setDeleted((all) => [...all, id])
             }}
           >
             <ProjectActionsProvider live={live} onRename={rename} onRemove={remove}>
@@ -263,6 +367,7 @@ export function App() {
                   selected={selected}
                   waiting={tasks.value?.filter((task) => needOf(task)).length ?? 0}
                   agents={agents}
+                  needy={needy.map((task) => task.project_id)}
                   news={news}
                   live={live}
                   onSelect={select}
@@ -270,6 +375,7 @@ export function App() {
                   onCreate={() => setCreating(true)}
                   unseen={unseen}
                   onNotices={() => showNotices(!noticesOpen)}
+                  onQuickOpen={() => setQuick(true)}
                   onSettings={() => setSettingsOpen(true)}
                   update={updates.status?.ready ?? null}
                   onUpdate={update}
@@ -284,11 +390,15 @@ export function App() {
                     notices={notices}
                     onAgent={(agent) => {
                       showNotices(false)
-                      openAgent(agent)
+                      openTarget(agent.project_id, { agent })
                     }}
-                    onNotice={({ tool, session, project_id, chat }) => {
+                    onNotice={({ tool, session, project_id, chat, mine, task }) => {
                       showNotices(false)
-                      openAgent({ tool, id: session, project_id, chat, state: 'idle', since: null })
+                      if (task !== undefined) return openTask(project_id, task)
+                      if (!tool) return
+                      const now = agents.find((one) => one.project_id === project_id && one.tool === tool && one.id === session)
+                      const agent = now ?? { tool, id: session, project_id, chat, state: 'idle', since: null }
+                      openTarget(project_id, { agent, mine: mine || chat !== undefined })
                     }}
                     onClear={() => setNotices([])}
                     onClose={() => showNotices(false)}
@@ -298,13 +408,32 @@ export function App() {
                   {[listError, actionError].map(
                     (error, i) =>
                       error !== undefined && (
-                        <p key={i} role="alert" className="error banner">
-                          {describeError(error, t)}
-                        </p>
+                        <div key={i} className="error banner">
+                          <p role="alert">{describeError(error, t)}</p>
+                          <button
+                            className="ghost"
+                            aria-label={t.dismiss}
+                            title={t.dismiss}
+                            onClick={() => (i === 0 ? setListError(undefined) : setActionError(undefined))}
+                          >
+                            <Icon name="close" size={14} />
+                          </button>
+                        </div>
                       ),
                   )}
-                  {folders?.length === 0 && selected === null && <p className="hint">{t.noProjects}</p>}
-                  {folders && folders.length > 0 && selected === null && (
+                  {starting && folders && selected === null && (
+                    <FirstSteps
+                      projects={folders}
+                      onAddExisting={() => {
+                        setActionError(undefined)
+                        add().catch(setActionError)
+                      }}
+                      onCreate={() => setCreating(true)}
+                      onDone={() => setStarting(false)}
+                    />
+                  )}
+                  {starting === false && folders?.length === 0 && selected === null && <p className="hint">{t.noProjects}</p>}
+                  {starting === false && folders && folders.length > 0 && selected === null && (
                     <Overview
                       projects={folders}
                       tasks={tasks}
@@ -327,7 +456,7 @@ export function App() {
                       refresh={refresh}
                       onRun={(one) => {
                         select(one.project)
-                        run(one)
+                        run(one, false)
                       }}
                     />
                   )}
@@ -351,6 +480,8 @@ export function App() {
                         onLive={countLive}
                         onLocal={tellLocal}
                         onError={setActionError}
+                        onVisible={tellVisible}
+                        onTasks={() => setEdits((n) => n + 1)}
                         onCheck={load}
                         onProject={(saved) => {
                           // A list that is being read may not have it yet.
@@ -366,7 +497,36 @@ export function App() {
                   settings={settings}
                   onChange={changeSettings}
                   updates={updates}
+                  projects={folders?.filter((p) => p.exists) ?? []}
                   onClose={() => setSettingsOpen(false)}
+                />
+              )}
+              {quick && (
+                <QuickOpen
+                  projects={folders ?? []}
+                  project={projects?.find((p) => p.id === selected)}
+                  tasks={tasks.value ?? []}
+                  onPlace={select}
+                  onTarget={openTarget}
+                  onSettings={() => setSettingsOpen(true)}
+                  onClose={() => setQuick(false)}
+                />
+              )}
+              {leaving && (
+                <ConfirmDialog
+                  title={t.quitTitle}
+                  texts={[
+                    ...(leaving.chats > 0 ? [t.quitChats(leaving.chats)] : []),
+                    ...(leaving.terminals > 0 ? [t.quitTerminals(leaving.terminals)] : []),
+                    t.quitKept,
+                  ]}
+                  act={leaving.update ? t.stopAndUpdate : t.stopAndClose}
+                  onAct={() => {
+                    if (leaving.update) return restart()
+                    writeDown()
+                    return closeWindow()
+                  }}
+                  onClose={() => setLeaving(undefined)}
                 />
               )}
               {creating && (

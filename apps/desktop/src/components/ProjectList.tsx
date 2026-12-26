@@ -9,6 +9,7 @@ import { marks } from '../names'
 import { useMenu } from './Menu'
 import { OPENS_NOTICES } from './Notices'
 import { useProjectActions } from './ProjectActions'
+import { QUICK_KEYS } from './QuickOpen'
 
 /** A project, the overview (`null`), or the statistics and the bill. */
 export type Place = number | null | 'report' | 'schedules'
@@ -27,6 +28,8 @@ export function ProjectList(props: {
   /** How many programs run in the terminals of each project. */
   live: Record<number, number>
   agents: Now[]
+  /** Projects with a task that waits for a permission. */
+  needy: number[]
   /** Projects where an agent has finished since the user looked. */
   news: number[]
   onSelect: (place: Place) => void
@@ -35,6 +38,7 @@ export function ProjectList(props: {
   /** What the user has not seen yet. */
   unseen: number
   onNotices: () => void
+  onQuickOpen: () => void
   onSettings: () => void
   /** The version that waits to be installed. */
   update: string | null
@@ -67,6 +71,7 @@ export function ProjectList(props: {
   /** The most important one. They are in that order. */
   const stateOf = (id: number) => {
     const state = props.agents.find((agent) => agent.project_id === id)?.state
+    if (props.needy.includes(id)) return 'waiting'
     return state === 'idle' && !props.news.includes(id) ? undefined : state
   }
   const current = (id: Place) =>
@@ -159,6 +164,12 @@ export function ProjectList(props: {
               {props.unseen}
             </span>
           )}
+        </button>
+        <button className="place" title={`${t.quickOpen} (${QUICK_KEYS})`} aria-keyshortcuts="Control+K Meta+K" onClick={props.onQuickOpen}>
+          <span className="place-icon">
+            <Icon name="search" />
+          </span>
+          <span className="name">{t.quickOpen}</span>
         </button>
         <h2>{t.projects}</h2>
         <ul>

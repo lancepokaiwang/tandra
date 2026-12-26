@@ -453,3 +453,65 @@ fn without_the_antigravity_cli_its_rules_are_left_out() {
     let e = Env::new();
     assert!(e.plan().iter().all(|change| change.path != antigravity_rules(&e)));
 }
+
+fn run_json(e: &Env, args: &[&str]) -> Output {
+    let bin = tempfile::tempdir().unwrap();
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let exe = bin.path().join(format!("tandra{suffix}"));
+    fs::copy(env!("CARGO_BIN_EXE_tandra"), &exe).unwrap();
+    // The server is named in the files, so its place has to stay the same.
+    let server = e.home.path().join(format!("tandra-mcp{suffix}"));
+    fs::write(&server, "").unwrap();
+    let mut command = Command::new(exe);
+    command
+        .arg("setup")
+        .args(args)
+        .arg("--server")
+        .arg(server)
+        .env("HOME", e.home.path())
+        .env("USERPROFILE", e.home.path())
+        .env("TANDRA_DATA_DIR", e.home.path().join("data"))
+        .env("TANDRA_LANG", "en")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    spawn_fresh_copy(&mut command).wait_with_output().unwrap()
+}
+
+#[test]
+fn the_window_gets_the_plan_as_json_and_writes_only_what_it_has_shown() {
+    let e = Env::new();
+    let project = e.project.path().to_str().unwrap().to_owned();
+    let plan = || -> serde_json::Value {
+        let o = run_json(&e, &[&project, "--json"]);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice(&o.stdout).unwrap()
+    };
+    let first = plan();
+    assert_eq!(first["changes"].as_array().unwrap().len(), 5);
+    assert_eq!(first["changes"][0]["is_new"], true);
+    assert!(first["changes"][0]["preview"].as_str().unwrap().contains("tandra-mcp"));
+    assert_eq!(first["connected"]["claude"], false);
+    assert!(!e.claude().exists());
+
+    write(&e.claude(), r#"{"a": 1}"#);
+    let digest = first["digest"].as_str().unwrap();
+    assert!(!run_json(&e, &[&project, "--apply", digest]).status.success());
+    assert!(!e.codex().exists());
+
+    let second = plan();
+    let digest = second["digest"].as_str().unwrap();
+    assert!(run_json(&e, &[&project, "--apply", digest]).status.success());
+    let last = plan();
+    assert_eq!(last["changes"], serde_json::json!([]));
+    let all = serde_json::json!({ "claude": true, "codex": true, "antigravity": true });
+    assert_eq!(last["connected"], all);
+}
+
+#[test]
+fn without_a_project_only_the_settings_of_the_agents_are_planned() {
+    let e = Env::new();
+    let all = plan_setup(e.home.path(), None, Path::new(BIN)).unwrap();
+    assert_eq!(all.len(), 4);
+    assert!(all.iter().all(|c| c.path.starts_with(e.home.path())));
+}

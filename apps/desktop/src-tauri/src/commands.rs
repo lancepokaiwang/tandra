@@ -8,7 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 use tandra_core::{
-    Activity, Agent, Project, Status, Store, TaskPatch, TaskWithHandoff, Work, default_data_dir,
+    Activity, Agent, Decision, DispatchKind, DispatchStatus, Project, Status, Store, TaskHistory,
+    TaskPatch, TaskWithHandoff, Work, default_data_dir,
 };
 use tandra_history::{
     Conversation, History, Homes, Ledger, Running, Session, Spent, State as Doing, Tool, Watch,
@@ -188,12 +189,14 @@ impl App {
         Ok(projects.into_iter().map(Into::into).collect())
     }
 
-    /// Everything that is not done, in all projects.
+    /// Everything in all projects that is not done, or whose review needs the user.
     fn open_tasks(&self) -> Result<Vec<TaskWithHandoff>> {
         let store = self.store()?;
         let mut tasks = Vec::new();
         for project in store.list_projects()? {
-            tasks.extend(store.list_tasks_with_handoff(project.id, false)?);
+            let all = store.list_tasks_with_handoff(project.id, true)?;
+            tasks
+                .extend(all.into_iter().filter(|t| t.task.status != Status::Done || needs_user(t)));
         }
         Ok(tasks)
     }
@@ -278,13 +281,22 @@ impl App {
         Ok((root.join(repo), below(repo, path)?))
     }
 
-    fn root(&self, project_id: i64) -> Result<PathBuf> {
+    pub fn root(&self, project_id: i64) -> Result<PathBuf> {
         let projects = self.store()?.list_projects()?;
         let project = projects.into_iter().find(|p| p.id == project_id);
         project
             .map(|p| p.path.into())
             .ok_or_else(|| tandra_core::Error::UnknownProject(format!("#{project_id}")).into())
     }
+}
+
+/// Whether the review of a task that is done waits for the user.
+fn needs_user(task: &TaskWithHandoff) -> bool {
+    use DispatchStatus::{Failed, Interrupted, Pending, Waiting};
+    task.latest_dispatch.as_ref().is_some_and(|d| {
+        d.kind == DispatchKind::Review
+            && matches!(d.status, Pending | Waiting | Failed | Interrupted)
+    })
 }
 
 fn below<'a>(repo: &str, path: &'a str) -> Result<&'a str> {
@@ -461,7 +473,7 @@ fn to_recycle_bin(path: &Path) -> Result<()> {
 
 /// For work that can take many seconds. The other commands share a few
 /// threads, and would have to wait for it.
-async fn in_background<T: Send + 'static>(
+pub async fn in_background<T: Send + 'static>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
     let done = tauri::async_runtime::spawn_blocking(work).await;
@@ -621,7 +633,34 @@ pub fn remove_project(app: State<App>, project_id: i64) -> Result<()> {
     Ok(app.store()?.remove_project(project_id)?)
 }
 
+/// Gives its number.
+#[tauri::command(async)]
+pub fn create_task(
+    app: State<App>,
+    project_id: i64,
+    title: String,
+    description: String,
+    assignee: Option<Agent>,
+    parent_id: Option<i64>,
+    after: Vec<i64>,
+) -> Result<i64> {
+    let store = app.store()?;
+    let task = store.create_part(project_id, &title, &description, assignee, parent_id, &after)?;
+    Ok(task.id)
+}
+
+#[tauri::command(async)]
+pub fn task_history(app: State<App>, project_id: i64, task_id: i64) -> Result<TaskHistory> {
+    Ok(app.store()?.task_history(project_id, task_id)?)
+}
+
+#[tauri::command(async)]
+pub fn decisions(app: State<App>, project_id: i64) -> Result<Vec<Decision>> {
+    Ok(app.store()?.decisions(project_id)?)
+}
+
 /// What is left out stays as it is.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub fn update_task(
     app: State<App>,
@@ -631,8 +670,10 @@ pub fn update_task(
     description: Option<String>,
     status: Option<Status>,
     assignee: Option<Agent>,
+    unassign: Option<bool>,
 ) -> Result<()> {
-    let patch = TaskPatch { title, description, status, assignee, ..Default::default() };
+    let unassign = unassign.unwrap_or_default();
+    let patch = TaskPatch { title, description, status, assignee, unassign, ..Default::default() };
     app.store()?.update_task(project_id, task_id, patch)?;
     Ok(())
 }
@@ -798,6 +839,18 @@ pub fn terminal_resize(app: State<App>, id: u32, cols: u16, rows: u16) -> Result
     Ok(app.terminals.resize(id, cols, rows)?)
 }
 
+/// Whether something would be lost if it were closed now.
+#[tauri::command(async)]
+pub fn terminal_busy(app: State<App>, id: u32) -> bool {
+    app.terminals.is_busy(id)
+}
+
+/// How many terminals of the window are busy.
+#[tauri::command(async)]
+pub fn terminals_busy(app: State<App>) -> usize {
+    app.terminals.busy()
+}
+
 #[tauri::command]
 pub fn terminal_close(app: State<App>, id: u32) {
     app.terminals.close(id);
@@ -870,6 +923,30 @@ mod tests {
         }
         let titles: Vec<_> = app.open_tasks().unwrap().into_iter().map(|t| t.task.title).collect();
         assert_eq!(titles, ["one", "two"]);
+    }
+
+    #[test]
+    fn a_done_task_is_there_while_its_review_needs_the_user() {
+        use tandra_core::{NewDispatch, Progress, Status, TaskPatch};
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(&dir);
+        let project = app.add_project(dir.path().to_str().unwrap()).unwrap().id;
+        let titles = || app.open_tasks().unwrap().len();
+        let store = || app.store().unwrap();
+        let task = store().create_task(project, "x", "", None).unwrap().id;
+        let (from, to) = (Agent::ClaudeCode, Agent::Codex);
+        let new = NewDispatch { task_id: task, from, to, depends_on: Vec::new() };
+        let work = store().dispatch_task(project, new).unwrap();
+        store().allow_dispatch(project, work.id).unwrap();
+        let run = store().claim_dispatch("a").unwrap().unwrap().dispatch;
+        let done = TaskPatch { status: Some(Status::Done), ..Default::default() };
+        store().update_task(project, task, done).unwrap();
+        store().report_dispatch(run.id, "a", run.attempts, Progress::Rested).unwrap();
+        assert_eq!(titles(), 0);
+        let review = store().claim_dispatch("a").unwrap().unwrap().dispatch;
+        let failed = Progress::Failed { reason: "stopped".into() };
+        store().report_dispatch(review.id, "a", review.attempts, failed).unwrap();
+        assert_eq!(titles(), 1);
     }
 
     #[test]

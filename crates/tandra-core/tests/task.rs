@@ -1,7 +1,7 @@
 mod common;
 
 use common::store_with_project;
-use tandra_core::{Agent, Error, Status, Store, TaskPatch};
+use tandra_core::{Agent, Error, NewDispatch, NewHandoff, Status, Store, TaskPatch};
 
 #[test]
 fn new_task_is_todo_and_done_is_hidden() {
@@ -158,4 +158,47 @@ fn a_dispatch_waits_for_the_tasks_before_it() {
         depends_on: vec![],
     };
     assert_eq!(s.dispatch_task(p, new).unwrap().depends_on, [one.id]);
+}
+
+#[test]
+fn a_task_can_belong_to_nobody_again() {
+    let (s, p) = store_with_project();
+    let t = s.create_task(p, "x", "", Some(Agent::Codex)).unwrap();
+    let nobody = TaskPatch { unassign: true, ..Default::default() };
+    assert_eq!(s.update_task(p, t.id, nobody).unwrap().assignee, None);
+    assert_eq!(s.list_tasks(p, false).unwrap()[0].assignee, None);
+}
+
+#[test]
+fn the_history_of_a_task_has_all_that_has_happened() {
+    let (s, p) = store_with_project();
+    let t = s.create_task(p, "x", "", None).unwrap();
+    let other = s.create_task(p, "other", "", None).unwrap();
+    for (task_id, done) in [(t.id, "one"), (t.id, "two"), (other.id, "three")] {
+        let handoff = NewHandoff {
+            task_id,
+            from: Agent::Codex,
+            to: None,
+            done: done.into(),
+            next: String::new(),
+            request: None,
+        };
+        s.add_handoff(p, handoff).unwrap();
+    }
+    let new = NewDispatch {
+        task_id: t.id,
+        from: Agent::ClaudeCode,
+        to: Agent::Codex,
+        depends_on: vec![other.id],
+    };
+    let dispatch = s.dispatch_task(p, new).unwrap();
+    let history = s.task_history(p, t.id).unwrap();
+    assert_eq!(history.events, s.task_events(t.id).unwrap());
+    assert_eq!(
+        history.handoffs.iter().map(|h| h.done.as_str()).collect::<Vec<_>>(),
+        ["one", "two"]
+    );
+    assert_eq!(history.dispatches, [dispatch]);
+    let foreign = s.add_project("o", "/w/o").unwrap().id;
+    assert!(matches!(s.task_history(foreign, t.id), Err(Error::NotFound(_))));
 }

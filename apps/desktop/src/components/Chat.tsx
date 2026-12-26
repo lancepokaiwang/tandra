@@ -413,7 +413,7 @@ const Changes = ({ text }: { text: string }) => (
   </pre>
 )
 
-function Question(props: { ask: Ask; helper?: Helper; onAnswer: (answer: Answer) => void }) {
+function Question(props: { ask: Ask; helper?: Helper; onAnswer: (answer: Answer) => Promise<boolean> }) {
   const { ask, helper, onAnswer } = props
   const t = useTexts()
   const [chosen, setChosen] = useState<Record<string, string[]>>({})
@@ -421,7 +421,8 @@ function Question(props: { ask: Ask; helper?: Helper; onAnswer: (answer: Answer)
   const [done, setDone] = useState(false)
   const answer = (choice: Answer['choice'], answers: Answer['answers'] = {}) => {
     setDone(true)
-    onAnswer({ choice, answers })
+    // If it did not arrive, the user can try again.
+    onAnswer({ choice, answers }).then((arrived) => arrived || setDone(false))
   }
   const answers = Object.fromEntries(
     ask.questions.map(({ id }) => {
@@ -430,11 +431,17 @@ function Question(props: { ask: Ask; helper?: Helper; onAnswer: (answer: Answer)
     }),
   )
   const complete = ask.questions.every(({ id }) => answers[id]!.length > 0)
+  /** With one answer, the option and the own words replace each other. */
+  const write = (id: string, text: string, several: boolean) => {
+    setOwn({ ...own, [id]: text })
+    if (!several && text.trim()) setChosen({ ...chosen, [id]: [] })
+  }
   const toggle = (id: string, option: string, several: boolean) => {
     const now = chosen[id] ?? []
     const rest = now.filter((other) => other !== option)
     const next = rest.length < now.length ? rest : several ? [...now, option] : [option]
     setChosen({ ...chosen, [id]: next })
+    if (!several && next.length > 0) setOwn({ ...own, [id]: '' })
   }
   return (
     <div className="ask" role="group" aria-label={t.askTitles[ask.title]}>
@@ -465,7 +472,7 @@ function Question(props: { ask: Ask; helper?: Helper; onAnswer: (answer: Answer)
             aria-label={t.ownAnswer}
             placeholder={t.ownAnswer}
             value={own[id] ?? ''}
-            onChange={(e) => setOwn({ ...own, [id]: e.target.value })}
+            onChange={(e) => write(id, e.target.value, several)}
           />
         </fieldset>
       ))}

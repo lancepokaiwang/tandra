@@ -40,6 +40,28 @@ struct Session {
     close: Sender<()>,
     master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
     thread: JoinHandle<()>,
+    /// The number of the process, if the system says so.
+    process: Option<u32>,
+    /// Without other programs, a shell only waits for the user.
+    is_shell: bool,
+}
+
+impl Session {
+    fn is_busy(&self) -> bool {
+        !self.is_shell || self.process.is_some_and(|process| self.has_program(process))
+    }
+
+    /// Whether the shell runs another program in front.
+    #[cfg(unix)]
+    fn has_program(&self, process: u32) -> bool {
+        let front = lock(&self.master).as_ref().and_then(|master| master.process_group_leader());
+        front.is_some_and(|front| front as u32 != process)
+    }
+
+    #[cfg(windows)]
+    fn has_program(&self, process: u32) -> bool {
+        has_child(process)
+    }
 }
 
 #[derive(Default)]
@@ -68,7 +90,8 @@ impl Terminals {
             Some(id) => resume_args(program, id)?,
             None => Vec::new(),
         };
-        self.start(command(program, &args, root)?, root, cols, rows, on_event)
+        let is_shell = program == Program::Shell;
+        self.start(command(program, &args, root)?, is_shell, root, (cols, rows), on_event)
     }
 
     /// Lets the user sign in to a tool, or out of it, in the way of that tool.
@@ -81,20 +104,21 @@ impl Terminals {
         on_event: impl Fn(TerminalEvent) + Send + 'static,
     ) -> Result<u32> {
         let args = crate::account::sign_args(program, sign_in)?;
-        self.start(command(program, args, folder)?, folder, cols, rows, on_event)
+        self.start(command(program, args, folder)?, false, folder, (cols, rows), on_event)
     }
 
     fn start(
         &self,
         mut command: CommandBuilder,
+        is_shell: bool,
         root: &Path,
-        cols: u16,
-        rows: u16,
+        (cols, rows): (u16, u16),
         on_event: impl Fn(TerminalEvent) + Send + 'static,
     ) -> Result<u32> {
         command.cwd(root);
         let pty = native_pty_system().openpty(size(cols, rows)).map_err(failed)?;
         let child = pty.slave.spawn_command(command).map_err(failed)?;
+        let process = child.process_id();
         drop(pty.slave);
         let reader = pty.master.try_clone_reader().map_err(failed)?;
         let writer = pty.master.take_writer().map_err(failed)?;
@@ -119,7 +143,7 @@ impl Terminals {
                 on_event(TerminalEvent::Exit(code));
             }
         });
-        sessions.open.insert(id, Session { input, close, master, thread });
+        sessions.open.insert(id, Session { input, close, master, thread, process, is_shell });
         Ok(id)
     }
 
@@ -136,6 +160,16 @@ impl Terminals {
             Some(master) => master.resize(size(cols, rows)).map_err(failed),
             None => Err(ended()),
         }
+    }
+
+    /// Whether something would be lost if it were closed now.
+    pub fn is_busy(&self, id: u32) -> bool {
+        lock(&self.0).open.get(&id).is_some_and(Session::is_busy)
+    }
+
+    /// How many are busy.
+    pub fn busy(&self) -> usize {
+        lock(&self.0).open.values().filter(|session| session.is_busy()).count()
     }
 
     /// Ends the program. Does nothing if it has already ended.
@@ -160,6 +194,32 @@ impl Terminals {
 impl Drop for Terminals {
     fn drop(&mut self) {
         self.close_all();
+    }
+}
+
+#[cfg(windows)]
+fn has_child(process: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    // SAFETY: the snapshot is closed once, and the entry says how large it is.
+    unsafe {
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if all == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = false;
+        let mut more = Process32FirstW(all, &mut entry) != 0;
+        while more && !found {
+            found = entry.th32ParentProcessID == process;
+            more = Process32NextW(all, &mut entry) != 0;
+        }
+        CloseHandle(all);
+        found
     }
 }
 
@@ -396,7 +456,8 @@ mod tests {
         command.env_remove("NoDefaultCurrentDirectoryInExePath");
         let terminals = Terminals::default();
         let (tx, rx) = channel();
-        let id = terminals.start(command, &root, 200, 30, move |e| drop(tx.send(e))).unwrap();
+        let id =
+            terminals.start(command, false, &root, (200, 30), move |e| drop(tx.send(e))).unwrap();
         let mut text = String::new();
         while let TerminalEvent::Output(bytes) =
             rx.recv_timeout(Duration::from_secs(20)).expect("no end")

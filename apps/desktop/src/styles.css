@@ -1060,17 +1060,21 @@ header h2 {
   font-weight: 600;
 }
 .browse .tabs button {
-  gap: 5px;
-  padding: 5px 8px;
+  gap: 4px;
+  padding: 5px;
 }
 .browse .tabs {
+  position: relative;
   flex-wrap: wrap;
   gap: 1px;
-  padding: 6px;
+  /* The button in the corner stays there when the others need two rows. */
+  padding: 6px 36px 6px 6px;
   border-bottom: 1px solid var(--line);
 }
-.tabs .refresh {
-  margin-left: auto;
+.browse .tabs .refresh {
+  position: absolute;
+  top: 6px;
+  right: 6px;
   padding: 6px;
 }
 .refresh span {
@@ -1770,6 +1774,14 @@ header h2 {
 .launch .more:disabled,
 .hand-over button:disabled {
   opacity: 0.45;
+}
+.error.banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.error.banner > p {
+  flex: 1;
 }
 .banner {
   margin: 10px 10px 0 0;
@@ -3373,6 +3385,8 @@ header h2 {
 .composer textarea {
   flex: 1;
   min-width: 0;
+  /* Eight lines. */
+  max-height: calc(12em + 18px);
   padding: 8px 12px;
   line-height: 1.5;
   resize: none;
@@ -4087,4 +4101,251 @@ progress::-webkit-progress-value {
   color: var(--accent);
   background: var(--active);
   border-color: var(--accent);
+}
+
+/* A field that shortens the list below it */
+.filter {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  display: flex;
+  gap: 6px;
+  margin-bottom: 6px;
+  padding: 2px 0;
+  background: var(--panel);
+}
+:is(.filter, .quick-open) input {
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.filter input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 9px;
+  font-size: 13px;
+}
+.filter button {
+  flex: none;
+  padding: 5px 8px;
+}
+.found .row .name {
+  flex: none;
+  max-width: 70%;
+}
+.found .row .where {
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row.lit {
+  animation: lit 2.4s var(--ease);
+}
+@keyframes lit {
+  from {
+    background: var(--amber-soft);
+  }
+}
+
+/* A chat from before the restart */
+.blank.asleep {
+  align-content: center;
+  height: 100%;
+}
+
+/* Decisions and the history of a task */
+.decisions li {
+  padding: 6px 10px;
+}
+.decisions li strong {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.decisions li p {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.decisions li time {
+  color: var(--muted);
+  font-size: 12px;
+}
+.task-view .activity {
+  margin-top: 8px;
+}
+.task-view .activity details {
+  flex: 1;
+  min-width: 0;
+}
+.task-view .activity summary {
+  cursor: pointer;
+}
+
+/* A new task */
+.earlier-tasks {
+  max-height: 160px;
+  margin: 12px 0 0;
+  padding: 6px 10px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.earlier-tasks label {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 2px 0;
+}
+.earlier-tasks input {
+  flex: none;
+  width: auto;
+}
+
+/* Quick open */
+.quick-open input {
+  width: 100%;
+  padding: 9px 12px;
+}
+.quick-open ul {
+  height: 46vh;
+  margin: 10px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.quick-open li {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.quick-open li:hover {
+  background: var(--hover);
+}
+.quick-open li[aria-selected='true'] {
+  background: var(--active);
+}
+.quick-open li .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quick-open li small {
+  overflow: hidden;
+  max-width: 45%;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The first steps, and what connects the tools */
+/* The scroll bar is at the edge of the page. */
+.first-steps > * {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 760px;
+  margin-inline: auto !important;
+}
+.first-steps {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 28px 24px 40px;
+  overflow-y: auto;
+}
+.first-steps > header p {
+  margin-top: 6px;
+  color: var(--muted);
+}
+.first-steps > ol {
+  display: grid;
+  gap: 14px;
+  margin: 20px 0;
+  padding: 0;
+  counter-reset: step;
+  list-style: none;
+}
+.first-steps > ol > li {
+  padding: 16px 18px;
+  counter-increment: step;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+}
+.first-steps > ol > li > h3::before {
+  content: counter(step) '. ';
+  color: var(--muted);
+}
+.first-steps .hint {
+  padding: 4px 0 12px;
+}
+.first-steps .added {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+.first-steps .added li {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.choices-of-step {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.first-steps > footer {
+  display: flex;
+  justify-content: flex-end;
+}
+.records {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+}
+.records > :is(ul, .setting, .setup-plan, p) {
+  width: 100%;
+  margin: 0;
+}
+.records .who small {
+  display: block;
+}
+.records .accounts {
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  padding: 0;
+  list-style: none;
+}
+.setup-plan ul {
+  display: grid;
+  gap: 10px;
+  margin: 10px 0;
+  padding: 0;
+  list-style: none;
+}
+.setup-plan strong {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.setup-plan pre {
+  max-height: 180px;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: 12px;
+  font-weight: 400;
+}
+.setup-plan footer {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
 }

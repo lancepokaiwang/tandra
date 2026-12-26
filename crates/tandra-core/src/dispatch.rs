@@ -582,6 +582,19 @@ impl Store {
         })
         .collect()
     }
+
+    /// Work and reviews, oldest first.
+    pub(crate) fn dispatches_of(&self, task_id: i64) -> Result<Vec<Dispatch>> {
+        let mut stmt =
+            self.conn.prepare("SELECT * FROM dispatches WHERE task_id = ?1 ORDER BY id")?;
+        let rows = stmt.query_map([task_id], Dispatch::from_row)?;
+        rows.map(|row| {
+            let mut dispatch = row?;
+            dispatch.depends_on = dependencies(&self.conn, dispatch.id)?;
+            Ok(dispatch)
+        })
+        .collect()
+    }
 }
 
 pub(crate) fn find_dispatch(conn: &Connection, project_id: i64, id: i64) -> Result<Dispatch> {

@@ -168,6 +168,7 @@ impl Tandra {
             description: p.description,
             status: p.status,
             assignee: p.assignee,
+            unassign: false,
             parent_id: p.parent_id,
             after: p.after,
         };

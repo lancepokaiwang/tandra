@@ -1,11 +1,12 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { notify } from '../api'
+import { notify, type Project } from '../api'
 import { describeError, useTexts } from '../i18n'
 import { FONT_SIZES, PALETTES, type Palette, type Settings } from '../settings'
 import { chime } from '../sound'
 import type { Updates } from '../updates'
 import { Accounts } from './Accounts'
 import { Icon, type IconName } from './Icon'
+import { Records } from './Records'
 
 const PALETTE_SWATCH: Record<Palette, { bg: string; dot: string }> = {
   indigo: { bg: '#1e2433', dot: '#818cf8' },
@@ -15,15 +16,19 @@ const PALETTE_SWATCH: Record<Palette, { bg: string; dot: string }> = {
   forest: { bg: '#1f5145', dot: '#e8a33d' },
 }
 
-type Page = 'general' | 'looks' | 'accounts' | 'notices' | 'terminal' | 'updates'
+type Page = 'general' | 'looks' | 'accounts' | 'records' | 'notices' | 'terminal' | 'updates'
 const ICONS: Record<Page, IconName> = {
   general: 'settings',
   looks: 'image',
   accounts: 'plug',
+  records: 'task',
   notices: 'bell',
   terminal: 'shell',
   updates: 'refresh',
 }
+
+/** A click scrolls for so long. */
+const GLIDE_MS = 1000
 
 const Section = (props: { id: Page; title: string; children: ReactNode }) => (
   <section id={`settings-${props.id}`} aria-label={props.title}>
@@ -36,6 +41,7 @@ export function SettingsDialog(props: {
   settings: Settings
   onChange: (change: Partial<Settings>) => void
   updates: Updates
+  projects: Project[]
   onClose: () => void
 }) {
   const t = useTexts()
@@ -52,18 +58,24 @@ export function SettingsDialog(props: {
     general: t.general,
     looks: t.looks,
     accounts: t.aiAccounts,
+    records: t.records,
     notices: t.notifications,
     terminal: t.programs.shell,
     updates: t.updatesSection,
   }
-  /** Marks the section that is at the top. At the end it is the last one. */
+  const clicked = useRef(-Infinity)
+  /**
+   * Marks the section that is at the top. At the end it is the last one, unless
+   * the user has just clicked on one that cannot come to the top.
+   */
   const follow = () => {
     const area = pages.current!
     const sections = [...area.querySelectorAll<HTMLElement>(':scope > section')]
     const atEnd = area.scrollTop + area.clientHeight >= area.scrollHeight - 2
     const { top } = area.getBoundingClientRect()
     const here = sections.findLast((section) => section.getBoundingClientRect().top <= top + 40)
-    const now = atEnd ? sections.findLast((section) => section.id === `settings-${current}`) ?? sections.at(-1) : here
+    const wanted = performance.now() - clicked.current < GLIDE_MS && sections.find((section) => section.id === `settings-${current}`)
+    const now = atEnd ? wanted || sections.at(-1) : here
     if (now) setCurrent(now.id.slice('settings-'.length) as Page)
   }
   return (
@@ -90,6 +102,7 @@ export function SettingsDialog(props: {
                 aria-current={id === current ? 'true' : undefined}
                 onClick={() => {
                   setCurrent(id)
+                  clicked.current = performance.now()
                   pages.current!.querySelector(`#settings-${id}`)!.scrollIntoView({ block: 'start' })
                 }}
               >
@@ -178,6 +191,9 @@ export function SettingsDialog(props: {
             <Section id="accounts" title={titles.accounts}>
               <p className="hint">{t.aiAccountsHint}</p>
               <Accounts />
+            </Section>
+            <Section id="records" title={titles.records}>
+              <Records projects={props.projects} />
             </Section>
             <Section id="notices" title={titles.notices}>
               <div className="setting">

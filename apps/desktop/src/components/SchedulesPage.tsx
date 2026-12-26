@@ -153,7 +153,12 @@ function ScheduleDialog(props: {
   const rule: Rule =
     kind === 'once' ? { kind, at } : kind === 'hourly' ? { kind, every } : { kind, days: days.toSorted(), time }
   const next = (kind !== 'once' || at) && (kind !== 'weekly' || time) ? nextRun(rule, new Date()) : null
-  const ready = !!title.trim() && !!prompt.trim() && next !== null && !Number.isNaN(next.getTime())
+  const coming = next !== null && !Number.isNaN(next.getTime())
+  const same = JSON.stringify(rule) === JSON.stringify(old?.rule)
+  /** Was switched off because nothing was left to run. Another time is a new start. */
+  const over = !!old && !old.on && nextRun(old.rule, new Date()) === null
+  const on = !old || old.on || (over && !same)
+  const ready = !!title.trim() && !!prompt.trim() && (coming || (!on && same))
   const save = () =>
     props.onSave({
       id: old?.id ?? crypto.randomUUID(),
@@ -163,7 +168,7 @@ function ScheduleDialog(props: {
       project,
       tool,
       rule,
-      on: true,
+      on,
       next: null,
       missed: null,
     })
@@ -249,7 +254,7 @@ function ScheduleDialog(props: {
               ))}
             </div>
           )}
-          <small>{next && !Number.isNaN(next.getTime()) ? t.nextTime(moment(next.toISOString(), t)) : t.noNextTime}</small>
+          <small>{next && coming ? t.nextTime(moment(next.toISOString(), t)) : t.noNextTime}</small>
         </Form>
       )}
     </Dialog>

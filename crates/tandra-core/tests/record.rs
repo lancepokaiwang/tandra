@@ -171,3 +171,14 @@ fn records_of_an_earlier_version_stay_readable() {
         assert_eq!((first.next.as_str(), first.request), ("n", None));
     }
 }
+
+#[test]
+fn all_decisions_can_be_read() {
+    let (s, p) = common::store_with_project();
+    for i in 0..15 {
+        s.add_decision(p, &format!("d{i}"), "").unwrap();
+    }
+    let all = s.decisions(p).unwrap();
+    assert_eq!(all.len(), 15);
+    assert_eq!(all[0].content, "d14");
+}

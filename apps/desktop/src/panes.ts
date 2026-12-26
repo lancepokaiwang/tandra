@@ -10,7 +10,13 @@ export type Shown =
   | { type: 'chat'; tool: Subscription; number: number; quiet?: boolean }
 
 /** A tab that is not kept gives way to the next one, like in VS Code. */
-export type Tab = { key: string; item: Shown; kept: boolean }
+export type Tab = {
+  key: string
+  item: Shown
+  kept: boolean
+  /** A chat from before the restart, whose AI starts when the user comes to it. */
+  asleep?: boolean
+}
 /** The id stays the same if the other side is closed. */
 export type Group = { id: 0 | 1; tabs: Tab[]; current: string }
 /** One or two groups side by side. `focus` is where new tabs open. */
@@ -64,7 +70,14 @@ export const keep = (panes: Panes, at: number, key: string) =>
   }))
 
 export const show = (panes: Panes, at: number, key: string) =>
-  focus(change(panes, at, (group) => ({ ...group, current: key })), at)
+  focus(
+    change(panes, at, ({ id, tabs }) => ({
+      id,
+      tabs: tabs.map((tab) => (tab.key === key && tab.asleep ? { ...tab, asleep: false } : tab)),
+      current: key,
+    })),
+    at,
+  )
 
 export const focus = (panes: Panes, at: number): Panes =>
   panes.focus === at ? panes : { ...panes, focus: at }
@@ -99,7 +112,6 @@ export function split(panes: Panes, at: number, key: string): Panes {
   return open({ groups, focus: other }, tab.item, true)
 }
 
-/** Closes what no longer exists. */
 /** On the side where `key` is not, which is made if there is only one. */
 export function openBeside(panes: Panes, key: string, item: Shown): Panes {
   const at = panes.groups[panes.focus]?.current === key ? panes.focus : 0
@@ -111,6 +123,7 @@ export function openBeside(panes: Panes, key: string, item: Shown): Panes {
   return open({ groups, focus: other }, item)
 }
 
+/** Closes what no longer exists. */
 export function forget(panes: Panes, item: Shown): Panes {
   const key = keyOf(item)
   return panes.groups.reduceRight(

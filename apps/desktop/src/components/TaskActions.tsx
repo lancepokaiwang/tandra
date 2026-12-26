@@ -1,23 +1,30 @@
 import { createContext, type ReactNode, useContext, useState } from 'react'
-import { deleteTask, type Task, updateTask } from '../api'
+import { deleteTask, type Project, type Task, updateTask } from '../api'
 import { useTexts } from '../i18n'
 import { ConfirmDialog, STATUSES, TaskDialog } from './Dialogs'
 import type { MenuItem } from './Menu'
+import { NewTaskDialog } from './NewTask'
 
-type Actions = { edit: (task: Task) => void; remove: (task: Task) => void; items: (task: Task) => MenuItem[] }
+/** Without a project, the user chooses one. `then` gets the number of the new task. */
+type Add = (project?: number, then?: (id: number) => void) => void
+type Actions = { add: Add; edit: (task: Task) => void; remove: (task: Task) => void; items: (task: Task) => MenuItem[] }
 
-const ActionsContext = createContext<Actions>({ edit: () => {}, remove: () => {}, items: () => [] })
+const ActionsContext = createContext<Actions>({ add: () => {}, edit: () => {}, remove: () => {}, items: () => [] })
 /** What the user can do with a task by hand. */
 export const useTaskActions = () => useContext(ActionsContext)
 
 export function TaskActionsProvider(props: {
-  /** A task was changed, or deleted. */
-  onChange: (deleted?: number) => void
+  /** Where a new task can belong. */
+  projects: Project[]
+  /** A task was changed, deleted or made. */
+  onChange: (id: number, deleted?: boolean) => void
   children: ReactNode
 }) {
   const t = useTexts()
   const [asked, setAsked] = useState<{ act: 'edit' | 'delete'; task: Task }>()
+  const [adding, setAdding] = useState<{ project?: number; then?: (id: number) => void }>()
   const { onChange } = props
+  const add: Add = (project, then) => setAdding({ project, then })
   const edit = (task: Task) => setAsked({ act: 'edit', task })
   const remove = (task: Task) => setAsked({ act: 'delete', task })
   const items = (task: Task): MenuItem[] => [
@@ -28,21 +35,21 @@ export function TaskActionsProvider(props: {
         icon: status === 'done' ? 'check' : 'task',
         run: async () => {
           await updateTask(task, { status })
-          onChange()
+          onChange(task.id)
         },
       }),
     ),
     { label: t.deleteItem, icon: 'clear', run: () => remove(task) },
   ]
   return (
-    <ActionsContext value={{ edit, remove, items }}>
+    <ActionsContext value={{ add, edit, remove, items }}>
       {props.children}
       {asked?.act === 'edit' && (
         <TaskDialog
           task={asked.task}
           onSave={async (change) => {
             if (Object.keys(change).length > 0) await updateTask(asked.task, change)
-            onChange()
+            onChange(asked.task.id)
           }}
           onClose={() => setAsked(undefined)}
         />
@@ -55,9 +62,20 @@ export function TaskActionsProvider(props: {
           act={t.delete}
           onAct={async () => {
             await deleteTask(asked.task)
-            onChange(asked.task.id)
+            onChange(asked.task.id, true)
           }}
           onClose={() => setAsked(undefined)}
+        />
+      )}
+      {adding && (
+        <NewTaskDialog
+          projects={props.projects}
+          project={adding.project}
+          onCreated={(_, id) => {
+            onChange(id)
+            adding.then?.(id)
+          }}
+          onClose={() => setAdding(undefined)}
         />
       )}
     </ActionsContext>

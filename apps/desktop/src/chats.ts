@@ -1,4 +1,5 @@
 import type { Local } from './agents'
+import type { ChatDrafts } from './chatDrafts'
 import { compose, nameOf, split } from './attachments'
 import {
   type Answer,
@@ -128,6 +129,9 @@ const UNKNOWN: Helper = {
 
 export const isWorking = (state: ChatState) => state.busy || running(state).length > 0
 
+/** Whether closing it would end something. */
+export const goesOn = (state: ChatState) => isWorking(state) || state.asks.length > 0
+
 /** Whether nothing goes on before the user has said something. */
 export const needsUser = (state: ChatState) =>
   state.asks.length > 0 || state.offer !== null || (!state.closed && (state.asking || state.stuck))
@@ -170,8 +174,11 @@ function withdraw(state: ChatState, id: string): ChatState {
   return state.author === 'start' ? { ...state, undelivered: last.text } : state
 }
 
-/** All that has happened at once, which can be a whole conversation. */
-export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
+/**
+ * All that has happened at once, which can be a whole conversation. `cut` says
+ * that a turn which ends here was not finished.
+ */
+export function reduce(before: ChatState, events: ChatEvent[], cut = false): ChatState {
   const state = { ...before, items: [...before.items] }
   const { items } = state
   const places = new Map(items.map((item, i) => [item.id, i]))
@@ -181,13 +188,18 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
     items[at] = item
   }
   const get = (id: string) => items[places.get(id) ?? -1]
-  /** The agent itself does nothing and asks nothing any more. */
-  const rest = () => {
+  /**
+   * The agent itself does nothing and asks nothing any more. Some tools do not
+   * report the end of each step, so after a good turn they count as done.
+   */
+  const rest = (finished: boolean) => {
     state.busy = false
     state.since = null
     state.asks = state.asks.filter((ask) => ask.helper !== null)
     items.forEach((item, i) => {
-      if (item.kind === 'tool' && item.state === 'running') items[i] = { ...item, state: 'done' }
+      if (item.kind === 'tool' && item.state === 'running') {
+        items[i] = { ...item, state: finished && !cut ? 'done' : 'stopped' }
+      }
     })
   }
   /** Gives the last message back if the tool has not reacted to it. */
@@ -260,7 +272,10 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
             // What was said about an earlier run does not count any more.
             note: event.note ?? (event.state === 'running' ? null : old.note),
             canStop: now === 'running' && (event.can_stop || old.canStop),
-            inside: now === 'running' ? old.inside : reduce(old.inside, [...end, { type: 'idle', error: null }]),
+            inside:
+              now === 'running'
+                ? old.inside
+                : reduce(old.inside, [...end, { type: 'idle', error: null }], now !== 'done'),
           }
         })
         break
@@ -283,7 +298,7 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
         state.suggested = event.text
         break
       case 'unsent':
-        rest()
+        rest(false)
         takeBack()
         break
       case 'idle':
@@ -292,17 +307,22 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
           state.rested = !event.error && !state.stopped
           state.asking = state.rested && asksInText(lastWords(items))
         }
-        rest()
+        rest(!event.error && !state.stopped)
         state.error = state.failure = event.error ?? undefined
         break
       case 'closed':
         if (state.busy) takeBack()
-        rest()
+        rest(false)
         state.asks = []
         // They have ended with the tool.
         state.helpers = state.helpers.map((old) =>
           old.state === 'running'
-            ? { ...old, state: 'done', canStop: false, inside: reduce(old.inside, [{ type: 'idle', error: null }]) }
+            ? {
+                ...old,
+                state: 'stopped',
+                canStop: false,
+                inside: reduce(old.inside, [{ type: 'idle', error: null }], true),
+              }
             : old,
         )
         state.closed = true
@@ -361,6 +381,8 @@ export class Chats {
       mode: () => undefined,
       keepMode: () => {},
     },
+    /** Keeps what the user has not sent when a tab or Tandra is closed. */
+    private drafts?: ChatDrafts,
   ) {}
 
   subscribe = (listener: () => void) => {
@@ -390,9 +412,32 @@ export class Chats {
       })
       this.note(key, events)
     })
-    this.all.set(key, { tool, chat, mode, state: { ...START, conversation: resume } })
+    this.all.set(key, { tool, chat, mode, state: { ...START, conversation: resume, ...this.unsent(key, tool, resume) } })
     this.tell()
     chat.opened.catch((error) => this.fail(key, chat, error, true))
+  }
+
+  /** What was left here the last time. The queue waits for a word of the user. */
+  private unsent(key: string, tool: Subscription, conversation: string | null): Partial<ChatState> {
+    const left = this.drafts?.get(conversation ? `${tool} ${conversation}` : key)
+    if (!left) return {}
+    const queue = left.queue.map((text) => ({ id: ++this.queued, text }))
+    return { draft: left.draft, files: left.files, queue, stopped: queue.length > 0 }
+  }
+
+  private remember(key: string, before: ChatState) {
+    const entry = this.all.get(key)
+    if (!entry || !this.drafts) return
+    const { draft, files, queue, conversation } = entry.state
+    const moved = conversation !== before.conversation
+    if (!moved && draft === before.draft && files === before.files && queue === before.queue) return
+    if (moved) this.drafts.drop(before.conversation ? `${entry.tool} ${before.conversation}` : key)
+    this.drafts.put(conversation ? `${entry.tool} ${conversation}` : key, {
+      tool: entry.tool,
+      draft,
+      files,
+      queue: queue.map((one) => one.text),
+    })
   }
 
   private keepMode(key: string) {
@@ -565,9 +610,17 @@ export class Chats {
     entry.chat.set(id, value).catch((error) => this.trouble(key, entry.chat, error))
   }
 
-  answer(key: string, ask: string, answer: Answer) {
+  /** Says whether the answer has reached the tool. */
+  async answer(key: string, ask: string, answer: Answer): Promise<boolean> {
     const entry = this.all.get(key)
-    entry?.chat.answer(ask, answer).catch((error) => this.trouble(key, entry.chat, error))
+    if (!entry) return false
+    try {
+      await entry.chat.answer(ask, answer)
+      return true
+    } catch (error) {
+      this.trouble(key, entry.chat, error)
+      return false
+    }
   }
 
   look(key: string, helper: string) {
@@ -609,10 +662,11 @@ export class Chats {
       // so that the instruction of a run is not offered again.
       const ends: ChatEvent[] = [{ type: 'closed', error: null }]
       if (state.author !== 'user') ends.unshift({ type: 'idle', error: null })
-      const closed = state.closed ? state : reduce(state, ends)
+      const closed = state.closed ? state : reduce(state, ends, true)
       // Nor is one that the tool never got: that would start stopped work a second time.
       const left: ChatState = { ...closed, undelivered: null, error: closed.error ?? reason }
       this.all.set(key, { ...entry, ended: true, state: left })
+      this.remember(key, state)
     }
     const left = Promise.all([...tools].map((chat) => this.leave(key, chat)))
     if (entry && !entry.ended) this.tell()
@@ -648,6 +702,7 @@ export class Chats {
         chat,
         title: titleOf(state),
         end: state.failure !== undefined ? 'failed' : state.stopped ? 'stopped' : undefined,
+        open: goesOn(state) || undefined,
       })),
     )
 
@@ -701,6 +756,7 @@ export class Chats {
     const entry = this.all.get(key)
     if (!entry) return
     this.all.set(key, { ...entry, state: next(entry.state) })
+    this.remember(key, entry.state)
     this.tell()
   }
 

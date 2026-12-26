@@ -78,6 +78,16 @@ export function Composer(props: {
     props.onUse()
   }
 
+  // As high as the text, also where a long line wraps. The styles set the limit.
+  const width = useWidth(input)
+  useLayoutEffect(() => {
+    const field = input.current
+    // What is hidden has no height, and gets it when it is shown.
+    if (!field || !props.visible) return
+    field.style.height = 'auto'
+    field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`
+  }, [text, width, props.visible])
+
   const attach = (files: string[]) => {
     if (files.length === 0) return
     chats.attach(id, files)
@@ -188,7 +198,7 @@ export function Composer(props: {
         </button>
         <textarea
           ref={input}
-          rows={Math.min(8, text.split('\n').length)}
+          rows={1}
           aria-label={t.message}
           aria-autocomplete="list"
           aria-controls={open && paths ? listId : undefined}
@@ -234,6 +244,16 @@ export function Composer(props: {
       </div>
     </div>
   )
+}
+
+function useWidth(element: RefObject<HTMLElement | null>): number {
+  const [width, setWidth] = useState(0)
+  useEffect(() => {
+    const observer = new ResizeObserver(() => setWidth(element.current?.offsetWidth ?? 0))
+    observer.observe(element.current!)
+    return () => observer.disconnect()
+  }, [element])
+  return width
 }
 
 function Queue(props: { chats: Chats; id: string; chat: ChatState; missing: boolean; onEdit: () => void }) {

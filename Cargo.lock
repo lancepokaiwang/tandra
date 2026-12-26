@@ -4191,6 +4191,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "toml",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

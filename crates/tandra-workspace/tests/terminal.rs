@@ -127,3 +127,25 @@ fn a_missing_folder_is_not_found() {
         Terminals::default().open(&dir.path().join("gone"), Program::Shell, None, (80, 24), |_| {});
     assert_eq!(opened.map_err(|e| e.code()), Err("not_found"));
 }
+
+#[test]
+fn a_shell_is_busy_only_while_it_runs_something() {
+    let dir = tempfile::tempdir().unwrap();
+    let terminals = Terminals::default();
+    let mut screen = Screen::open(&terminals, dir.path());
+    screen.type_line("echo rea''dy");
+    screen.wait_for("ready");
+    assert!(!terminals.is_busy(screen.id));
+    assert_eq!(terminals.busy(), 0);
+    // A program of its own, not a command of the shell.
+    screen.type_line(if cfg!(windows) { "ping -n 300 127.0.0.1" } else { "sleep 300" });
+    let until = Instant::now() + LIMIT;
+    while !terminals.is_busy(screen.id) {
+        assert!(Instant::now() < until, "never busy: {}", screen.text);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(terminals.busy(), 1);
+    terminals.close(screen.id);
+    screen.wait_for_exit();
+    assert!(!terminals.is_busy(screen.id));
+}

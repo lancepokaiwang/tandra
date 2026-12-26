@@ -46,6 +46,11 @@ beforeEach(() => {
     terminal_write: () => null,
     terminal_close: () => null,
     recent_activity: () => [],
+    setup_plan: () => ({ changes: [], connected: { claude: true, codex: true, antigravity: true }, digest: '' }),
+    decisions: () => [],
+    task_history: () => ({ events: [], handoffs: [], dispatches: [] }),
+    terminal_busy: () => false,
+    terminals_busy: () => 0,
     work: () => [],
     agents: () => [],
     tokens: () => ({ spent: [], unread: 0 }),
@@ -336,7 +341,7 @@ test('a chosen folder becomes a project', async () => {
 test('without projects the window says how to start', async () => {
   answers.projects = () => []
   render(<App />)
-  expect(await screen.findByText(/還沒有專案/)).toBeTruthy()
+  expect(await screen.findByRole('region', { name: '開始使用' })).toBeTruthy()
 })
 
 test('an old project list does not remove a project that was just added', async () => {
@@ -1430,7 +1435,8 @@ test('a conversation keeps the mode that the user chose in it after a restart', 
     const { unmount } = render(<App />)
     await openProject('one')
     await click('對話')
-    await click(/Fix it/)
+    // The tab is open again after the restart, and its button to close has the name, too.
+    await click(/^(?!關閉).*Fix it/)
     return unmount
   }
   const end = await start()
@@ -2783,6 +2789,7 @@ test('closing the tab fails the run once', async () => {
   await openProject('one')
   await say(READY)
   await click(/^關閉/)
+  await click('停止並關閉')
   await round()
   expect(reports()).toEqual(['working', 'failed: closed'])
   expect(sent('chat_close')).toHaveLength(1)

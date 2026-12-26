@@ -1,13 +1,19 @@
 import { useEffect, useRef } from 'react'
 import type { Now } from '../agents'
 import type { Project } from '../api'
-import { timeAgo, useTexts } from '../i18n'
-import type { Notice } from '../notices'
+import { type Texts, timeAgo, useTexts } from '../i18n'
+import type { News, Notice } from '../notices'
 import { AgentsPanel } from './Agents'
 import { Icon } from './Icon'
 
 /** Buttons with this open and close the center themselves. */
 export const OPENS_NOTICES = { 'data-notices': '', 'aria-haspopup': 'dialog' } as const
+
+/** Each kind looks and sounds like one of three. */
+export const LOOKS = { waiting: 'waiting', allow: 'waiting', answer: 'waiting', done: 'done', failed: 'failed', look: 'failed' } as const
+
+export const noticeText = ({ kind, tool }: News, t: Texts) =>
+  kind === 'waiting' || kind === 'done' || kind === 'failed' ? t.noticeKinds[kind](tool ? t.programs[tool] : '') : t.taskNews[kind]
 
 /** What the agents do now, and what has happened. It lies above the page and moves nothing. */
 export function Notices(props: {
@@ -69,13 +75,13 @@ export function Notices(props: {
             return (
               <li key={notice.id}>
                 <button
-                  className={`${notice.kind} ${notice.read ? '' : 'new'}`}
+                  className={`${LOOKS[notice.kind]} ${notice.read ? '' : 'new'}`}
                   disabled={!project?.exists}
                   onClick={() => props.onNotice(notice)}
                 >
-                  <Icon name={notice.tool} size={14} />
+                  <Icon name={notice.tool ?? 'task'} size={14} />
                   <span>
-                    <strong>{t.noticeKinds[notice.kind](t.programs[notice.tool])}</strong>
+                    <strong>{noticeText(notice, t)}</strong>
                     <small>{[notice.title, project?.name].filter(Boolean).join(' · ')}</small>
                   </span>
                   <time dateTime={notice.at}>{timeAgo(notice.at, t)}</time>

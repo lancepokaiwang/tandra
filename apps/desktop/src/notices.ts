@@ -1,13 +1,19 @@
 import type { Local, Now } from './agents'
-import type { Subscription } from './api'
+import type { Subscription, Task } from './api'
+import { type Need, needOf } from './tasks'
 
 export type News = {
   project_id: number
-  tool: Subscription
-  kind: 'waiting' | 'done' | 'failed'
+  /** Missing if it is about a task. */
+  tool?: Subscription
+  /** What a task needs is news, too. */
+  kind: 'waiting' | 'done' | 'failed' | Need
   title?: string
   /** Names the chat of this window. */
   chat?: string
+  /** From a chat of an earlier window, so that it can be opened here again. */
+  mine?: boolean
+  task?: number
   /** Of the conversation. */
   session: string | null
 }
@@ -15,6 +21,49 @@ export type Notice = News & { id: number; at: string; read: boolean }
 
 /** Older ones are dropped. */
 export const MOST = 50
+
+const KEY = 'tandra.notices'
+
+/** Those of the last time. What waited then is asked again if it still waits. */
+export function readNotices(): Notice[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(KEY) ?? '[]')
+    if (!Array.isArray(saved)) return []
+    return (saved as Notice[])
+      .filter((one) => typeof one?.id === 'number' && typeof one.project_id === 'number' && typeof one.at === 'string')
+      .slice(0, MOST)
+      .map(({ chat, ...one }) => ({
+        ...one,
+        mine: one.mine || chat !== undefined,
+        read: one.read || one.kind === 'waiting' || one.kind === 'allow',
+      }))
+  } catch {
+    return []
+  }
+}
+
+export function saveNotices(all: Notice[]) {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(all))
+  } catch {
+    // Then they are gone with the window.
+  }
+}
+
+/** Names what a task needs. Another attempt that fails is news again. */
+export const needKey = (task: Task) => {
+  const need = needOf(task)
+  return need && [task.id, need, task.latest_dispatch?.id, task.latest_dispatch?.attempts].join(' ')
+}
+
+/** The tasks that need something that they did not need before. */
+export const taskNews = (before: Set<string>, tasks: Task[]): News[] =>
+  tasks.flatMap((task) => {
+    const key = needKey(task)
+    if (!key || before.has(key)) return []
+    const title = `#${task.id} ${task.title}`
+    return [{ project_id: task.project_id, kind: needOf(task)!, title, session: null, task: task.id }]
+  })
 
 type Before = { local: Record<number, Local[]>; agents: Now[] }
 
