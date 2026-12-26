@@ -1,5 +1,6 @@
 //! What the desktop app does inside a project folder, without any UI code.
 
+mod account;
 mod agents;
 mod appimage;
 mod chat;
@@ -11,14 +12,22 @@ mod pulls;
 mod terminal;
 mod usage;
 
+pub use account::{Account, account};
 pub use agents::{ClaudeSession, claude_sessions};
 pub use chat::{Answer, ChatEvent, Chats, PastHelper, Wish};
 pub use conversation::delete_conversation;
 #[cfg(windows)]
 use editor::find_in;
-pub use editor::{open_in_vscode, show_in_file_manager};
-pub use files::{Entry, Preview, list_dir, preview, resolve};
-pub use git::{ChangeKind, Diff, FileChange, GitStatus, git_diff, git_status};
+pub use editor::{
+    Opener, open_file, open_in, open_in_vscode, openers, reveal_file, show_in_file_manager,
+};
+pub use files::{
+    Entry, Preview, create_folder, list_dir, list_files, picture, preview, resolve, write_file,
+};
+pub use git::{
+    ChangeKind, Diff, FileChange, GitStatus, Repository, find_repositories, git_diff, git_init,
+    git_status, old_picture, repositories,
+};
 pub use pulls::{Checks, Pull, Pulls, Review, open_pulls};
 pub use terminal::{Program, TerminalEvent, Terminals};
 pub use usage::{Limit, Reset, Window, usage};
@@ -29,6 +38,13 @@ pub enum Error {
     Outside,
     #[error("not found")]
     NotFound,
+    /// Somebody else has changed the file since it was read.
+    #[error("the file has changed")]
+    Changed,
+    #[error("this name cannot be used for a folder")]
+    Name,
+    #[error("the folder exists and is not empty")]
+    Exists,
     #[error("git: {0}")]
     Git(String),
     #[error("{0}")]
@@ -59,6 +75,9 @@ impl Error {
         match self {
             Error::Outside => "outside",
             Error::NotFound => "not_found",
+            Error::Changed => "changed",
+            Error::Name => "name",
+            Error::Exists => "exists",
             Error::Git(_) => "git",
             Error::Terminal(_) => "terminal",
             Error::Editor(_) => "editor",

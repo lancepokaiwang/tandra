@@ -92,6 +92,9 @@ pub enum Error {
     DuplicateProject(String),
     #[error("task {0} was not found in this project")]
     NotFound(i64),
+    /// Something would be lost that an agent still needs.
+    #[error("{0}")]
+    InUse(String),
     #[error("invalid input: {0}")]
     Invalid(String),
     #[error(

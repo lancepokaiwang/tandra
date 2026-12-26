@@ -7,19 +7,22 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
-use tandra_core::{Activity, Project, Store, TaskWithHandoff, Work};
+use tandra_core::{Activity, Agent, Project, Status, Store, TaskPatch, TaskWithHandoff, Work};
 use tandra_history::{
     Conversation, History, Homes, Ledger, Running, Session, Spent, State as Doing, Tool, Watch,
 };
 use tandra_workspace::{
-    Answer, ChatEvent, Chats, ClaudeSession, Diff, Entry, GitStatus, Limit, PastHelper, Preview,
-    Program, Pulls, TerminalEvent, Terminals, Wish, claude_sessions,
-    delete_conversation as delete_with_tool, git_diff, git_status, list_dir, open_in_vscode,
-    open_pulls, preview, show_in_file_manager, usage,
+    Account, Answer, ChatEvent, Chats, ClaudeSession, Diff, Entry, Limit, Opener, PastHelper,
+    Preview, Program, Pulls, Repository, TerminalEvent, Terminals, Wish, account as ask_account,
+    claude_sessions, create_folder, delete_conversation as delete_with_tool, find_repositories,
+    git_diff, git_init, list_dir, list_files, old_picture, open_file, open_in, open_in_vscode,
+    open_pulls, openers as find_openers, picture as read_picture, preview, repositories,
+    show_in_file_manager, usage, write_file,
 };
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, UserAttentionType, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_notification::NotificationExt;
 
 use crate::dispatch::runner_name;
 
@@ -36,6 +39,7 @@ impl From<tandra_core::Error> for CommandError {
         let code = match &e {
             Error::UnknownProject(_) => "unknown_project",
             Error::DuplicateProject(_) => "duplicate_project",
+            Error::InUse(_) => "in_use",
             _ => "store",
         };
         Self { code, detail: e.to_string() }
@@ -87,6 +91,8 @@ pub struct App {
     /// When that name was last shown to be there. By the clock, which also goes
     /// on while the computer sleeps.
     pub last_beat: Mutex<Option<SystemTime>>,
+    /// The repositories inside of each project, and when they were looked for.
+    inner: Mutex<HashMap<PathBuf, (Instant, Vec<String>)>>,
 }
 
 /// What was found out about the sessions of all agents.
@@ -139,6 +145,7 @@ impl App {
             agents: Mutex::default(),
             runner: runner_name(),
             last_beat: Mutex::default(),
+            inner: Mutex::default(),
         }
     }
 
@@ -219,6 +226,39 @@ impl App {
         Ok(self.store()?.add_project(name.as_deref().unwrap_or(path), path)?.into())
     }
 
+    /// The window asks every second, but new repositories are rare.
+    fn repositories(&self, project_id: i64) -> Result<Vec<Repository>> {
+        const AGAIN: Duration = Duration::from_secs(10);
+        let root = self.root(project_id)?;
+        let lock = || self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = lock().get(&root).filter(|(at, _)| at.elapsed() < AGAIN).cloned();
+        let inner = match known {
+            Some((_, inner)) => inner,
+            None => {
+                let inner = find_repositories(&root);
+                lock().insert(root.clone(), (Instant::now(), inner.clone()));
+                inner
+            }
+        };
+        Ok(repositories(&root, &inner)?)
+    }
+
+    /// The folder of the repository `repo` of a project, and `path` inside it.
+    fn in_repository<'a>(
+        &self,
+        project_id: i64,
+        repo: &str,
+        path: &'a str,
+    ) -> Result<(PathBuf, &'a str)> {
+        let root = self.root(project_id)?;
+        if repo.is_empty() {
+            return Ok((root, path));
+        }
+        // Checks that it is inside the project, also after following links.
+        tandra_workspace::resolve(&root, repo)?;
+        Ok((root.join(repo), below(repo, path)?))
+    }
+
     fn root(&self, project_id: i64) -> Result<PathBuf> {
         let projects = self.store()?.list_projects()?;
         let project = projects.into_iter().find(|p| p.id == project_id);
@@ -226,6 +266,11 @@ impl App {
             .map(|p| p.path.into())
             .ok_or_else(|| tandra_core::Error::UnknownProject(format!("#{project_id}")).into())
     }
+}
+
+fn below<'a>(repo: &str, path: &'a str) -> Result<&'a str> {
+    let rest = path.strip_prefix(repo).and_then(|rest| rest.strip_prefix('/'));
+    rest.ok_or_else(|| tandra_workspace::Error::Outside.into())
 }
 
 // `async` keeps slow disks and git away from the thread that draws the window.
@@ -404,13 +449,57 @@ async fn in_background<T: Send + 'static>(
     done.unwrap_or_else(|e| Err(CommandError { code: "io", detail: e.to_string() }))
 }
 
+/// A folder of our own for temporary things.
+fn cache(handle: &AppHandle, name: &str, code: &'static str) -> Result<PathBuf> {
+    let failed = |e: String| CommandError { code, detail: e };
+    let folder = handle.path().app_cache_dir().map_err(|e| failed(e.to_string()))?.join(name);
+    std::fs::create_dir_all(&folder).map_err(|e| failed(e.to_string()))?;
+    Ok(folder)
+}
+
+/// Whether the user is signed in to a tool.
+#[tauri::command]
+pub async fn account(handle: AppHandle, program: Program) -> Result<Account> {
+    let folder = cache(&handle, "usage", "io")?;
+    in_background(move || Ok(ask_account(program, &folder))).await
+}
+
+/// Shows a message of the system, and lets the window ask for attention until
+/// it gets the focus.
+#[tauri::command(async)]
+pub fn notify(window: WebviewWindow, title: String, body: String) -> Result<()> {
+    let _ = window.request_user_attention(Some(UserAttentionType::Informational));
+    let message = window.notification().builder().title(title).body(body);
+    message.show().map_err(|e| CommandError { code: "notify", detail: e.to_string() })
+}
+
+/// Keeps a picture from the clipboard, so that an agent can read it. Gives its
+/// path. Those of the last weeks stay, because conversations name them.
+#[tauri::command]
+pub async fn keep_picture(handle: AppHandle, request: Request<'_>) -> Result<String> {
+    const KEEP: Duration = Duration::from_secs(60 * 60 * 24 * 60);
+    let picture = png(request.body())?.to_vec();
+    let folder = cache(&handle, "attachments", "picture")?;
+    in_background(move || {
+        for old in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let age = old.metadata().and_then(|meta| meta.modified()).map(|at| at.elapsed());
+            if matches!(age, Ok(Ok(age)) if age > KEEP) {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+        let file = folder.join(format!("picture-{}.png", now.as_millis()));
+        let failed = |e: std::io::Error| CommandError { code: "picture", detail: e.to_string() };
+        std::fs::write(&file, picture).map_err(failed)?;
+        Ok(file.to_string_lossy().into_owned())
+    })
+    .await
+}
+
 /// How much of a subscription is used.
 #[tauri::command]
 pub async fn subscription_usage(handle: AppHandle, program: Program) -> Result<Vec<Limit>> {
-    let failed = |e: String| CommandError { code: "usage", detail: e };
-    let cache = handle.path().app_cache_dir().map_err(|e| failed(e.to_string()))?;
-    let folder = cache.join("usage");
-    std::fs::create_dir_all(&folder).map_err(|e| failed(e.to_string()))?;
+    let folder = cache(&handle, "usage", "usage")?;
     in_background(move || Ok(usage(program, &folder)?)).await
 }
 
@@ -463,6 +552,54 @@ pub fn add_project(app: State<App>, path: String) -> Result<ProjectView> {
     app.add_project(&path)
 }
 
+/// Makes a folder for a new project. If git is not there, it goes on without.
+#[tauri::command(async)]
+pub fn create_project(
+    app: State<App>,
+    parent: PathBuf,
+    name: String,
+    purpose: String,
+    git: bool,
+) -> Result<ProjectView> {
+    let folder = create_folder(&parent, &name, &purpose)?;
+    if git && let Err(e) = git_init(&folder) {
+        eprintln!("no repository for the new project: {e}");
+    }
+    app.add_project(&folder.to_string_lossy())
+}
+
+#[tauri::command(async)]
+pub fn rename_project(app: State<App>, project_id: i64, name: String) -> Result<()> {
+    Ok(app.store()?.rename_project(project_id, &name)?)
+}
+
+/// Its folder stays.
+#[tauri::command(async)]
+pub fn remove_project(app: State<App>, project_id: i64) -> Result<()> {
+    Ok(app.store()?.remove_project(project_id)?)
+}
+
+/// What is left out stays as it is.
+#[tauri::command(async)]
+pub fn update_task(
+    app: State<App>,
+    project_id: i64,
+    task_id: i64,
+    title: Option<String>,
+    description: Option<String>,
+    status: Option<Status>,
+    assignee: Option<Agent>,
+) -> Result<()> {
+    let patch = TaskPatch { title, description, status, assignee };
+    app.store()?.update_task(project_id, task_id, patch)?;
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn delete_task(app: State<App>, project_id: i64, task_id: i64) -> Result<()> {
+    Ok(app.store()?.delete_task(project_id, task_id)?)
+}
+
 #[tauri::command(async)]
 pub fn project_dir(app: State<App>, project_id: i64, path: String) -> Result<Vec<Entry>> {
     Ok(list_dir(&app.root(project_id)?, &path)?)
@@ -474,8 +611,62 @@ pub fn project_file(app: State<App>, project_id: i64, path: String) -> Result<Pr
 }
 
 #[tauri::command(async)]
-pub fn project_changes(app: State<App>, project_id: i64) -> Result<Option<GitStatus>> {
-    Ok(git_status(&app.root(project_id)?)?)
+pub fn project_changes(app: State<App>, project_id: i64) -> Result<Vec<Repository>> {
+    app.repositories(project_id)
+}
+
+/// A picture as it was before it was changed.
+#[tauri::command(async)]
+pub fn project_old_picture(
+    app: State<App>,
+    project_id: i64,
+    repo: String,
+    path: String,
+) -> Result<Option<Preview>> {
+    let (root, path) = app.in_repository(project_id, &repo, &path)?;
+    Ok(old_picture(&root, path)?)
+}
+
+#[tauri::command(async)]
+pub fn project_files(app: State<App>, project_id: i64) -> Result<Vec<String>> {
+    Ok(list_files(&app.root(project_id)?)?)
+}
+
+#[tauri::command(async)]
+pub fn save_file(
+    app: State<App>,
+    project_id: i64,
+    path: String,
+    text: String,
+    before: String,
+) -> Result<()> {
+    Ok(write_file(&app.root(project_id)?, &path, &text, &before)?)
+}
+
+/// Pictures that agents have made may be anywhere.
+#[tauri::command(async)]
+pub fn picture(path: PathBuf) -> Result<Preview> {
+    Ok(read_picture(&path)?)
+}
+
+#[tauri::command(async)]
+pub fn open_outside(path: PathBuf) -> Result<()> {
+    Ok(open_file(&path)?)
+}
+
+#[tauri::command(async)]
+pub fn openers() -> Vec<Opener> {
+    find_openers()
+}
+
+#[tauri::command(async)]
+pub fn project_open_in(
+    app: State<App>,
+    project_id: i64,
+    opener: Opener,
+    path: String,
+) -> Result<()> {
+    Ok(open_in(opener, &app.root(project_id)?, &path)?)
 }
 
 #[tauri::command(async)]
@@ -487,10 +678,16 @@ pub fn project_pulls(app: State<App>, project_id: i64) -> Result<Option<Pulls>> 
 pub fn project_diff(
     app: State<App>,
     project_id: i64,
+    repo: String,
     path: String,
     old_path: Option<String>,
 ) -> Result<Diff> {
-    Ok(git_diff(&app.root(project_id)?, &path, old_path.as_deref())?)
+    let (root, path) = app.in_repository(project_id, &repo, &path)?;
+    let old_path = match &old_path {
+        Some(old) if !repo.is_empty() => Some(below(&repo, old)?),
+        old => old.as_deref(),
+    };
+    Ok(git_diff(&root, path, old_path)?)
 }
 
 #[tauri::command(async)]
@@ -516,7 +713,27 @@ pub fn terminal_open(
     events: Channel<InvokeResponseBody>,
 ) -> Result<u32> {
     let root = app.root(project_id)?;
-    Ok(app.terminals.open(&root, program, resume.as_deref(), (cols, rows), move |event| {
+    let size = (cols, rows);
+    Ok(app.terminals.open(&root, program, resume.as_deref(), size, pass_on(events))?)
+}
+
+/// Lets the user sign in to a tool or out of it, in the terminal of that tool.
+#[tauri::command(async)]
+pub fn terminal_account(
+    handle: AppHandle,
+    app: State<App>,
+    program: Program,
+    sign_in: bool,
+    cols: u16,
+    rows: u16,
+    events: Channel<InvokeResponseBody>,
+) -> Result<u32> {
+    let folder = cache(&handle, "usage", "terminal")?;
+    Ok(app.terminals.open_account(&folder, program, sign_in, (cols, rows), pass_on(events))?)
+}
+
+fn pass_on(events: Channel<InvokeResponseBody>) -> impl Fn(TerminalEvent) + Send + 'static {
+    move |event| {
         // Sending fails only when the window is gone.
         let _ = events.send(match event {
             TerminalEvent::Output(bytes) => InvokeResponseBody::Raw(bytes),
@@ -524,7 +741,7 @@ pub fn terminal_open(
                 InvokeResponseBody::Json(serde_json::json!({ "exit": code }).to_string())
             }
         });
-    })?)
+    }
 }
 
 // These return at once, and running them in order keeps the keys in order.
@@ -611,6 +828,21 @@ mod tests {
         }
         let titles: Vec<_> = app.open_tasks().unwrap().into_iter().map(|t| t.task.title).collect();
         assert_eq!(titles, ["one", "two"]);
+    }
+
+    #[test]
+    fn a_path_in_a_repository_starts_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(&dir);
+        std::fs::create_dir_all(dir.path().join("p/apps/web")).unwrap();
+        let id = app.add_project(dir.path().join("p").to_str().unwrap()).unwrap().id;
+        let (root, path) = app.in_repository(id, "apps/web", "apps/web/src/a.ts").unwrap();
+        assert!(root.ends_with("apps/web"));
+        assert_eq!(path, "src/a.ts");
+        assert_eq!(app.in_repository(id, "", "a.ts").unwrap().1, "a.ts");
+        for (repo, path) in [("apps/web", "apps/website/a.ts"), ("../p", "../p/a.ts")] {
+            assert_eq!(app.in_repository(id, repo, path).unwrap_err().code, "outside");
+        }
     }
 
     #[test]

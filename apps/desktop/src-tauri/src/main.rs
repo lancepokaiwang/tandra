@@ -22,6 +22,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             // The window decides itself what to do with a link.
             tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build(),
@@ -60,7 +61,22 @@ fn main() {
             commands::tokens,
             commands::save_picture,
             commands::subscription_usage,
+            commands::account,
+            commands::notify,
+            commands::keep_picture,
             commands::add_project,
+            commands::create_project,
+            commands::rename_project,
+            commands::remove_project,
+            commands::update_task,
+            commands::delete_task,
+            commands::project_files,
+            commands::project_old_picture,
+            commands::save_file,
+            commands::picture,
+            commands::open_outside,
+            commands::openers,
+            commands::project_open_in,
             commands::project_dir,
             commands::project_file,
             commands::project_changes,
@@ -69,6 +85,7 @@ fn main() {
             commands::project_in_vscode,
             commands::project_reveal,
             commands::terminal_open,
+            commands::terminal_account,
             commands::terminal_write,
             commands::terminal_resize,
             commands::terminal_close,

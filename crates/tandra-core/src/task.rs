@@ -139,6 +139,40 @@ impl Store {
         Ok(task)
     }
 
+    /// Deletes a task with its handoffs and dispatches. Refuses while an agent
+    /// works on it, and while other work waits for it: that would start then.
+    pub fn delete_task(&self, project_id: i64, task_id: i64) -> Result<()> {
+        let tx = self.write_tx()?;
+        find_task(&tx, project_id, task_id)?;
+        let is = |sql: &str| tx.query_row(sql, [task_id], |r| r.get::<_, bool>(0));
+        if is("SELECT EXISTS (SELECT 1 FROM dispatches
+               WHERE task_id = ?1 AND status IN ('running', 'waiting'))")?
+        {
+            return Err(Error::InUse(format!("a dispatch of task {task_id} is running")));
+        }
+        if is("SELECT EXISTS (SELECT 1 FROM dispatch_dependencies
+               JOIN dispatches ON dispatches.id = dispatch_id
+               WHERE dispatch_dependencies.task_id = ?1 AND dispatches.task_id <> ?1
+               AND status IN ('pending', 'queued'))")?
+        {
+            return Err(Error::InUse(format!("a dispatch waits for task {task_id}")));
+        }
+        for table in [
+            "dispatch_conversations WHERE dispatch_id IN
+                 (SELECT id FROM dispatches WHERE task_id = ?1)",
+            "dispatch_dependencies WHERE task_id = ?1 OR dispatch_id IN
+                 (SELECT id FROM dispatches WHERE task_id = ?1)",
+            "dispatches WHERE task_id = ?1",
+            "handoffs WHERE task_id = ?1",
+            "task_events WHERE task_id = ?1",
+            "tasks WHERE id = ?1",
+        ] {
+            tx.execute(&format!("DELETE FROM {table}"), [task_id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Newest first.
     pub fn list_tasks(&self, project_id: i64, include_done: bool) -> Result<Vec<Task>> {
         let mut stmt = self.conn.prepare(

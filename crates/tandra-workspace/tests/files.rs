@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::Path;
 
-use tandra_workspace::{Error, Preview, list_dir, preview};
+use tandra_workspace::{
+    Error, Preview, create_folder, list_dir, list_files, picture, preview, write_file,
+};
 
 fn link_dir(target: &Path, link: &Path) {
     #[cfg(unix)]
@@ -60,14 +62,16 @@ fn previews_text_with_limit() {
     fs::write(dir.path().join("small.md"), "# 標題\r\n").unwrap();
     assert_eq!(
         preview(dir.path(), "small.md").unwrap(),
-        Preview::Text { text: "# 標題\r\n".into(), truncated: false }
+        Preview::Text { text: "# 標題\r\n".into(), truncated: false, editable: true }
     );
     // The limit falls inside a character that takes three bytes.
     let big = "中".repeat(1024 * 1024 / 3 + 1);
     fs::write(dir.path().join("big.txt"), &big).unwrap();
-    let Preview::Text { text, truncated } = preview(dir.path(), "big.txt").unwrap() else {
+    let Preview::Text { text, truncated, editable } = preview(dir.path(), "big.txt").unwrap()
+    else {
         panic!("not text")
     };
+    assert!(!editable);
     assert!(truncated && big.starts_with(&text) && text.len() > 1024 * 1024 - 4);
 }
 
@@ -107,4 +111,72 @@ fn missing_file_is_not_found() {
 fn preview_is_tagged_for_the_frontend() {
     let v = serde_json::to_value(Preview::TooLarge { size: 9 }).unwrap();
     assert_eq!(v, serde_json::json!({ "kind": "too_large", "size": 9 }));
+}
+
+#[test]
+fn a_file_is_saved_only_if_nobody_else_has_changed_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.txt");
+    fs::write(&file, "one\r\n").unwrap();
+    write_file(dir.path(), "a.txt", "two\r\n", "one\r\n").unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"two\r\n");
+    let late = write_file(dir.path(), "a.txt", "three", "one\r\n");
+    assert!(matches!(late, Err(Error::Changed)));
+    assert_eq!(fs::read(&file).unwrap(), b"two\r\n");
+    assert!(matches!(write_file(dir.path(), "../a.txt", "", ""), Err(Error::Outside)));
+    assert!(matches!(write_file(dir.path(), "new.txt", "", ""), Err(Error::NotFound)));
+}
+
+#[test]
+fn text_that_would_lose_something_cannot_be_edited() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("big5.txt"), b"\xa4\xa4\xa4\xe5").unwrap();
+    fs::write(dir.path().join("utf8.txt"), "中文").unwrap();
+    let editable = |name| match preview(dir.path(), name).unwrap() {
+        Preview::Text { editable, .. } => editable,
+        other => panic!("{other:?}"),
+    };
+    assert!(!editable("big5.txt"));
+    assert!(editable("utf8.txt"));
+}
+
+#[test]
+fn files_to_choose_from_leave_out_what_git_ignores() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let file = dir.path().join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    write(".gitignore", "out/\n");
+    write("out/big.bin", "");
+    write(".git/config", "");
+    write("node_modules/x/index.js", "");
+    write(".github/ci.yml", "");
+    write("src/Main.rs", "");
+    assert_eq!(list_files(dir.path()).unwrap(), [".github/ci.yml", ".gitignore", "src/Main.rs"]);
+}
+
+#[test]
+fn only_pictures_are_read_outside_of_a_project() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.png"), b"png").unwrap();
+    fs::write(dir.path().join("secret.txt"), "x").unwrap();
+    assert!(matches!(picture(&dir.path().join("a.png")), Ok(Preview::Image { .. })));
+    assert!(matches!(picture(&dir.path().join("secret.txt")), Err(Error::Outside)));
+    assert!(matches!(picture(Path::new("a.png")), Err(Error::Outside)));
+}
+
+#[test]
+fn a_new_project_gets_a_folder_that_says_what_it_is_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = create_folder(dir.path(), " 新專案 ", "記帳").unwrap();
+    assert_eq!(folder, dir.path().join("新專案"));
+    assert_eq!(fs::read_to_string(folder.join("README.md")).unwrap(), "# 新專案\n\n記帳\n");
+    assert!(matches!(create_folder(dir.path(), "新專案", ""), Err(Error::Exists)));
+    fs::create_dir(dir.path().join("empty")).unwrap();
+    create_folder(dir.path(), "empty", "").unwrap();
+    for bad in ["", "..", "a/b", "a\\b", "nul", "COM1.txt", "a:", "a."] {
+        assert!(matches!(create_folder(dir.path(), bad, ""), Err(Error::Name)), "{bad}");
+    }
 }

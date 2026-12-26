@@ -5,8 +5,8 @@ use std::process::{Command, Output, Stdio};
 
 use serde::Serialize;
 
-use crate::files::{check_relative, resolve};
-use crate::{Error, Result};
+use crate::files::{check_relative, data_url, resolve};
+use crate::{Error, Preview, Result};
 
 const DIFF_LIMIT: usize = 1024 * 1024;
 
@@ -64,6 +64,106 @@ pub fn git_status(root: &Path) -> Result<Option<GitStatus>> {
     let mut changes = parse_status(&list, &prefix);
     changes.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(Some(GitStatus { branch: Some(branch).filter(|b| !b.is_empty()), changes }))
+}
+
+/// One of the repositories of a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Repository {
+    /// Relative to the project, and empty for the project itself.
+    pub path: String,
+    pub branch: Option<String>,
+    /// Their paths start at the project, not at the repository.
+    pub changes: Vec<FileChange>,
+    /// Why it could not be read.
+    pub error: Option<String>,
+}
+
+/// Looks for repositories below the project, which need not be one itself.
+/// Those in hidden folders are worktrees and caches of tools.
+pub fn find_repositories(root: &Path) -> Vec<String> {
+    const DEPTH: usize = 4;
+    const LIMIT: usize = 40;
+    const SKIPPED: [&str; 5] = ["node_modules", "target", "vendor", "dist", "build"];
+    let mut found = Vec::new();
+    let mut level = vec![String::new()];
+    for _ in 0..DEPTH {
+        let mut next = Vec::new();
+        for folder in level {
+            let Ok(entries) = std::fs::read_dir(root.join(&folder)) else { continue };
+            for entry in entries.flatten() {
+                // Links are not followed, so this cannot go in circles.
+                if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') || SKIPPED.contains(&name.as_str()) {
+                    continue;
+                }
+                let path = if folder.is_empty() { name } else { format!("{folder}/{name}") };
+                if entry.path().join(".git").exists() {
+                    found.push(path.clone());
+                }
+                next.push(path);
+            }
+        }
+        level = next;
+    }
+    found.sort_by_key(|path| path.to_lowercase());
+    found.truncate(LIMIT);
+    found
+}
+
+/// The state of the project and of the repositories in `inner`. Empty if there
+/// is no git at all.
+pub fn repositories(root: &Path, inner: &[String]) -> Result<Vec<Repository>> {
+    let own = git_status(root)?;
+    let mut all: Vec<Repository> = own
+        .into_iter()
+        .map(|status| Repository {
+            path: String::new(),
+            branch: status.branch,
+            // These have a list of their own.
+            changes: status
+                .changes
+                .into_iter()
+                .filter(|c| c.kind != ChangeKind::Repository || !inner.contains(&c.path))
+                .collect(),
+            error: None,
+        })
+        .collect();
+    let read = |path: &String| {
+        let below = |file: String| format!("{path}/{file}");
+        let (branch, changes, error) = match git_status(&root.join(path)) {
+            Ok(Some(status)) => (status.branch, status.changes, None),
+            Ok(None) => return None,
+            Err(e) => (None, Vec::new(), Some(e.to_string())),
+        };
+        let changes = changes.into_iter().map(|change| FileChange {
+            path: below(change.path),
+            old_path: change.old_path.map(below),
+            kind: change.kind,
+        });
+        Some(Repository { path: path.clone(), branch, changes: changes.collect(), error })
+    };
+    // A few at once, because each one takes several calls of git.
+    for some in inner.chunks(8) {
+        all.extend(std::thread::scope(|scope| {
+            let running: Vec<_> = some.iter().map(|path| scope.spawn(|| read(path))).collect();
+            running.into_iter().filter_map(|one| one.join().ok().flatten()).collect::<Vec<_>>()
+        }));
+    }
+    Ok(all)
+}
+
+/// A picture as it was in the last commit. `None` if it was not there.
+pub fn old_picture(root: &Path, path: &str) -> Result<Option<Preview>> {
+    check_relative(path)?;
+    let out = run(root, &["show", &format!("HEAD:./{path}")])?;
+    Ok(if out.status.success() { data_url(path, &out.stdout) } else { None })
+}
+
+pub fn git_init(root: &Path) -> Result<()> {
+    ok(run(root, &["init", "-q"])?).map(drop)
 }
 
 /// Entries are `XY path`, and a rename is followed by its old path. Paths start

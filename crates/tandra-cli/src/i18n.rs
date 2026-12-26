@@ -212,6 +212,7 @@ fn zh_tw(msg: Msg) -> String {
             }
             Error::DuplicateProject(path) => format!("錯誤：`{path}` 已經註冊過"),
             Error::NotFound(id) => format!("錯誤：這個專案沒有任務 #{id}"),
+            Error::InUse(detail) => format!("錯誤：還在使用中（{detail}）"),
             Error::Invalid(detail) => format!("錯誤：輸入無效（{detail}）"),
             Error::OldRecords { path, detail } => format!(
                 "錯誤：無法從 {} 複製舊紀錄（{detail}）。請修復或移走該檔案後再試一次",
