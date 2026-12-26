@@ -285,6 +285,8 @@ export type Setting = {
   value: string
   options: { value: string; name: string }[]
 }
+/** What a new chat should start with, if the tool offers it. */
+export type Wish = { kind: Setting['kind']; value: string }
 export type Answer = { choice: Choice; answers: Record<string, string[]> }
 export type ChatEvent =
   | { type: 'ready'; conversation: string | null; model: string | null }
@@ -339,10 +341,12 @@ export function openChat(
   projectId: number,
   tool: Subscription,
   resume: string | null,
+  /** In the order in which they apply. */
+  wishes: Wish[],
   onEvents: (events: ChatEvent[]) => void,
 ): Chat {
   const events = new Channel<ChatEvent[]>(onEvents)
-  const opened = invoke<number>('chat_open', { projectId, tool, resume, events })
+  const opened = invoke<number>('chat_open', { projectId, tool, resume, wishes, events })
   let over = false
   let closing: Promise<void> | undefined
   const call = async (command: string, args = {}) => {

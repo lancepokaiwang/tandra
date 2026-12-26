@@ -31,6 +31,8 @@ pub struct Claude {
     model: Option<String>,
     effort: Option<String>,
     mode: Option<String>,
+    /// It has told its settings, or has refused to.
+    told: bool,
     /// What runs beside the conversation, as it was announced.
     tasks: HashMap<String, Value>,
     /// Those that Claude Code has listed as going on in the background.
@@ -231,6 +233,7 @@ impl Claude {
     /// Answers to `control`: only those with something to know matter.
     fn control_response(&mut self, response: &Value, out: &mut Out) {
         if let Some(error) = string(&response["error"]) {
+            self.told = true;
             out.events.push(ChatEvent::Problem { error });
             out.events.push(self.settings());
             return;
@@ -247,6 +250,7 @@ impl Claude {
             let same = self.chosen().filter(is).or_else(|| self.models.iter().find(is));
             self.model = same.and_then(|m| string(&m["value"])).or(model.map(Into::into));
             self.effort = string(&answer["applied"]["effort"]);
+            self.told = true;
             out.events.push(self.settings());
         }
     }
@@ -337,6 +341,10 @@ impl Claude {
 }
 
 impl Translator for Claude {
+    fn settings_known(&self) -> bool {
+        self.told
+    }
+
     fn start(&mut self, out: &mut Out) {
         self.control(json!({"subtype": "initialize", "hooks": null}), out);
     }

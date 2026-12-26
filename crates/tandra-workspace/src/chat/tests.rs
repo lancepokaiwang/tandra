@@ -856,3 +856,109 @@ fn what_did_not_change_is_not_sent_again() {
     assert_eq!(after(|out| claude.look("s", out)).events.len(), 1);
     assert_eq!(after(|out| claude.look("s", out)).events, []);
 }
+
+fn wishing(tool: impl Translator + 'static, wishes: &[(Kind, &str)]) -> wishes::Wishing {
+    let wish = |(kind, value): &(Kind, &str)| Wish { kind: *kind, value: (*value).into() };
+    wishes::Wishing::new(Box::new(tool), wishes.iter().map(wish).collect())
+}
+
+const CLAUDE_MODELS: &str = r#"{"type":"control_response","response":{"subtype":"success","response":{"current_permission_mode":"default","models":[{"value":"big","displayName":"Big","resolvedModel":"b","supportedEffortLevels":["low","high"],"supportsAutoMode":true},{"value":"small","displayName":"Small","resolvedModel":"s"}]}}}"#;
+
+fn claude_applied(model: &str, effort: &str) -> String {
+    format!(
+        r#"{{"type":"control_response","response":{{"response":{{"applied":{{"model":"{model}","effort":{effort}}}}}}}}}"#
+    )
+}
+
+/// What was asked of Claude Code, or `user` for a message.
+fn requests(out: &Out) -> Vec<&str> {
+    let name = |line: &'_ Value| line["request"]["subtype"].as_str().is_some();
+    let all = out.write.iter();
+    all.map(|line| if name(line) { line["request"]["subtype"].as_str().unwrap() } else { "user" })
+        .collect()
+}
+
+#[test]
+fn wishes_are_applied_before_the_first_message() {
+    let wishes = [(Kind::Model, "big"), (Kind::Effort, "high"), (Kind::Mode, "auto")];
+    let mut claude = wishing(claude::Claude::default(), &wishes);
+    assert_eq!(requests(&after(|out| claude.start(out))), ["initialize"]);
+    assert!(after(|out| claude.send("hi", out)).write.is_empty());
+    assert_eq!(requests(&hear(&mut claude, CLAUDE_MODELS)), ["get_settings"]);
+    let out = hear(&mut claude, &claude_applied("s", "null"));
+    assert_eq!(requests(&out), ["set_model", "get_settings"]);
+    let out = hear(&mut claude, &claude_applied("b", "\"low\""));
+    assert_eq!(requests(&out), ["apply_flag_settings", "get_settings"]);
+    let out = hear(&mut claude, &claude_applied("b", "\"high\""));
+    assert_eq!(requests(&out), ["set_permission_mode", "user"]);
+    assert_eq!(out.write[0]["request"]["mode"], "auto");
+    // Only once: later messages and settings pass as they are.
+    assert_eq!(requests(&after(|out| claude.send("more", out))), ["user"]);
+    assert!(hear(&mut claude, &claude_applied("s", "null")).write.is_empty());
+}
+
+#[test]
+fn a_wish_that_is_not_offered_is_left_out() {
+    let wishes = [(Kind::Model, "gone"), (Kind::Effort, "high"), (Kind::Mode, "auto")];
+    let mut claude = wishing(claude::Claude::default(), &wishes);
+    after(|out| claude.send("hi", out));
+    hear(&mut claude, CLAUDE_MODELS);
+    let out = hear(&mut claude, &claude_applied("s", "null"));
+    assert_eq!(requests(&out), ["user"]);
+    assert!(!out.events.iter().any(|event| matches!(event, ChatEvent::Problem { .. })));
+}
+
+#[test]
+fn a_tool_that_refuses_to_say_its_settings_still_gets_the_message() {
+    let mut claude = wishing(claude::Claude::default(), &[(Kind::Mode, "auto")]);
+    after(|out| claude.send("hi", out));
+    let error = r#"{"type":"control_response","response":{"subtype":"error","error":"no"}}"#;
+    assert_eq!(requests(&hear(&mut claude, error)), ["user"]);
+}
+
+#[test]
+fn codex_waits_for_its_models_before_it_applies_wishes() {
+    let answers = [
+        r#"{"id":"models","result":{"data":[{"model":"m"},{"model":"n"}]}}"#,
+        r#"{"id":"models","error":{"message":"offline"}}"#,
+    ];
+    for (answer, model) in answers.into_iter().zip([json!("n"), Value::Null]) {
+        let mut codex = wishing(codex(None), &[(Kind::Model, "n"), (Kind::Mode, "auto")]);
+        after(|out| codex.send("hi", out));
+        let out = hear(&mut codex, THREAD);
+        assert!(!out.write.iter().any(|line| line["method"] == "turn/start"), "{:?}", out.write);
+        let out = hear(&mut codex, answer);
+        assert_eq!(out.write[0]["method"], "turn/start");
+        assert_eq!(out.write[0]["params"]["model"], model);
+        assert_eq!(out.write[0]["params"]["approvalsReviewer"], "auto_review");
+    }
+}
+
+#[test]
+fn antigravity_without_settings_still_gets_the_message() {
+    let mut acp = wishing(acp(None), &[(Kind::Mode, "auto")]);
+    after(|out| acp.send("hi", out));
+    let out = hear(&mut acp, r#"{"id":2,"result":{"sessionId":"s"}}"#);
+    assert_eq!(out.write[0]["method"], "session/prompt");
+}
+
+#[test]
+fn a_message_that_waits_for_wishes_can_be_stopped() {
+    let mut claude = wishing(claude::Claude::default(), &[(Kind::Mode, "auto")]);
+    after(|out| claude.send("hi", out));
+    assert_eq!(after(|out| claude.interrupt(out)).events, [ChatEvent::Unsent]);
+    hear(&mut claude, CLAUDE_MODELS);
+    let out = hear(&mut claude, &claude_applied("b", "\"low\""));
+    assert_eq!(requests(&out), ["set_permission_mode"]);
+}
+
+#[test]
+fn what_the_user_chooses_meanwhile_wins_over_a_wish() {
+    let wishes = [(Kind::Model, "big"), (Kind::Mode, "auto")];
+    let mut claude = wishing(claude::Claude::default(), &wishes);
+    hear(&mut claude, CLAUDE_MODELS);
+    // The model is asked for, and the mode still waits.
+    hear(&mut claude, &claude_applied("s", "null"));
+    after(|out| claude.set("mode", "plan", out));
+    assert!(hear(&mut claude, &claude_applied("b", "\"low\"")).write.is_empty());
+}

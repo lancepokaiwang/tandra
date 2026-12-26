@@ -89,7 +89,20 @@ export function ProjectView(props: {
   /** What is in front on the side that is in use. */
   const shown = groups[focus]?.tabs.find((tab) => tab.key === groups[focus]!.current)?.item
   const show = (item: Shown) => setPanes((p) => open(p, item))
-  const [chats] = useState(() => new Chats(project.id))
+  const settings = useSettings()
+  /** For the chats, which live longer than one render. */
+  const latest = useRef({ settings, onSettings: props.onSettings })
+  latest.current = { settings, onSettings: props.onSettings }
+  const [chats] = useState(
+    () =>
+      new Chats(project.id, {
+        chosen: (tool) => latest.current.settings.chatDefaults[tool] ?? {},
+        choose: (tool, chosen) =>
+          latest.current.onSettings({
+            chatDefaults: { ...latest.current.settings.chatDefaults, [tool]: chosen },
+          }),
+      }),
+  )
   const working = useSyncExternalStore(chats.subscribe, chats.working)
   const [running, setRunning] = useState(0)
   /** Conversations that go on in a terminal: the tool and the id. */
@@ -343,7 +356,7 @@ export function ProjectView(props: {
     if (e.key === 'ArrowDown') resize(shownHeight - 24)
   }
 
-  const { browseWidth } = useSettings()
+  const { browseWidth } = settings
   /** The width while the edge is being dragged. It is saved at the end. */
   const [dragged, setDragged] = useState<number>()
   const widest = room.width

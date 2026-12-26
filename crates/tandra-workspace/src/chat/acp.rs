@@ -173,6 +173,10 @@ impl Acp {
 }
 
 impl Translator for Acp {
+    fn settings_known(&self) -> bool {
+        self.session.is_some()
+    }
+
     fn start(&mut self, out: &mut Out) {
         // Without these, the tool reads and writes files itself, as it does in
         // a terminal.

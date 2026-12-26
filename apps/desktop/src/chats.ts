@@ -10,6 +10,7 @@ import {
   type Setting,
   type Subscription,
   type Task,
+  type Wish,
 } from './api'
 
 export type Item = ({ kind: 'text' } & ChatText) | ({ kind: 'tool' } & ChatTool)
@@ -255,6 +256,21 @@ type Entry = {
   ended?: boolean
 }
 
+/** What the user has chosen last in a chat with a tool. */
+export type Chosen = Partial<Record<'model' | 'effort', string>>
+
+export type Memory = {
+  chosen: (tool: Subscription) => Chosen
+  choose: (tool: Subscription, chosen: Chosen) => void
+}
+
+/** What a model offers depends on it, so it comes first. */
+const wishesOf = ({ model, effort }: Chosen): Wish[] => [
+  ...(model === undefined ? [] : [{ kind: 'model' as const, value: model }]),
+  ...(effort === undefined ? [] : [{ kind: 'effort' as const, value: effort }]),
+  { kind: 'mode', value: 'auto' },
+]
+
 /**
  * The chats of one project. They live outside of the views, because the same
  * one can be seen on both sides, and goes on while another tab is in front.
@@ -266,7 +282,10 @@ export class Chats {
   private listeners = new Set<() => void>()
   private sent = 0
 
-  constructor(private projectId: number) {}
+  constructor(
+    private projectId: number,
+    private memory: Memory = { chosen: () => ({}), choose: () => {} },
+  ) {}
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener)
@@ -281,7 +300,9 @@ export class Chats {
   /** Does nothing if it is open already. */
   open(key: string, tool: Subscription, resume: string | null) {
     if (this.all.has(key)) return
-    const chat = openChat(this.projectId, tool, resume, (events) => {
+    // An earlier conversation keeps what it had.
+    const wishes = resume === null ? wishesOf(this.memory.chosen(tool)) : []
+    const chat = openChat(this.projectId, tool, resume, wishes, (events) => {
       if (this.isOpen(key, chat)) this.change(key, (state) => reduce(state, events))
     })
     this.all.set(key, { tool, chat, state: { ...START, conversation: resume } })
@@ -357,6 +378,11 @@ export class Chats {
     const entry = this.all.get(key)
     if (!entry) return
     const settings = entry.state.settings.map((s) => (s.id === id ? { ...s, value } : s))
+    const kind = settings.find((s) => s.id === id)?.kind
+    // Every new chat starts with the same mode.
+    if (kind === 'model' || kind === 'effort') {
+      this.memory.choose(entry.tool, { ...this.memory.chosen(entry.tool), [kind]: value })
+    }
     this.change(key, (state) => ({ ...state, settings, error: undefined }))
     entry.chat.set(id, value).catch((error) => this.trouble(key, entry.chat, error))
   }

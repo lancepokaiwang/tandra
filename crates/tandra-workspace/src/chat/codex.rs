@@ -36,6 +36,8 @@ pub struct Codex {
     /// The user has stopped a turn that has no id yet.
     stop: bool,
     models: Vec<Value>,
+    /// It has named its models, or has failed to.
+    told: bool,
     model: Option<String>,
     effort: Option<String>,
     mode: Option<String>,
@@ -64,6 +66,7 @@ impl Codex {
             changed: HashMap::new(),
             stop: false,
             models: Vec::new(),
+            told: false,
             model: None,
             effort: None,
             mode: None,
@@ -406,6 +409,10 @@ impl Codex {
 }
 
 impl Translator for Codex {
+    fn settings_known(&self) -> bool {
+        self.told
+    }
+
     fn start(&mut self, out: &mut Out) {
         let client = json!({
             "name": "tandra",
@@ -434,7 +441,9 @@ impl Translator for Codex {
                     let items = turns.into_iter().flatten().filter_map(|t| t["items"].as_array());
                     let events = items.flatten().filter_map(|item| event(item, true)).collect();
                     out.events.push(ChatEvent::Inside { id: helper.into(), events });
-                } else if let Some(models) = message["result"]["data"].as_array() {
+                } else if id == "models" {
+                    self.told = true;
+                    let Some(models) = message["result"]["data"].as_array() else { return };
                     self.models.clone_from(models);
                     // Before anything was chosen, the model has its own.
                     self.effort = self.effort.take().or_else(|| self.default_effort());

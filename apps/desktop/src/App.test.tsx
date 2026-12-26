@@ -1291,6 +1291,63 @@ test('model, effort and permissions can be chosen', async () => {
   expect(screen.getByRole('alert').textContent).toContain('not allowed')
 })
 
+const choice = (kind: string, value: string, ...others: string[]) => ({
+  id: kind,
+  kind,
+  value,
+  options: [value, ...others].map((v) => ({ value: v, name: v.toUpperCase() })),
+})
+const wishes = () => sent('chat_open').map((chat) => chat.wishes)
+const AUTO = { kind: 'mode', value: 'auto' }
+
+test('a new chat starts in auto mode with the model and the effort that the user chose last', async () => {
+  render(<App />)
+  await newChat()
+  await say(READY, { type: 'settings', settings: [choice('model', 'big', 'small'), choice('effort', 'high', 'low'), choice('mode', 'ask', 'plan')] })
+  await userEvent.selectOptions(await screen.findByLabelText('模型'), 'SMALL')
+  await userEvent.selectOptions(screen.getByLabelText('思考強度'), '低')
+  await userEvent.selectOptions(screen.getByLabelText('權限'), 'plan')
+  const again = async (tool: string) => {
+    await userEvent.click(screen.getByRole('button', { name: '新對話' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: `與 ${tool} 的新對話` }))
+  }
+  await again('Codex')
+  await again('Claude Code')
+  await waitFor(() => expect(wishes()).toHaveLength(3))
+  expect(wishes()).toEqual([
+    [AUTO],
+    [{ kind: 'model', value: 'small' }, { kind: 'effort', value: 'low' }, AUTO],
+    // Each tool has models of its own.
+    [AUTO],
+  ])
+})
+
+test('what the tool changes by itself is not remembered', async () => {
+  render(<App />)
+  await newChat()
+  await say(READY, { type: 'settings', settings: [choice('model', 'big', 'small')] })
+  await say({ type: 'settings', settings: [choice('model', 'small', 'big')] })
+  await userEvent.click(screen.getByRole('button', { name: '新對話' }))
+  await userEvent.click(await screen.findByRole('menuitem', { name: '與 Codex 的新對話' }))
+  await waitFor(() => expect(wishes()).toEqual([[AUTO], [AUTO]]))
+})
+
+test('saved choices for new chats that make no sense are left out', async () => {
+  localStorage.setItem('tandra.settings', JSON.stringify({ chatDefaults: { codex: { model: 5, effort: 'low' }, shell: { model: 'x' } } }))
+  render(<App />)
+  await newChat()
+  await waitFor(() => expect(wishes()).toEqual([[{ kind: 'effort', value: 'low' }, AUTO]]))
+})
+
+test('an earlier conversation keeps its settings', async () => {
+  answers.project_conversations = oneChat('claude')
+  render(<App />)
+  await openProject('one')
+  await click('對話')
+  await click(/Fix it/)
+  await waitFor(() => expect(wishes()).toEqual([[]]))
+})
+
 test('the colors can be chosen, and stay that way', async () => {
   const { unmount } = render(<App />)
   await click('設定')
@@ -2308,7 +2365,7 @@ test('a claimed task starts one chat in a project that was never opened, which s
   fireEvent.focus(window)
   await round()
   expect(sent('chat_open')).toHaveLength(1)
-  expect(sent('chat_open')[0]).toMatchObject({ projectId: 2, tool: 'codex', resume: null })
+  expect(sent('chat_open')[0]).toMatchObject({ projectId: 2, tool: 'codex', resume: null, wishes: [AUTO] })
   expect(messages()).toHaveLength(1)
   expect(messages()[0]).toContain('Take over task #7 "Fix it"')
   expect(messages()[0]).not.toContain('earlier run')
