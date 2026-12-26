@@ -1350,6 +1350,88 @@ test('an earlier conversation keeps its settings', async () => {
   await waitFor(() => expect(wishes()).toEqual([[]]))
 })
 
+/** One conversation of Claude Code has dispatched work to Codex, and reviews it in another one. */
+const dispatchedChats = () => {
+  answers.project_conversations = () => [
+    { tool: 'claude', conversations: [chat('claude', 'boss', 'Plan the login', 1000), chat('claude', 'review', 'Review the…', 3000)], error: null },
+    { tool: 'codex', conversations: [chat('codex', 'work', 'Take over task…', 2000), chat('codex', 'alone', 'Fonts', 2500)], error: null },
+  ]
+  const link = { dispatch_id: 1, task_id: 21, title: 'Login API', parent: { agent: 'claude-code', conversation: 'boss' } }
+  answers.dispatch_links = () => [
+    { ...link, kind: 'work', agent: 'codex', conversation: 'work' },
+    { ...link, kind: 'review', agent: 'claude-code', conversation: 'review' },
+  ]
+}
+const showChats = async () => {
+  render(<App />)
+  await openProject('one')
+  await click('對話')
+}
+const below = (name: string) => screen.queryByRole('list', { name: `「${name}」派出的對話` })
+
+test('dispatched conversations are below the one that dispatched them, and fold away', async () => {
+  dispatchedChats()
+  await showChats()
+  await screen.findByText('Plan the login')
+  const rows = within(below('Plan the login')!).getAllByRole('button')
+  expect(rows.map((row) => row.textContent)).toEqual([
+    expect.stringMatching(/驗收 #21.*Login API/),
+    expect.stringMatching(/執行 #21.*Login API/),
+  ])
+  const fold = screen.getByRole('button', { name: '「Plan the login」派出的對話' })
+  expect(fold.getAttribute('aria-expanded')).toBe('true')
+  await userEvent.click(fold)
+  expect(fold.getAttribute('aria-expanded')).toBe('false')
+  expect(below('Plan the login')).toBeNull()
+  // It stays that way while another list is shown.
+  await click('檔案')
+  await click('對話')
+  await screen.findByText('Plan the login')
+  expect(below('Plan the login')).toBeNull()
+  await click('「Plan the login」派出的對話')
+  await userEvent.click(within(below('Plan the login')!).getByRole('button', { name: /執行 #21/ }))
+  await waitFor(() => expect(sent('chat_open')).toMatchObject([{ tool: 'codex', resume: 'work' }]))
+})
+
+test('grouped by tool, dispatched conversations stay with the one that dispatched them', async () => {
+  dispatchedChats()
+  await showChats()
+  await click('依平台')
+  expect(within(screen.getByRole('list', { name: 'Codex' })).getAllByRole('button')).toHaveLength(1)
+  expect(within(screen.getByRole('list', { name: 'Claude Code' })).getByRole('button', { name: /執行 #21/ })).toBeTruthy()
+})
+
+test('work whose dispatcher is deleted is listed below its task', async () => {
+  dispatchedChats()
+  answers.delete_conversation = () => null
+  await showChats()
+  await userEvent.pointer({ keys: '[MouseRight]', target: await screen.findByRole('button', { name: /^Claude Code.*Plan the login/ }) })
+  await userEvent.click(await screen.findByRole('menuitem', { name: '刪除…' }))
+  await userEvent.click(await screen.findByRole('button', { name: '刪除' }))
+  const task = await screen.findByRole('button', { name: '#21 Login API' })
+  expect(task.getAttribute('aria-expanded')).toBe('true')
+  expect(within(screen.getByRole('list', { name: '#21 Login API' })).getAllByRole('button')).toHaveLength(2)
+})
+
+test('the menu of a dispatched conversation is its own', async () => {
+  dispatchedChats()
+  await showChats()
+  await userEvent.pointer({ keys: '[MouseRight]', target: await screen.findByRole('button', { name: /執行 #21/ }) })
+  await userEvent.click(await screen.findByRole('menuitem', { name: '開啟對話' }))
+  await waitFor(() => expect(sent('chat_open')).toMatchObject([{ resume: 'work' }]))
+})
+
+test('without the records of dispatches the conversations are listed as they are', async () => {
+  dispatchedChats()
+  answers.dispatch_links = () => {
+    throw { code: 'db', detail: 'locked' }
+  }
+  await showChats()
+  await screen.findByText('Plan the login')
+  expect(screen.getAllByRole('button', { name: /Plan the login|Review the|Take over|Fonts/ })).toHaveLength(4)
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
 test('the colors can be chosen, and stay that way', async () => {
   const { unmount } = render(<App />)
   await click('設定')

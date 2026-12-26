@@ -1977,7 +1977,39 @@ header h2 {
 }
 
 .conversations small {
+  flex: none;
   margin-left: auto;
+}
+.conversations .agent-state {
+  margin-left: auto;
+}
+.twig {
+  display: flex;
+  align-items: center;
+}
+.twig .row {
+  flex: 1;
+  min-width: 0;
+}
+.twig .folder {
+  flex: none;
+  display: grid;
+  padding: 5px 3px;
+}
+.conversations .below {
+  margin-left: 8px;
+  padding-left: 5px;
+  border-left: 1px solid var(--line);
+}
+/* A panel that is narrow keeps room for the names. */
+.conversations .below.deep {
+  margin-left: 0;
+  padding-left: 0;
+}
+.job {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
 }
 .conversations .by {
   display: inline-flex;

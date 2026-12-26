@@ -109,6 +109,12 @@ const en = {
   checks: { passed: 'Checks passed', running: 'Checks running', failed: 'Checks failed' },
   noConversations: 'No conversations in this folder yet.',
   untitled: 'Untitled',
+  chatsFrom: (name: string) => `Dispatched by “${name}”`,
+  /** What a dispatched conversation is for. */
+  jobs: {
+    work: (task: number) => `Work #${task}`,
+    review: (task: number) => `Review #${task}`,
+  },
   order: 'Order',
   orders: { time: 'By time', tool: 'By tool' } satisfies Record<ConversationOrder, string>,
   lastActive: (ago: string) => `Last active ${ago}`,
@@ -486,6 +492,8 @@ const zhTW: Texts = {
   checks: { passed: '檢查通過', running: '檢查中', failed: '檢查失敗' },
   noConversations: '這個資料夾還沒有對話。',
   untitled: '沒有標題',
+  chatsFrom: (name) => `「${name}」派出的對話`,
+  jobs: { work: (task) => `執行 #${task}`, review: (task) => `驗收 #${task}` },
   order: '排序',
   orders: { time: '依時間', tool: '依平台' },
   lastActive: (ago) => `最後活動 ${ago}`,

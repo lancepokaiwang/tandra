@@ -1,10 +1,11 @@
 import { type MouseEvent, useEffect, useRef } from 'react'
 import type { Now } from '../agents'
-import { type Conversation, copyText, listConversations, resumeCommand } from '../api'
+import { type Conversation, copyText, type DispatchLink, listConversations, listDispatchLinks, resumeCommand, type Subscription } from '../api'
 import { useLoaded } from '../hooks'
 import { describeError, timeAgo, useTexts } from '../i18n'
 import { keyOf } from '../panes'
 import { type ConversationOrder, useSettings } from '../settings'
+import { buildTree, type Node } from '../tree'
 import { AgentState } from './Agents'
 import { Icon } from './Icon'
 import { useMenu } from './Menu'
@@ -13,6 +14,13 @@ const ORDERS: ConversationOrder[] = ['time', 'tool']
 
 /** Files of three tools are read for this, so not at every refresh. */
 const EVERY = 5
+
+/** Below this, the names would have no room left. */
+const DEEPEST = 3
+
+/** A task stands with its newest conversation. */
+const toolOf = (node: Node): Subscription | undefined =>
+  node.type === 'conversation' ? node.conversation.tool : node.children[0] && toolOf(node.children[0])
 
 /** Past conversations of one project. Reads them only while it is on screen. */
 export function Conversations(props: {
@@ -26,6 +34,9 @@ export function Conversations(props: {
   selected: string | undefined
   /** The keys of those that were deleted here. */
   gone: string[]
+  /** The keys of the nodes whose conversations are folded away. */
+  folded: string[]
+  onFold: (key: string) => void
   /** Whether the folder of the project is there, which an agent needs. */
   exists: boolean
   /** Those that are open already can always be shown. */
@@ -42,7 +53,8 @@ export function Conversations(props: {
   const { value, error } = useLoaded(
     `${props.projectId}`,
     Math.floor(props.refresh / EVERY) + props.asked * 1e9,
-    () => listConversations(props.projectId),
+    // Without the links, the list is only less clear.
+    () => Promise.all([listConversations(props.projectId), listDispatchLinks(props.projectId).catch(() => [])]),
   )
   if (error !== undefined) {
     return (
@@ -51,11 +63,12 @@ export function Conversations(props: {
       </p>
     )
   }
-  const all = (value ?? [])
+  const [tools, links] = value ?? []
+  const all = (tools ?? [])
     .flatMap((tool) => tool.conversations)
     .filter((c) => !props.gone.includes(keyOf({ type: 'conversation', conversation: c })))
-    .sort((a, b) => b.at - a.at)
-  const failed = value?.filter((tool) => tool.error !== null) ?? []
+  const tree = buildTree(all, links ?? [])
+  const failed = tools?.filter((tool) => tool.error !== null) ?? []
   const canOpen = (c: Conversation) => props.exists || !c.resumable || props.isOpen(c)
   const menu = (e: MouseEvent, c: Conversation) =>
     openMenu(e, [
@@ -70,25 +83,63 @@ export function Conversations(props: {
       },
       { label: t.deleteItem, icon: 'clear', disabled: !c.resumable, run: () => props.onDelete(c) },
     ])
-  const row = (c: Conversation) => {
+  const row = (node: Node, depth = 0) => {
+    const open = !props.folded.includes(node.key)
+    const label =
+      node.type === 'task'
+        ? `#${node.id} ${node.title}`
+        : t.chatsFrom(node.link?.title ?? node.conversation.title ?? t.untitled)
+    const fold = { 'aria-expanded': open, onClick: () => props.onFold(node.key) }
+    const arrow = (
+      <span className="arrow">
+        <Icon name="chevron" size={12} />
+      </span>
+    )
+    return (
+      <li key={node.key}>
+        {node.type === 'task' ? (
+          <button className="row folder" title={label} {...fold}>
+            {arrow}
+            <Icon name="task" size={13} />
+            <span className="name">{label}</span>
+          </button>
+        ) : (
+          <div className="twig" onContextMenu={(e) => menu(e, node.conversation)}>
+            {node.children.length > 0 && (
+              <button className="folder ghost" aria-label={label} title={label} {...fold}>
+                {arrow}
+              </button>
+            )}
+            {conversation(node.conversation, node.link)}
+          </div>
+        )}
+        {open && node.children.length > 0 && (
+          <ul className={depth < DEEPEST ? 'below' : 'below deep'} aria-label={label}>
+            {node.children.map((child) => row(child, depth + 1))}
+          </ul>
+        )}
+      </li>
+    )
+  }
+  const conversation = (c: Conversation, link: DispatchLink | null) => {
     const current = props.selected === c.id
     const state = props.agents.find((a) => a.tool === c.tool && a.id === c.id)?.state
     return (
-      <li key={`${c.tool} ${c.id}`} onContextMenu={(e) => menu(e, c)}>
-        <button
-          className="row"
-          title={c.title ?? t.untitled}
-          aria-current={current ? 'true' : undefined}
-          disabled={!canOpen(c)}
-          onClick={() => props.onOpen(c)}
-        >
-          <span className={`by ${c.tool}`} role="img" aria-label={t.programs[c.tool]}>
-            <Icon name={c.tool} size={13} />
-          </span>
-          <span className="name">{c.title ?? t.untitled}</span>
-          {state && state !== 'idle' ? <AgentState state={state} /> : <small>{timeAgo(c.at, t)}</small>}
-        </button>
-      </li>
+      <button
+        className="row"
+        title={c.title ?? t.untitled}
+        aria-current={current ? 'true' : undefined}
+        disabled={!canOpen(c)}
+        onClick={() => props.onOpen(c)}
+      >
+        <span className={`by ${c.tool}`} role="img" aria-label={t.programs[c.tool]}>
+          <Icon name={c.tool} size={13} />
+        </span>
+        {/* Its own title is what Tandra has told the agent. */}
+        {link && <span className="job">{t.jobs[link.kind](link.task_id)}</span>}
+        <span className="name">{link?.title ?? c.title ?? t.untitled}</span>
+        {state && state !== 'idle' ? <AgentState state={state} /> : <small>{timeAgo(c.at, t)}</small>}
+      </button>
     )
   }
   return (
@@ -111,15 +162,15 @@ export function Conversations(props: {
         </div>
       )}
       {order === 'time' ? (
-        <ul aria-label={t.conversations}>{all.map(row)}</ul>
+        <ul aria-label={t.conversations}>{tree.map((node) => row(node))}</ul>
       ) : (
-        value?.map(({ tool }) => {
-          const group = all.filter((c) => c.tool === tool)
+        tools?.map(({ tool }) => {
+          const group = tree.filter((node) => toolOf(node) === tool)
           if (group.length === 0) return null
           return (
             <section key={tool} className="task-group">
               <h4>{t.programs[tool]}</h4>
-              <ul aria-label={t.programs[tool]}>{group.map(row)}</ul>
+              <ul aria-label={t.programs[tool]}>{group.map((node) => row(node))}</ul>
             </section>
           )
         })
