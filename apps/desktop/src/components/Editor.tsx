@@ -36,6 +36,8 @@ type Props = {
   tasks: Task[] | undefined
   /** The dispatches that this window runs in the project. */
   runs: Claimed[]
+  /** The chat of a run, once it is started. */
+  chatOf: (dispatch: number) => string | undefined
   chats: Chats
   /** Starts a new chat. */
   onChat: (tool: Subscription) => void
@@ -287,7 +289,14 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
       const latest = task?.latest_dispatch
       const here = props.runs.some((run) => run.id === latest?.id && run.attempts === latest.attempts)
       view = task && (
-        <TaskView task={task} tasks={tasks!} here={here} onHandOver={props.onHandOver} onAct={props.onAct} />
+        <TaskView
+          task={task}
+          tasks={tasks!}
+          here={here}
+          hasChat={here && props.chatOf(latest!.id) !== undefined}
+          onHandOver={props.onHandOver}
+          onAct={props.onAct}
+        />
       )
       break
     }

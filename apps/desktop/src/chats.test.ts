@@ -133,3 +133,40 @@ test('a chat whose tool is ended keeps its text and the reason, and can be opene
   await new Promise((resolve) => setTimeout(resolve))
   expect(calls).toEqual(['chat_open', 'chat_send', 'chat_close', 'chat_open'])
 })
+
+test.each([
+  ['what the user wrote comes back to the draft', 'user', { items: 0, draft: 'and the tests' }],
+  ['the instruction of a run is not offered again', 'start', { items: 1, draft: '' }],
+] as const)('a tool is ended before it has reacted: %s', async (_, author, expected) => {
+  mockIPC((command) => (command === 'chat_open' ? 1 : null))
+  const chats = new Chats(1)
+  chats.open('c', 'codex', null)
+  chats.send('c', 'and the tests', author)
+  await chats.end('c', 'the reason')
+  const state = chats.state('c')!
+  expect(state.items).toHaveLength(expected.items)
+  expect(state).toMatchObject({ draft: expected.draft, undelivered: null, closed: true, error: 'the reason' })
+})
+
+test('a chat whose tool is ended does not start stopped work when it is connected again', async () => {
+  const calls: string[] = []
+  let say = (_: ChatEvent[]) => {}
+  mockIPC((command, args) => {
+    calls.push(command)
+    if (command !== 'chat_open') return null
+    say = (args as { events: { onmessage: typeof say } }).events.onmessage
+    return 1
+  })
+  const chats = new Chats(1)
+  chats.open('c', 'codex', null)
+  chats.send('c', 'take over', 'start')
+  await new Promise((resolve) => setTimeout(resolve))
+  say([{ type: 'unsent' }])
+  expect(chats.state('c')!.undelivered).toBe('take over')
+  await chats.end('c', 'the reason')
+  chats.reopen('c')
+  await new Promise((resolve) => setTimeout(resolve))
+  chats.deliver('c')
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(calls.filter((command) => command === 'chat_send')).toHaveLength(1)
+})

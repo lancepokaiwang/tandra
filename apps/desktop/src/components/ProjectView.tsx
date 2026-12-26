@@ -529,6 +529,7 @@ export function ProjectView(props: {
           refresh={refresh}
           tasks={tasks.value}
           runs={runs}
+          chatOf={runner.chatOf}
           chats={chats}
           onChat={(tool) => newChat(tool)}
           onHandOver={(task, to) => {

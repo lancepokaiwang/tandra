@@ -399,11 +399,14 @@ export class Chats {
     if (entry && !entry.ended) {
       tools.add(entry.chat)
       const { state } = entry
-      // The turn ends first, or a message without an answer would be offered to be sent again.
-      const closed = state.closed
-        ? state
-        : reduce(state, [{ type: 'idle', error: null }, { type: 'closed', error: null }])
-      this.all.set(key, { ...entry, ended: true, state: { ...closed, error: closed.error ?? reason } })
+      // What the user wrote without an answer comes back to the draft. For all else the turn ends first,
+      // so that the instruction of a run is not offered again.
+      const ends: ChatEvent[] = [{ type: 'closed', error: null }]
+      if (state.author !== 'user') ends.unshift({ type: 'idle', error: null })
+      const closed = state.closed ? state : reduce(state, ends)
+      // Nor is one that the tool never got: that would start stopped work a second time.
+      const left: ChatState = { ...closed, undelivered: null, error: closed.error ?? reason }
+      this.all.set(key, { ...entry, ended: true, state: left })
     }
     const left = Promise.all([...tools].map((chat) => this.leave(key, chat)))
     if (entry && !entry.ended) this.tell()

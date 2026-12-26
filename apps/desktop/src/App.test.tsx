@@ -1644,11 +1644,11 @@ const taskWith = (latest_dispatch: Dispatch | null, more: object = {}) =>
 
 const showDispatch = (
   shown: Task,
-  { tasks = [shown], here = true, language = 'zh-TW' as 'zh-TW' | 'en', onAct = (_: DispatchAct) => {} } = {},
+  { tasks = [shown], here = true, hasChat = true, language = 'zh-TW' as 'zh-TW' | 'en', onAct = (_: DispatchAct) => {} } = {},
 ) =>
   render(
     <TextsContext value={texts[language]}>
-      <DispatchView task={shown} tasks={tasks} here={here} onAct={onAct} />
+      <DispatchView task={shown} tasks={tasks} here={here} hasChat={hasChat} onAct={onAct} />
     </TextsContext>,
   )
 const buttons = () => screen.queryAllByRole('button').map((button) => button.textContent)
@@ -2310,4 +2310,24 @@ test('the chat of a run can be brought to the front', async () => {
 test('a run of another window or of a later attempt cannot be stopped here', async () => {
   await openRunning({ attempts: 2 })
   expect(dispatchPart().queryByRole('button', { name: '停止' })).toBeNull()
+})
+
+test('an attempt that waits for the old tool can be stopped, but has no chat to open', async () => {
+  const add = queue(claimed())
+  let current = taskWith(claimed())
+  answers.project_tasks = () => [{ ...current }]
+  answers.chat_close = () => new Promise(() => {})
+  render(<App />)
+  await settle()
+  await openProject('one')
+  await click(/^任務/)
+  await userEvent.click(listedRow())
+  expect(dispatchPart().getByRole('button', { name: '開啟對話' })).toBeTruthy()
+  current = taskWith(claimed({ attempts: 2 }))
+  add(claimed({ attempts: 2 }))
+  await round()
+  fireEvent.focus(window)
+  await settle()
+  expect(dispatchPart().getByRole('button', { name: '停止' })).toBeTruthy()
+  expect(dispatchPart().queryByRole('button', { name: '開啟對話' })).toBeNull()
 })

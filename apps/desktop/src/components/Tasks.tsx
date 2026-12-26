@@ -57,6 +57,8 @@ export function TaskView(props: {
   tasks: Task[]
   /** Whether this window runs its dispatch. */
   here: boolean
+  /** Whether that run has started its chat. */
+  hasChat: boolean
   onHandOver: (task: Task, to: Subscription) => void
   onAct: (task: Task, act: DispatchAct) => void
 }) {
@@ -99,6 +101,7 @@ export function TaskView(props: {
         task={task}
         tasks={props.tasks}
         here={props.here}
+        hasChat={props.hasChat}
         onAct={(act) => props.onAct(task, act)}
       />
       {handoff && (

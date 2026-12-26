@@ -361,6 +361,46 @@ fn a_returned_review_hands_the_task_back() {
 }
 
 #[test]
+fn an_accepted_review_lets_the_tasks_that_depend_on_the_work_start() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let task = s.ok("create_task", json!({ "project_path": PROJECT, "title": "a" }));
+    let other = s.ok("create_task", json!({ "project_path": PROJECT, "title": "b" }));
+    let work = s.ok(
+        "dispatch_task",
+        json!({
+            "project_path": PROJECT, "task_id": task["id"],
+            "from": "claude-code", "to": "codex"
+        }),
+    );
+    let next = s.ok(
+        "dispatch_task",
+        json!({
+            "project_path": PROJECT, "task_id": other["id"],
+            "from": "claude-code", "to": "codex", "depends_on": [task["id"]]
+        }),
+    );
+    let review = start_review(dir.path(), work["id"].as_i64().unwrap());
+    let store = Store::open(dir.path()).unwrap();
+    let project = store.list_projects().unwrap()[0].id;
+    store.allow_dispatch(project, next["id"].as_i64().unwrap()).unwrap();
+    // Done is not enough for work that was dispatched.
+    assert!(store.claim_dispatch("app").unwrap().is_none());
+
+    let result = s.ok(
+        "review_dispatch",
+        json!({
+            "project_path": PROJECT, "dispatch_id": review, "from": "claude-code",
+            "accept": true
+        }),
+    );
+    assert_eq!(result["work_id"], work["id"]);
+    assert_eq!(result["accepted"], true);
+    let claimed = store.claim_dispatch("app").unwrap().unwrap().dispatch;
+    assert_eq!(json!(claimed.id), next["id"]);
+}
+
+#[test]
 fn dispatch_errors_are_tool_errors() {
     let dir = data_dir_with_project();
     let mut s = Server::start(dir.path());

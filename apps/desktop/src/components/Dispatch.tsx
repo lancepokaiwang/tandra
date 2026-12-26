@@ -25,11 +25,12 @@ const canAccept = (task: Task, d: Dispatch) =>
   d.accepted !== true &&
   (d.kind === 'review' || (d.attempts > 0 && !isUnstarted(d) && !isActive(d)))
 
-function actsFor(task: Task, d: Dispatch, here: boolean): DispatchAct[] {
+function actsFor(task: Task, d: Dispatch, here: boolean, hasChat: boolean): DispatchAct[] {
   const acts: DispatchAct[] = []
   if (d.status === 'pending') acts.push('allow', 'cancel')
   if (d.status === 'queued') acts.push('cancel')
-  if (isActive(d) && here) acts.push('stop', 'open')
+  if (isActive(d) && here) acts.push('stop')
+  if (isActive(d) && here && hasChat) acts.push('open')
   if (d.status === 'failed' || d.status === 'interrupted') {
     // Work that is done cannot run again.
     if (d.kind === 'review' || task.status !== 'done') acts.push('retry')
@@ -55,6 +56,8 @@ export function DispatchView(props: {
   tasks: Task[]
   /** Whether this window runs the dispatch. */
   here: boolean
+  /** An attempt has none while the tool of the one before is still ending. */
+  hasChat: boolean
   onAct: (act: DispatchAct) => void
 }) {
   const { task, tasks } = props
@@ -77,7 +80,7 @@ export function DispatchView(props: {
       : d.accepted === false
         ? t.returned
         : canAccept(task, d) && t.notReviewed
-  const acts = actsFor(task, d, props.here)
+  const acts = actsFor(task, d, props.here, props.hasChat)
   return (
     <section aria-label={t.dispatch}>
       <h4>
