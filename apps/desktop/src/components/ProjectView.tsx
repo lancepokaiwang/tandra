@@ -406,7 +406,7 @@ export function ProjectView(props: {
           title={toggle}
           onClick={() => props.onSettings({ browse: !browse })}
         >
-          <Icon name="panel" />
+          <Icon name="browse" />
         </button>
         <h2>{project.name}</h2>
         {git && (

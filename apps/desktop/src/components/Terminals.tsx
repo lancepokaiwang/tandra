@@ -60,7 +60,9 @@ export function Terminals(props: {
     if (!closed.current) return
     closed.current = false
     if (document.activeElement !== document.body) return
-    panel.current!.querySelector<HTMLElement>('[data-current] button, .launcher')?.focus()
+    // Without the folder of the project, nothing can be started here.
+    const next = panel.current!.querySelector<HTMLElement>('[data-current] button, .launcher:enabled')
+    ;(next ?? panel.current!.querySelector<HTMLElement>('.launch'))?.focus()
   }, [tabs])
   const close = (key: number) => {
     const index = tabs.findIndex((tab) => tab.key === key)
@@ -138,7 +140,7 @@ export function Terminals(props: {
   return (
     <div className="terminals panel" role="region" aria-label={t.terminals} ref={panel} onKeyDown={leaveOrEnter}>
       {tabs.length === 0 ? (
-        <div className="launch">
+        <div className="launch" tabIndex={-1}>
           <p>{t.noTerminals}</p>
           <div className="launchers">
             <button className="launcher shell" disabled={props.missing} onClick={() => start('shell')}>

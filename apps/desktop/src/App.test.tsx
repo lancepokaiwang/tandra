@@ -1004,6 +1004,27 @@ test('closing the last terminal leads back to where one is started', async () =>
   expect(focused()).toBe(region.getByRole('button', { name: '終端機' }))
 })
 
+test('closing the last terminal keeps the focus there when the folder is missing', async () => {
+  render(<App />)
+  await openProject('one')
+  const region = within(await screen.findByRole('region', { name: '終端機' }))
+  await userEvent.click(region.getByRole('button', { name: '終端機' }))
+  answers.projects = () => [{ id: 1, name: 'one', path: 'C:\\one', exists: false }]
+  fireEvent.focus(window)
+  await screen.findByText(/C:\\one/)
+  region.getByRole('button', { name: '關閉 終端機' }).focus()
+  await userEvent.keyboard('{Enter}')
+  expect(focused()).not.toBe(document.body)
+  expect(screen.getByRole('region', { name: '終端機' }).contains(document.activeElement)).toBe(true)
+})
+
+test('the list of a project does not have the icon of the sidebar', async () => {
+  render(<App />)
+  await openProject('one')
+  const icon = (name: string) => screen.getByRole('button', { name }).querySelector('.icon')!.innerHTML
+  expect(icon('收合檔案清單')).not.toBe(icon('收合側欄'))
+})
+
 test('two files can be seen side by side', async () => {
   manyFiles()
   render(<App />)
