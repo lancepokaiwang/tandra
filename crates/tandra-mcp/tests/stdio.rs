@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tandra_core::Store;
+use tandra_core::{Progress, Status, Store, TaskPatch};
 
 const PROJECT: &str = "/w/demo";
 
@@ -99,7 +99,7 @@ fn data_dir_with_project() -> tempfile::TempDir {
 }
 
 #[test]
-fn lists_six_tools() {
+fn lists_eight_tools() {
     let dir = data_dir_with_project();
     let mut s = Server::start(dir.path());
     let r = s.request("tools/list", json!({}));
@@ -112,11 +112,17 @@ fn lists_six_tools() {
             "add_decision",
             "add_handoff",
             "create_task",
+            "dispatch_task",
             "get_project_context",
             "list_tasks",
+            "review_dispatch",
             "update_task"
         ]
     );
+    // Only the user may do these.
+    for word in ["allow", "retry", "cancel", "accept"] {
+        assert!(names.iter().all(|name| !name.contains(word)), "{word}");
+    }
     for tool in tools {
         let required = tool["inputSchema"]["required"].as_array().unwrap();
         assert!(required.contains(&json!("project_path")), "{tool}");
@@ -287,4 +293,107 @@ fn a_handoff_carries_the_code_of_its_request() {
     );
     let list = s.ok("list_tasks", json!({ "project_path": PROJECT }));
     assert_eq!(list[0]["latest_handoff"]["request"], "abc");
+}
+
+#[test]
+fn dispatch_waits_for_the_user() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let task = s.ok("create_task", json!({ "project_path": PROJECT, "title": "a" }));
+    let dispatch = s.ok(
+        "dispatch_task",
+        json!({
+            "project_path": PROJECT, "task_id": task["id"],
+            "from": "claude-code", "to": "codex"
+        }),
+    );
+    assert_eq!(dispatch["status"], "pending");
+    assert_eq!(dispatch["to"], "codex");
+    let list = s.ok("list_tasks", json!({ "project_path": PROJECT }));
+    assert_eq!(list[0]["latest_dispatch"]["id"], dispatch["id"]);
+    assert_eq!(list[0]["assignee"], "codex");
+}
+
+/// Does what the desktop app does until the review of a finished dispatch runs.
+/// Returns the id of the review.
+fn start_review(data_dir: &Path, work_id: i64) -> i64 {
+    finish_work(data_dir, work_id);
+    let store = Store::open(data_dir).unwrap();
+    store.claim_dispatch("app").unwrap().unwrap().dispatch.id
+}
+
+/// Allows, runs and finishes a dispatch, which queues its review.
+fn finish_work(data_dir: &Path, work_id: i64) {
+    let store = Store::open(data_dir).unwrap();
+    let project = store.list_projects().unwrap()[0].id;
+    store.allow_dispatch(project, work_id).unwrap();
+    let work = store.claim_dispatch("app").unwrap().unwrap().dispatch;
+    let done = TaskPatch { status: Some(Status::Done), ..Default::default() };
+    store.update_task(project, work.task_id, done).unwrap();
+    store.report_dispatch(work.id, "app", work.attempts, Progress::Rested).unwrap().unwrap();
+}
+
+#[test]
+fn a_returned_review_hands_the_task_back() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let task = s.ok("create_task", json!({ "project_path": PROJECT, "title": "a" }));
+    let work = s.ok(
+        "dispatch_task",
+        json!({
+            "project_path": PROJECT, "task_id": task["id"],
+            "from": "claude-code", "to": "codex"
+        }),
+    );
+    let review = start_review(dir.path(), work["id"].as_i64().unwrap());
+
+    let result = s.ok(
+        "review_dispatch",
+        json!({
+            "project_path": PROJECT, "dispatch_id": review, "from": "claude-code",
+            "accept": false, "note": "補測試"
+        }),
+    );
+    assert_eq!(result["accepted"], false);
+    let list = s.ok("list_tasks", json!({ "project_path": PROJECT }));
+    assert_eq!(list[0]["status"], "todo");
+    assert_eq!(list[0]["latest_handoff"]["next"], "補測試");
+}
+
+#[test]
+fn dispatch_errors_are_tool_errors() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let task = s.ok("create_task", json!({ "project_path": PROJECT, "title": "a" }));
+    let other = s.ok("create_task", json!({ "project_path": PROJECT, "title": "b" }));
+    let arguments = json!({
+        "project_path": PROJECT, "task_id": task["id"], "from": "claude-code", "to": "codex"
+    });
+    let work = s.ok("dispatch_task", arguments.clone());
+    let fails = |s: &mut Server, tool: &str, arguments: Value, expected: &str| {
+        let r = s.call(tool, arguments);
+        assert_eq!(r["result"]["isError"], true, "{r}");
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(expected), "{text}");
+    };
+
+    fails(&mut s, "dispatch_task", arguments, "already dispatched");
+    let unknown = json!({
+        "project_path": PROJECT, "task_id": other["id"], "from": "claude-code", "to": "codex",
+        "depends_on": [999]
+    });
+    fails(&mut s, "dispatch_task", unknown, "999");
+
+    // Finished work whose review has not started yet.
+    finish_work(dir.path(), work["id"].as_i64().unwrap());
+    let list = s.ok("list_tasks", json!({ "project_path": PROJECT, "include_done": true }));
+    let tasks = list.as_array().unwrap();
+    let done = tasks.iter().find(|t| t["id"] == task["id"]).unwrap();
+    let early = json!({
+        "project_path": PROJECT, "dispatch_id": done["latest_dispatch"]["id"], "from": "claude-code",
+        "accept": true
+    });
+    fails(&mut s, "review_dispatch", early, "only a running review");
+
+    assert!(s.request("tools/list", json!({}))["result"]["tools"].is_array());
 }
