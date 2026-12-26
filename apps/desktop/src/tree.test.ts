@@ -66,3 +66,22 @@ test('each conversation is there once, even if the links go round or repeat', ()
   const names = draw(buildTree(all, links)).match(/[a-z]+/g)!.sort()
   expect(names).toEqual(['a', 'b', 'below', 'self'])
 })
+
+test('conversations from before there were links are grouped by their first words', () => {
+  const old = (id: string, at: number, title: string) => ({ ...talk(id, at), title })
+  const all = [
+    old('a', 1, 'Take over task #13 "Say \\"hi\\" to all" of this project.'),
+    old('b', 3, 'Review the finished work on task #13 "Say'),
+    old('c', 2, 'Take over task #14 "x" of this project.'),
+    old('d', 4, 'Please take over task #13 "x"'),
+  ]
+  const tree = buildTree(all, [])
+  expect(draw(tree)).toBe('d #13(b a) #14(c)')
+  expect(tree[1]!.children[1]).toMatchObject({ link: { title: 'Say "hi" to all', kind: 'work' } })
+  expect(tree[1]!.children[0]).toMatchObject({ link: { kind: 'review' } })
+})
+
+test('a link that was written down counts more than the first words', () => {
+  const worker = { ...talk('worker', 2, 'codex'), title: 'Take over task #21 "Login API" of this project.' }
+  expect(draw(buildTree([talk('boss', 1), worker], [link('worker', 'boss')]))).toBe('boss(worker)')
+})

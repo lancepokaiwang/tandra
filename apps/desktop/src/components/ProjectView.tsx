@@ -37,6 +37,7 @@ import { openerIcon, openerName, useOpeners } from '../openers'
 import { EMPTY, forget, keep, keyOf, open, openBehind, type Panes, show as front, type Shown } from '../panes'
 import { addTaskChat, readTaskChats } from '../taskChats'
 import { needOf } from '../tasks'
+import { guessLink } from '../tree'
 import { BROWSE_WIDTH, PREVIEW_MIN, type Settings, useSettings } from '../settings'
 import { Changes } from './Changes'
 import { Conversations, DeleteDialog } from './Conversations'
@@ -387,7 +388,8 @@ export function ProjectView(props: {
     const tool = item.type === 'conversation' ? item.conversation.tool : chats.toolOf(key)
     return (
       taskChats.find((one) => one.tool === tool && one.id === id)?.task ??
-      links.value?.find((one) => TOOL_OF[one.agent] === tool && one.conversation === id)?.task_id
+      links.value?.find((one) => TOOL_OF[one.agent] === tool && one.conversation === id)?.task_id ??
+      (item.type === 'conversation' ? guessLink(item.conversation)?.task_id : undefined)
     )
   }
   const showTask = (id: number) => {
