@@ -1240,7 +1240,9 @@ header h2 {
   display: grid;
   flex: 1;
   min-width: 0;
+  font-size: inherit;
   text-align: left;
+  color: var(--text);
 }
 .task-row .name {
   white-space: nowrap;
@@ -1284,7 +1286,7 @@ header h2 {
   margin-right: 4px;
   color: var(--accent);
 }
-.step {
+.task-step {
   display: grid;
   flex: none;
   place-items: center;
@@ -1293,20 +1295,20 @@ header h2 {
   font-size: 11px;
   font-weight: 600;
   color: var(--muted);
-  background: var(--panel, var(--raised));
-  border: 1.5px solid var(--line);
+  background: var(--panel);
+  border: 1.5px solid color-mix(in srgb, var(--muted) 60%, transparent);
   border-radius: 50%;
 }
-.task-row.in_progress .step {
+.task-row.in_progress .task-step {
   color: var(--accent);
   border-color: var(--accent);
 }
-.task-row.done .step,
-.links .done .step {
+.task-row.done .task-step,
+.links .done .task-step {
   color: var(--green);
   border-color: var(--green);
 }
-.task-row.needs .step {
+.task-row.needs .task-step {
   color: var(--amber);
   border-color: var(--amber);
 }
@@ -1352,17 +1354,17 @@ header h2 {
   width: calc(100% - 12px);
   margin: 3px 6px 6px;
 }
-.steps {
+.task-steps {
   position: relative;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 /* The line that joins the numbers. */
-.steps > li {
+.task-steps > li {
   position: relative;
 }
-.steps > li:not(:last-child)::before {
+.task-steps > li:not(:last-child)::before {
   position: absolute;
   top: 28px;
   bottom: -10px;
@@ -1371,7 +1373,7 @@ header h2 {
   content: '';
   background: var(--line);
 }
-.steps .steps {
+.task-steps .task-steps {
   margin-left: 18px;
 }
 .links {
@@ -3822,6 +3824,7 @@ button.primary {
   flex: 1;
   min-width: 0;
   line-height: 1.35;
+  color: var(--text);
 }
 .helper :is(.name, small) {
   overflow: hidden;
@@ -3932,7 +3935,7 @@ progress::-webkit-progress-value {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 0 4px 8px;
+  padding: 9px 14px 0;
 }
 .suggestions button {
   max-width: 100%;
@@ -3990,6 +3993,14 @@ progress::-webkit-progress-value {
 .schedules :is(header p, .hint, .schedule p, .schedule small) {
   color: var(--muted);
 }
+.schedules h2 {
+  font-size: 22px;
+  font-weight: 650;
+}
+.schedules .hint,
+.schedules .empty {
+  padding: 0;
+}
 .schedules h3 {
   margin: 26px 0 4px;
 }
@@ -4026,6 +4037,7 @@ progress::-webkit-progress-value {
 }
 .weekdays button {
   flex: 1;
+  justify-content: center;
   padding: 5px 0;
 }
 .weekdays [aria-pressed='true'] {

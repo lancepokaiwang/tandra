@@ -78,7 +78,7 @@ export function Tasks(props: {
           {step === undefined ? (
             <span className="dot" />
           ) : (
-            <span className="step" title={t.stepHint}>
+            <span className="task-step" title={t.stepHint}>
               {task.status === 'done' ? <Icon name="check" size={11} /> : step}
             </span>
           )}
@@ -108,7 +108,7 @@ export function Tasks(props: {
     )
   }
   const steps = (parts: Task[]) => (
-    <ol className="steps">
+    <ol className="task-steps">
       {inOrder(parts).map(({ task, step }) => {
         const inner = partsOf(task, value)
         return (
@@ -227,7 +227,7 @@ export function TaskView(props: {
   const link = (one: Task, step?: number) => (
     <li key={one.id} className={one.status}>
       <button className="row" onClick={() => props.onTask(one.id)}>
-        {step === undefined ? <span className="dot" /> : <span className="step">{step}</span>}
+        {step === undefined ? <span className="dot" /> : <span className="task-step">{step}</span>}
         <span className="name">
           <span className="number">#{one.id}</span> {one.title}
         </span>
