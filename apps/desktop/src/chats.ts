@@ -22,7 +22,10 @@ export type ChatState = {
   ready: boolean
   /** The tool has ended. */
   closed: boolean
+  /** The last problem, for the user. It need not have ended anything. */
   error: unknown
+  /** The error that has ended the last turn or the tool, until the next message. */
+  failure: unknown
   conversation: string | null
   settings: Setting[]
   /** What the user has written but not sent. */
@@ -41,10 +44,12 @@ export type ChatState = {
 }
 
 /**
- * `start` is what Tandra tells an agent that takes over a task, and `tandra`
- * what it asks of an agent in between.
+ * `start` is what Tandra tells an agent that takes over a task, `run` the same
+ * in the chat of a dispatch, and `tandra` what it asks of an agent in between.
+ * One of a `run` that the tool never got is not offered again: that would start
+ * work outside of the dispatch, which has its own retry.
  */
-export type Author = 'user' | 'start' | 'tandra'
+export type Author = 'user' | 'start' | 'run' | 'tandra'
 
 export type Offer = { to: Subscription; tasks: Task[] }
 
@@ -69,6 +74,7 @@ export const START: ChatState = {
   ready: false,
   closed: false,
   error: undefined,
+  failure: undefined,
   conversation: null,
   settings: [],
   draft: '',
@@ -222,7 +228,7 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
         break
       case 'idle':
         rest()
-        state.error = event.error ?? undefined
+        state.error = state.failure = event.error ?? undefined
         break
       case 'closed':
         if (state.busy) takeBack()
@@ -235,13 +241,19 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
             : old,
         )
         state.closed = true
-        state.error = event.error ?? undefined
+        state.error = state.failure = event.error ?? undefined
     }
   }
   return state
 }
 
-type Entry = { tool: Subscription; state: ChatState; chat: Chat }
+type Entry = {
+  tool: Subscription
+  state: ChatState
+  chat: Chat
+  /** Only the text is left. What still comes from the tool does not count. */
+  ended?: boolean
+}
 
 /**
  * The chats of one project. They live outside of the views, because the same
@@ -249,6 +261,8 @@ type Entry = { tool: Subscription; state: ChatState; chat: Chat }
  */
 export class Chats {
   private all = new Map<string, Entry>()
+  /** Those that were closed, by their key, until their tools have ended. */
+  private leaving = new Map<string, Set<Chat>>()
   private listeners = new Set<() => void>()
   private sent = 0
 
@@ -261,11 +275,14 @@ export class Chats {
 
   state = (key: string) => this.all.get(key)?.state
 
+  /** Whether there is a chat, or a tool that has not ended yet. */
+  has = (key: string) => this.all.has(key) || this.leaving.has(key)
+
   /** Does nothing if it is open already. */
   open(key: string, tool: Subscription, resume: string | null) {
     if (this.all.has(key)) return
     const chat = openChat(this.projectId, tool, resume, (events) => {
-      if (this.all.get(key)?.chat === chat) this.change(key, (state) => reduce(state, events))
+      if (this.isOpen(key, chat)) this.change(key, (state) => reduce(state, events))
     })
     this.all.set(key, { tool, chat, state: { ...START, conversation: resume } })
     this.tell()
@@ -285,7 +302,7 @@ export class Chats {
   /** What the user writes stays if the text is from Tandra. */
   send(key: string, text: string, author: Author = 'user') {
     const entry = this.all.get(key)
-    if (!entry) return
+    if (!entry || entry.ended) return
     const id = `${SENT}${++this.sent}`
     this.change(key, (state) => ({
       ...state,
@@ -297,10 +314,11 @@ export class Chats {
       undelivered: author === 'start' ? null : state.undelivered,
       offer: null,
       error: undefined,
+      failure: undefined,
       items: [...state.items, { kind: 'text', id, role: 'user', text }],
     }))
     entry.chat.send(text).catch((error) => {
-      if (this.all.get(key)?.chat !== entry.chat) return
+      if (!this.isOpen(key, entry.chat)) return
       this.change(key, (state) => withdraw({ ...state, items: [...state.items] }, id))
       this.fail(key, entry.chat, error)
     })
@@ -331,7 +349,7 @@ export class Chats {
   prepare(key: string) {
     const entry = this.all.get(key)
     if (entry?.state.settings.length !== 0 || entry.state.closed) return
-    entry.chat.prepare().catch((error) => this.fail(key, entry.chat, error))
+    entry.chat.prepare().catch((error) => this.trouble(key, entry.chat, error))
   }
 
   /** The tool says afterwards what it has really become. */
@@ -340,12 +358,12 @@ export class Chats {
     if (!entry) return
     const settings = entry.state.settings.map((s) => (s.id === id ? { ...s, value } : s))
     this.change(key, (state) => ({ ...state, settings, error: undefined }))
-    entry.chat.set(id, value).catch((error) => this.fail(key, entry.chat, error))
+    entry.chat.set(id, value).catch((error) => this.trouble(key, entry.chat, error))
   }
 
   answer(key: string, ask: string, answer: Answer) {
     const entry = this.all.get(key)
-    entry?.chat.answer(ask, answer).catch((error) => this.fail(key, entry.chat, error))
+    entry?.chat.answer(ask, answer).catch((error) => this.trouble(key, entry.chat, error))
   }
 
   look(key: string, helper: string) {
@@ -361,15 +379,45 @@ export class Chats {
   interrupt(key: string) {
     const entry = this.all.get(key)
     this.change(key, (state) => ({ ...state, stopped: true }))
-    entry?.chat.interrupt().catch((error) => this.fail(key, entry.chat, error))
+    entry?.chat.interrupt().catch((error) => this.trouble(key, entry.chat, error, { busy: false, since: null }))
   }
 
   close(key: string): Promise<unknown> {
     const entry = this.all.get(key)
     if (!entry) return Promise.resolve()
     this.all.delete(key)
+    const left = this.leave(key, entry.chat)
     this.tell()
-    return entry.chat.close()
+    return left.catch(() => {})
+  }
+
+  /**
+   * Ends the tool, and leaves the text on the screen with the reason. Resolves
+   * when no tool runs under this key any more, also none that was closed before.
+   */
+  async end(key: string, reason: unknown) {
+    const entry = this.all.get(key)
+    const tools = new Set(this.leaving.get(key))
+    if (entry && !entry.ended) {
+      tools.add(entry.chat)
+      const { state } = entry
+      // What the user wrote without an answer comes back to the draft. For all else the turn ends first,
+      // so that the instruction of a run is not offered again.
+      const ends: ChatEvent[] = [{ type: 'closed', error: null }]
+      if (state.author !== 'user') ends.unshift({ type: 'idle', error: null })
+      const closed = state.closed ? state : reduce(state, ends)
+      // Nor is one that the tool never got: that would start stopped work a second time.
+      const left: ChatState = { ...closed, undelivered: null, error: closed.error ?? reason }
+      this.all.set(key, { ...entry, ended: true, state: left })
+    }
+    const left = Promise.all([...tools].map((chat) => this.leave(key, chat)))
+    if (entry && !entry.ended) this.tell()
+    try {
+      await left
+    } catch (error) {
+      if (this.all.get(key)?.ended) this.report(key, error)
+      throw error
+    }
   }
 
   /** Closes those that no tab shows any more. */
@@ -416,9 +464,29 @@ export class Chats {
 
   working = () => [...this.all.values()].filter(({ state }) => isWorking(state)).length
 
+  private isOpen(key: string, chat: Chat) {
+    const entry = this.all.get(key)
+    return entry?.chat === chat && !entry.ended
+  }
+
+  /** Closes the tool, and remembers it for as long as it may still run. */
+  private async leave(key: string, chat: Chat) {
+    const tools = this.leaving.get(key) ?? new Set()
+    this.leaving.set(key, tools.add(chat))
+    await chat.close()
+    tools.delete(chat)
+    if (tools.size === 0 && this.leaving.get(key) === tools) this.leaving.delete(key)
+  }
+
+  /** The message or the tool itself has failed, so there is no turn. */
   private fail(key: string, chat: Chat, error: unknown, closed = false) {
-    if (this.all.get(key)?.chat !== chat) return
-    this.change(key, (state) => ({ ...state, busy: false, since: null, closed: state.closed || closed, error }))
+    const closes = closed ? { closed } : {}
+    this.trouble(key, chat, error, { busy: false, since: null, failure: error, ...closes })
+  }
+
+  /** Something beside the turn has failed, which goes on. */
+  private trouble(key: string, chat: Chat, error: unknown, more: Partial<ChatState> = {}) {
+    if (this.isOpen(key, chat)) this.change(key, (state) => ({ ...state, ...more, error }))
   }
 
   private change(key: string, next: (state: ChatState) => ChatState) {

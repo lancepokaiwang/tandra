@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
-import { useTexts } from '../i18n'
+import { describeError, useTexts } from '../i18n'
 import { FONT_SIZES, PALETTES, type Palette, type Settings } from '../settings'
+import type { Updates } from '../updates'
 import { Icon } from './Icon'
 
 const PALETTE_SWATCH: Record<Palette, { bg: string; dot: string }> = {
@@ -14,11 +15,13 @@ const PALETTE_SWATCH: Record<Palette, { bg: string; dot: string }> = {
 export function SettingsDialog(props: {
   settings: Settings
   onChange: (change: Partial<Settings>) => void
+  updates: Updates
   onClose: () => void
 }) {
   const t = useTexts()
   const dialog = useRef<HTMLDialogElement>(null)
-  const { settings, onChange } = props
+  const { settings, onChange, updates } = props
+  const { status } = updates
   // The browser gives the focus back only when the dialog itself closes.
   const close = () => dialog.current?.close()
   useEffect(() => dialog.current?.showModal(), [])
@@ -121,6 +124,45 @@ export function SettingsDialog(props: {
             onChange={(e) => onChange({ motion: e.target.checked })}
           />
         </div>
+        {status?.supported && (
+          <div className="setting">
+            <span>
+              <label htmlFor="auto-update">{t.autoUpdate}</label>
+              <small>{t.autoUpdateHint}</small>
+            </span>
+            <input
+              id="auto-update"
+              className="switch"
+              type="checkbox"
+              checked={settings.autoUpdate}
+              onChange={(e) => onChange({ autoUpdate: e.target.checked })}
+            />
+          </div>
+        )}
+        {status && (
+          <div className="setting">
+            <span>
+              {t.version} <span>{status.version}</span>
+              <small role="status">
+                {!status.supported
+                  ? t.updateUnsupported
+                  : status.ready !== null
+                    ? t.updateReady(status.ready)
+                    : updates.latest && t.updateNone}
+              </small>
+            </span>
+            {status.supported && status.ready === null && (
+              <button disabled={updates.checking} onClick={updates.check}>
+                {updates.checking ? t.updateChecking : t.updateCheck}
+              </button>
+            )}
+          </div>
+        )}
+        {updates.error !== undefined && (
+          <p role="alert" className="error">
+            {describeError(updates.error, t)}
+          </p>
+        )}
       </div>
     </dialog>
   )

@@ -1,8 +1,12 @@
 import { mockIPC } from '@tauri-apps/api/mocks'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import type { Dispatch, Progress, Task } from './api'
 import { App } from './App'
+import { type DispatchAct, DispatchView } from './components/Dispatch'
+import { useLoaded } from './hooks'
+import { TextsContext, texts } from './i18n'
 import { picture } from './picture'
 
 type Args = Record<string, unknown>
@@ -16,7 +20,7 @@ beforeEach(() => {
   calls = []
   answers = {
     projects: () => [
-      { id: 1, name: 'one', path: 'C:\\one', exists: true },
+      { id: 1, name: 'one', path: 'C:\\one', exists: true, auto_dispatch: false },
       { id: 2, name: 'two', path: 'C:\\two', exists: true },
       { id: 3, name: 'three', path: 'C:\\three', exists: false },
     ],
@@ -43,8 +47,11 @@ beforeEach(() => {
     agents: () => [],
     tokens: () => ({ spent: [], unread: 0 }),
     subscription_usage: () => [],
+    update_auto: () => null,
+    update_status: () => ({ version: '0.1.0', supported: false, ready: null }),
     project_changes: () => ({ branch: 'main', changes: [] }),
     project_pulls: () => null,
+    dispatch_claim: () => null,
     project_file: () => ({ kind: 'text', text: 'hello\nworld\n', truncated: false }),
   }
   mockIPC((command, args) => {
@@ -1376,6 +1383,49 @@ test('a task is handed to another agent with one click', async () => {
   expect(screen.getByRole('log', { name: /Claude Code/ })).toBeTruthy()
 })
 
+const handOverTo = async (group: string) => {
+  render(<App />)
+  await openProject('one')
+  await click(/^(任務|Tasks)/)
+  await click(/Fix it/)
+  return within(screen.getByRole('group', { name: group }))
+}
+
+test.each([
+  ['zh-TW', '交接給', /立即.*送出.*改派/],
+  ['en', 'Hand over to', /right away.*assign/],
+])('what handing over does can be seen and is read out before it is done (%s)', async (language, group, words) => {
+  vi.spyOn(navigator, 'languages', 'get').mockReturnValue([language])
+  answers.project_tasks = () => [toDo({ status: 'waiting' })]
+  const place = await handOverTo(group)
+  const hint = place.getByText(words)
+  const buttons = place.getAllByRole('button')
+  expect(buttons).toHaveLength(3)
+  for (const button of buttons) expect(button.getAttribute('aria-describedby')).toBe(hint.id)
+  expect(document.getElementById(hint.id)).toBe(hint)
+  expect(sent('chat_open')).toEqual([])
+})
+
+test.each([
+  ['a double click', (button: HTMLElement) => userEvent.dblClick(button)],
+  ['Enter that is held', async (button: HTMLElement) => {
+    button.focus()
+    await userEvent.keyboard('{Enter>3/}')
+  }],
+  ['the space bar', async (button: HTMLElement) => {
+    button.focus()
+    await userEvent.keyboard(' ')
+  }],
+])('%s hands a task over once', async (_, press) => {
+  answers.project_tasks = () => [toDo({})]
+  const place = await handOverTo('交接給')
+  await press(place.getByRole('button', { name: 'Codex' }))
+  await waitFor(() => expect(sent('chat_send')).toHaveLength(1))
+  await settle()
+  expect(sent('chat_open')).toHaveLength(1)
+  expect(sent('chat_send')).toHaveLength(1)
+})
+
 test('a finished task has nothing to hand over', async () => {
   answers.project_tasks = () => [toDo({ status: 'done' })]
   render(<App />)
@@ -1716,4 +1766,1044 @@ test('the project that is opened comes before the others', async () => {
   await openProject('four')
   waiting[0]!()
   await waitFor(() => expect(sent('project_pulls').map(({ projectId }) => projectId)).toEqual([1, 3]))
+})
+
+const dispatched = (more: object = {}): Dispatch => ({
+  id: 40, project_id: 1, task_id: 7, kind: 'work', work_id: null, from: 'claude-code', to: 'codex',
+  status: 'queued', reason: null, attempts: 0, accepted: null, depends_on: [],
+  created_at: '2026-12-25T00:00:00Z', updated_at: '2026-12-25T00:00:00Z', ...more,
+})
+const review = (more: object = {}) =>
+  dispatched({ id: 41, kind: 'review', work_id: 40, from: 'codex', to: 'claude-code', ...more })
+const taskWith = (latest_dispatch: Dispatch | null, more: object = {}) =>
+  toDo({ status: 'todo', latest_dispatch, ...more }) as Task
+
+const showDispatch = (
+  shown: Task,
+  { tasks = [shown], missing = false, here = true, hasChat = true, language = 'zh-TW' as 'zh-TW' | 'en', onAct = (_: DispatchAct) => {} } = {},
+) =>
+  render(
+    <TextsContext value={texts[language]}>
+      <DispatchView task={shown} tasks={tasks} missing={missing} here={here} hasChat={hasChat} onAct={onAct} />
+    </TextsContext>,
+  )
+const buttons = () => screen.queryAllByRole('button').map((button) => button.textContent)
+
+test.each([
+  ['pending', ['允許', '取消']],
+  ['queued', ['取消']],
+  ['running', ['停止', '開啟對話']],
+  ['waiting', ['停止', '開啟對話']],
+  ['failed', ['重試', '取消']],
+  ['interrupted', ['重試', '取消']],
+  ['finished', []],
+  ['cancelled', []],
+])('a %s dispatch has only its own buttons', (status, expected) => {
+  showDispatch(taskWith(dispatched({ status })))
+  expect(buttons()).toEqual(expected)
+})
+
+test.each([
+  ['pending', ['允許']],
+  ['failed', ['重試']],
+  ['running', []],
+])('without the folder a %s dispatch cannot start, but can still be ended', (status, off) => {
+  showDispatch(taskWith(dispatched({ status })), { missing: true })
+  const disabled = screen.getAllByRole<HTMLButtonElement>('button').filter((button) => button.disabled)
+  expect(disabled.map((button) => button.textContent)).toEqual(off)
+})
+
+test('a task of a project without its folder says why nobody can take over', async () => {
+  answers.project_tasks = () => [toDo({ status: 'todo' })]
+  render(<App />)
+  await openProject('three')
+  await click(/^任務/)
+  await click(/Fix it/)
+  const group = await screen.findByRole('group', { name: '交接給' })
+  const takers = within(group).getAllByRole<HTMLButtonElement>('button')
+  expect(takers.map((button) => button.disabled)).toEqual([true, true, true])
+  for (const part of [group, ...takers]) {
+    expect(document.getElementById(part.getAttribute('aria-describedby')!)!.textContent).toBe('找不到資料夾')
+  }
+})
+
+test('only the window that runs a dispatch can stop it or open its chat', () => {
+  showDispatch(taskWith(dispatched({ status: 'running' })), { here: false })
+  expect(buttons()).toEqual([])
+})
+
+test.each([
+  ['a run that ended', dispatched({ status: 'finished', attempts: 1 }), ['通過']],
+  ['a failed run', dispatched({ status: 'failed', attempts: 1 }), ['取消', '通過']],
+  ['a run that never started', dispatched({ status: 'cancelled' }), []],
+  ['a run that has not ended', dispatched({ status: 'running', attempts: 1 }), ['停止', '開啟對話']],
+  ['a queued review', review(), ['取消', '通過']],
+  ['a running review', review({ status: 'running', attempts: 1 }), ['停止', '開啟對話', '通過']],
+  ['a failed review', review({ status: 'failed', attempts: 1 }), ['重試', '取消', '通過']],
+  ['a cancelled review', review({ status: 'cancelled' }), ['通過']],
+  ['an accepted run', review({ status: 'finished', accepted: true }), []],
+  ['a returned run', review({ status: 'finished', accepted: false }), ['通過']],
+])('for a done task, %s', (_, latest, expected) => {
+  showDispatch(taskWith(latest, { status: 'done' }))
+  expect(buttons()).toEqual(expected)
+})
+
+test('a dispatch says why it stopped, what it waits for and how often it has run', () => {
+  const shown = taskWith(dispatched({ status: 'failed', reason: 'stopped', attempts: 2, depends_on: [8, 9, 10, 11] }))
+  const tasks = [
+    shown,
+    taskWith(dispatched({ status: 'finished' }), { id: 8, title: 'Schema', status: 'done' }),
+    taskWith(null, { id: 9, title: 'Docs', status: 'done' }),
+    // Cancelled before it ever ran, which the core does not count.
+    taskWith(dispatched({ status: 'cancelled' }), { id: 10, title: 'Icons', status: 'done' }),
+    taskWith(null, { id: 11, title: 'Tests' }),
+  ]
+  showDispatch(shown, { tasks })
+  const text = screen.getByRole('region', { name: '派工' }).textContent
+  expect(text).toContain('已停止。')
+  expect(text).toContain('第 2 次')
+  // Done, but its work has not passed: it is not "unfinished".
+  expect(text).toContain('#8 Schema（未通過）')
+  expect(text).toContain('#11 Tests（未完成）')
+  expect(text).toContain('#9 Docs')
+  expect(text).not.toContain('#9 Docs（未完成）')
+  expect(text).toContain('#10 Icons')
+  expect(text).not.toContain('#10 Icons（未完成）')
+})
+
+test('other reasons are shown as they are, and the English page is in English', () => {
+  const closed = showDispatch(taskWith(dispatched({ status: 'failed', reason: 'closed' })), { language: 'en' })
+  expect(screen.getByRole('region', { name: 'Dispatch' }).textContent).toContain('The chat was closed.')
+  expect(buttons()).toEqual(['Retry', 'Cancel'])
+  closed.unmount()
+  showDispatch(taskWith(dispatched({ status: 'failed', reason: 'no such folder' })), { language: 'en' })
+  expect(screen.getByText('no such folder')).toBeTruthy()
+})
+
+test.each([
+  ['done_before_start', '任務在開始前就已經完成。', 'The task was done before it could start.'],
+  ['no_folder', '找不到專案的資料夾。', 'The folder of the project was not found.'],
+  ['handed_to:claude-code', '任務已交接給 Claude Code。', 'The task was handed to Claude Code.'],
+])('the reason %s is translated', (reason, chinese, english) => {
+  for (const [language, text] of [['zh-TW', chinese], ['en', english]] as const) {
+    const view = showDispatch(taskWith(dispatched({ status: 'cancelled', reason })), { language })
+    expect(screen.getByText(text)).toBeTruthy()
+    view.unmount()
+  }
+})
+
+test('a review names the agent that reviews as the one who dispatched', () => {
+  showDispatch(taskWith(review(), { status: 'done' }))
+  const value = (name: string) => screen.getByText(name, { selector: 'dt' }).nextElementSibling!.textContent
+  expect(value('派工者')).toBe('Claude Code')
+  expect(value('執行者')).toBe('Codex')
+  expect(value('驗收者')).toBe('Claude Code')
+  expect(value('驗收結果')).toBe('未驗收')
+})
+
+/** The task tab with the one task of project one opened. */
+const openDispatched = async (latest: Dispatch, more: object = {}) => {
+  let current = taskWith(latest, more)
+  answers.project_tasks = () => [{ ...current }]
+  render(<App />)
+  await openProject('one')
+  await click(/^任務/)
+  await click(/Fix it/)
+  return (next: Task) => (current = next)
+}
+const listedRow = () => within(screen.getByRole('region', { name: '待辦' })).getByRole('button')
+const dispatchPart = () => within(screen.getByRole('region', { name: '派工' }))
+const handOverButton = () =>
+  within(screen.getByRole('group', { name: '交接給' })).getByRole<HTMLButtonElement>('button', { name: 'Claude Code' })
+
+test('allowing a dispatch asks once, also after two clicks, and loads the tasks again', async () => {
+  const change = await openDispatched(dispatched({ status: 'pending' }))
+  expect(listedRow().textContent).toContain('等你允許')
+  answers.dispatch_allow = () => {
+    change(taskWith(dispatched()))
+    return dispatched()
+  }
+  await userEvent.dblClick(dispatchPart().getByRole('button', { name: '允許' }))
+  await waitFor(() => expect(dispatchPart().queryByRole('button', { name: '允許' })).toBeNull())
+  expect(sent('dispatch_allow')).toEqual([{ projectId: 1, id: 40 }])
+  expect(listedRow().textContent).toContain('排隊中')
+})
+
+test('an act is not sent again while it is still running, also after the tasks are loaded again', async () => {
+  await openDispatched(dispatched({ status: 'pending' }))
+  let fail = (_: Error) => {}
+  answers.dispatch_allow = () => new Promise((_, reject) => (fail = reject))
+  const allow = () => userEvent.click(dispatchPart().getByRole('button', { name: '允許' }))
+  await allow()
+  const loads = sent('project_tasks').length
+  fireEvent.focus(window)
+  await waitFor(() => expect(sent('project_tasks').length).toBeGreaterThan(loads))
+  await settle()
+  await allow()
+  expect(sent('dispatch_allow')).toHaveLength(1)
+  // Once it has settled, it can be tried again.
+  await act(async () => fail(new Error('database is locked')))
+  await allow()
+  expect(sent('dispatch_allow')).toHaveLength(2)
+})
+
+test('a refused act is shown with the other errors of the project', async () => {
+  await openDispatched(dispatched({ status: 'failed' }))
+  answers.dispatch_retry = () => {
+    throw new Error('task 7 is already dispatched')
+  }
+  await userEvent.click(dispatchPart().getByRole('button', { name: '重試' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('already dispatched')
+})
+
+test('accepting a review accepts its work', async () => {
+  await openDispatched(review(), { status: 'done' })
+  answers.dispatch_accept = () => review()
+  await userEvent.click(dispatchPart().getByRole('button', { name: '通過' }))
+  expect(sent('dispatch_accept')).toEqual([{ projectId: 1, id: 40 }])
+})
+
+test('the switch starts off, and shows on once that is saved', async () => {
+  let save = () => {}
+  answers.set_auto_dispatch = () => new Promise<void>((resolve) => (save = resolve))
+  render(<App />)
+  await openProject('one')
+  await click(/^任務/)
+  const box = screen.getByRole<HTMLInputElement>('checkbox', { name: '自動派工' })
+  expect(box.checked).toBe(false)
+  expect(document.getElementById(box.getAttribute('aria-describedby')!)!.textContent).toContain('不用你允許')
+  await userEvent.click(box)
+  expect(sent('set_auto_dispatch')).toEqual([{ projectId: 1, on: true }])
+  expect(box.checked).toBe(false)
+  await act(async () => save())
+  expect(box.checked).toBe(true)
+})
+
+test('a switch that cannot be saved stays off', async () => {
+  answers.set_auto_dispatch = () => {
+    throw new Error('database is locked')
+  }
+  render(<App />)
+  await openProject('one')
+  await click(/^任務/)
+  const box = screen.getByRole<HTMLInputElement>('checkbox', { name: '自動派工' })
+  await userEvent.click(box)
+  expect((await screen.findByRole('alert')).textContent).toContain('database is locked')
+  expect(box.checked).toBe(false)
+})
+
+test.each(['pending', 'queued'])('handing over a %s task cancels its dispatch first', async (status) => {
+  await openDispatched(dispatched({ status }))
+  answers.dispatch_cancel = () => dispatched({ status: 'cancelled' })
+  await userEvent.click(handOverButton())
+  await waitFor(() => expect(sent('chat_open')).toHaveLength(1))
+  const order = calls.map(([command]) => command).filter((c) => c === 'dispatch_cancel' || c === 'chat_open')
+  expect(order).toEqual(['dispatch_cancel', 'chat_open'])
+  expect(sent('dispatch_cancel')).toEqual([{ projectId: 1, id: 40 }])
+})
+
+test('nobody takes over when the dispatch cannot be cancelled', async () => {
+  await openDispatched(dispatched())
+  answers.dispatch_cancel = () => {
+    throw new Error('dispatch 40 is running')
+  }
+  await userEvent.click(handOverButton())
+  expect((await screen.findByRole('alert')).textContent).toContain('dispatch 40 is running')
+  await settle()
+  expect(sent('chat_open')).toEqual([])
+})
+
+test.each(['running', 'waiting'])('a %s task cannot be handed over, and says why', async (status) => {
+  await openDispatched(dispatched({ status }))
+  const button = handOverButton()
+  expect(button.disabled).toBe(true)
+  const why = document.getElementById(button.closest('[role=group]')!.getAttribute('aria-describedby')!)!
+  expect(why.textContent).toContain('不能交接')
+})
+
+test('a dispatch that has started since the list was read stops the handover', async () => {
+  const change = await openDispatched(dispatched())
+  change(taskWith(dispatched({ status: 'running' })))
+  await userEvent.click(handOverButton())
+  await waitFor(() => expect(handOverButton().disabled).toBe(true))
+  expect(screen.getByText(/不能交接/)).toBeTruthy()
+  expect(sent('chat_open')).toEqual([])
+  expect(sent('dispatch_cancel')).toEqual([])
+})
+
+/** The chat writes the handoff of the task, while the task has this dispatch. */
+const passDispatched = async (latest: Dispatch) => {
+  answers.project_tasks = () => [taskWith(latest)]
+  await passingOn()
+  const handoff = passed(4, { request: codeOf(1) })
+  answers.project_tasks = () => [taskWith(latest, { latest_handoff: handoff })]
+  await say({ type: 'idle', error: null })
+}
+
+test('the handover of a chat starts nobody while the dispatch of the task runs', async () => {
+  await passDispatched(dispatched({ status: 'running' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('不能交接')
+  expect(sent('chat_open')).toHaveLength(1)
+})
+
+test('the handover of a chat cancels a queued dispatch first', async () => {
+  answers.dispatch_cancel = () => dispatched({ status: 'cancelled' })
+  await passDispatched(dispatched())
+  await waitFor(() => expect(sent('chat_open')).toHaveLength(2))
+  expect(sent('dispatch_cancel')).toEqual([{ projectId: 1, id: 40 }])
+})
+
+test('a load that is asked for now is not skipped, and an older answer does not replace it', async () => {
+  const answer: ((value: string) => void)[] = []
+  const load = () => new Promise<string>((resolve) => answer.push(resolve))
+  const view = renderHook((now) => useLoaded('key', 0, load, now), { initialProps: 0 })
+  view.rerender(1)
+  expect(answer).toHaveLength(2)
+  await act(async () => answer[1]!('new'))
+  await act(async () => answer[0]!('old'))
+  expect(view.result.current.value).toBe('new')
+})
+
+test('a double click on a handover button starts one agent', async () => {
+  await openDispatched(dispatched())
+  answers.dispatch_cancel = () => dispatched({ status: 'cancelled' })
+  await userEvent.dblClick(handOverButton())
+  await waitFor(() => expect(sent('chat_open')).toHaveLength(1))
+  await settle()
+  expect(sent('chat_open')).toHaveLength(1)
+  expect(sent('dispatch_cancel')).toHaveLength(1)
+})
+
+/** Two handoffs that cannot be checked, one of a task with this dispatch. */
+const askWhich = async (latest: Dispatch) => {
+  answers.project_tasks = () => [taskWith(latest)]
+  await passingOn()
+  answers.project_tasks = () => [
+    taskWith(latest, { latest_handoff: passed(4) }),
+    taskWith(null, { id: 99, title: 'Other chat', latest_handoff: passed(5) }),
+  ]
+  await say({ type: 'idle', error: null })
+  await whichTask()
+}
+const chooseFirst = async () =>
+  userEvent.click(within(await whichTask()).getByRole('button', { name: /Fix it/ }))
+
+test('a choice of a task with a running dispatch starts nobody, and can be made again', async () => {
+  await askWhich(dispatched({ status: 'running' }))
+  await chooseFirst()
+  expect((await screen.findByRole('alert')).textContent).toContain('不能交接')
+  expect(sent('chat_open')).toHaveLength(1)
+  answers.project_tasks = () => [taskWith(dispatched({ status: 'finished' }))]
+  await chooseFirst()
+  await waitFor(() => expect(sent('chat_open')).toHaveLength(2))
+  expect(screen.queryByRole('group', { name: /要交接哪個任務/ })).toBeNull()
+})
+
+test('a choice of a queued task cancels its dispatch first, and can be made again if that fails', async () => {
+  await askWhich(dispatched())
+  answers.dispatch_cancel = () => {
+    throw new Error('database is locked')
+  }
+  await chooseFirst()
+  expect((await screen.findByRole('alert')).textContent).toContain('database is locked')
+  expect(sent('chat_open')).toHaveLength(1)
+  answers.dispatch_cancel = () => dispatched({ status: 'cancelled' })
+  await chooseFirst()
+  await waitFor(() => expect(sent('chat_open')).toHaveLength(2))
+  const order = calls.map(([command]) => command).filter((c) => c === 'dispatch_cancel' || c === 'chat_open')
+  expect(order).toEqual(['chat_open', 'dispatch_cancel', 'dispatch_cancel', 'chat_open'])
+})
+
+const ROUND = 5000
+/** Lets the next round begin, after what is still under way. */
+const round = async () => {
+  await settle()
+  act(() => void vi.advanceTimersByTime(ROUND))
+  await settle()
+}
+afterEach(() => void vi.useRealTimers())
+
+const STATUS = { working: 'running', asking: 'waiting', rested: 'waiting', failed: 'failed' }
+const claimed = (more: object = {}) => ({ ...dispatched({ status: 'running', attempts: 1, ...more }), title: 'Fix it' })
+/** The claims get these, one after the other. Gives a function that adds more. */
+const queue = (...claims: object[]) => {
+  // Only the interval, because React and `settle` need the other timers.
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  answers.dispatch_claim = () => claims.shift() ?? null
+  answers.dispatch_report = ({ id, attempt, progress }) =>
+    claimed({ id, attempts: attempt, status: STATUS[(progress as Progress).state] })
+  let chats = 0
+  answers.chat_open = () => ++chats
+  return (more: object) => void claims.push(more)
+}
+/** The reports in their order, for example "working" or "failed: stopped". */
+const reports = () =>
+  sent('dispatch_report').map(({ progress }) => {
+    const said = progress as Progress
+    return said.state === 'failed' ? `failed: ${said.reason}` : said.state
+  })
+const messages = () => sent('chat_send').map(({ text }) => text as string)
+const QUESTION = { type: 'ask', id: 'q', helper: null, title: 'command', detail: 'rm x', choices: ['allow', 'deny'], always: [], questions: [] }
+/** Starts the app with one claimed run. */
+const running = async (more: object = {}) => {
+  const add = queue(claimed(more))
+  render(<App />)
+  await settle()
+  return add
+}
+
+test('nothing is claimed before the projects are known, and then at once', async () => {
+  queue()
+  let load = () => {}
+  const { projects } = answers
+  answers.projects = () => new Promise((resolve) => (load = () => resolve(projects!({}))))
+  render(<App />)
+  await round()
+  expect(sent('dispatch_claim')).toEqual([])
+  await act(async () => load())
+  await settle()
+  expect(sent('dispatch_claim')).toEqual([{ held: [] }])
+  await round()
+  expect(sent('dispatch_claim')).toHaveLength(2)
+})
+
+test('a claimed task starts one chat in a project that was never opened, which stays in the back', async () => {
+  await running({ project_id: 2 })
+  await round()
+  fireEvent.focus(window)
+  await round()
+  expect(sent('chat_open')).toHaveLength(1)
+  expect(sent('chat_open')[0]).toMatchObject({ projectId: 2, tool: 'codex', resume: null })
+  expect(messages()).toHaveLength(1)
+  expect(messages()[0]).toContain('Take over task #7 "Fix it"')
+  expect(messages()[0]).not.toContain('earlier run')
+  expect(screen.getByRole('heading', { name: '總覽' })).toBeTruthy()
+  expect(screen.queryByRole('log')).toBeNull()
+})
+
+test('claims go out one after the other, and name what is held', async () => {
+  queue()
+  const answer: ((claim: object | null) => void)[] = []
+  answers.dispatch_claim = () => new Promise((resolve) => answer.push(resolve))
+  render(<App />)
+  await round()
+  await round()
+  expect(sent('dispatch_claim')).toEqual([{ held: [] }])
+  await act(async () => answer[0]!(claimed()))
+  await settle()
+  await act(async () => answer[1]!(claimed({ id: 50, task_id: 8, to: 'claude-code' })))
+  await settle()
+  expect(sent('dispatch_claim')).toEqual([{ held: [] }, { held: [40] }, { held: [40, 50] }])
+  expect(sent('chat_open')).toHaveLength(2)
+})
+
+test('a chat that starts by itself does not take the tab in front or the focus', async () => {
+  const add = queue()
+  render(<App />)
+  await openProject('one')
+  await click(/only-in-1/)
+  add(claimed())
+  await round()
+  expect(tabNames(0)).toHaveLength(2)
+  expect(screen.getAllByRole('tab')[0]!.getAttribute('aria-selected')).toBe('true')
+})
+
+test('a chat that starts in an empty editor is shown, but does not take the focus', async () => {
+  const add = queue()
+  render(<App />)
+  await openProject('one')
+  const place = document.activeElement
+  add(claimed())
+  await round()
+  expect(screen.getByRole('log')).toBeTruthy()
+  expect(document.activeElement).toBe(place)
+})
+
+test('a review is asked for with the number of the dispatch', async () => {
+  await running({ id: 41, kind: 'review', work_id: 40, from: 'codex', to: 'claude-code' })
+  expect(sent('chat_open')[0]).toMatchObject({ tool: 'claude' })
+  expect(messages()[0]).toContain('review_dispatch')
+  expect(messages()[0]).toContain('dispatch_id 41')
+  expect(messages()[0]).toContain('#7 "Fix it"')
+})
+
+test('a later attempt is told to look for what the earlier one left', async () => {
+  await running({ attempts: 2 })
+  expect(messages()[0]).toContain('Take over task #7')
+  expect(messages()[0]).toContain('unfinished changes')
+  expect(sent('dispatch_report')[0]).toEqual({ id: 40, attempt: 2, progress: { state: 'working' } })
+})
+
+test('a question waits for the user, and every state is reported again in each round', async () => {
+  await running()
+  await say(READY, QUESTION)
+  await settle()
+  expect(reports()).toEqual(['working', 'asking'])
+  expect(sent('chat_answer')).toEqual([])
+  await say({ type: 'answered', id: 'q' })
+  await settle()
+  expect(reports()).toEqual(['working', 'asking', 'working'])
+  await say({ type: 'idle', error: null })
+  await round()
+  expect(reports().slice(3)).toEqual(['rested', 'rested'])
+  // The task became done after the turn.
+  answers.dispatch_report = () => claimed({ status: 'finished' })
+  await round()
+  await round()
+  expect(reports().slice(5)).toEqual(['rested'])
+  expect(sent('dispatch_claim').at(-1)).toEqual({ held: [] })
+  expect(sent('chat_close')).toEqual([])
+})
+
+test('a message of the user in a waiting chat makes the run work again', async () => {
+  await running()
+  await openProject('one')
+  await say(READY, { type: 'idle', error: null })
+  await settle()
+  await userEvent.type(await composer(), 'Go on{Enter}')
+  await settle()
+  expect(reports()).toEqual(['working', 'rested', 'working'])
+})
+
+test('closing the tab fails the run once', async () => {
+  await running()
+  await openProject('one')
+  await say(READY)
+  await click(/^關閉/)
+  await round()
+  expect(reports()).toEqual(['working', 'failed: closed'])
+  expect(sent('chat_close')).toHaveLength(1)
+  expect(sent('dispatch_claim').at(-1)).toEqual({ held: [] })
+})
+
+test('a chat that cannot be opened fails the run once', async () => {
+  const add = queue()
+  answers.chat_open = () => {
+    throw { code: 'not_installed', detail: 'codex is not installed' }
+  }
+  add(claimed())
+  render(<App />)
+  await round()
+  await round()
+  expect(reports().filter((said) => said !== 'working')).toEqual(['failed: codex is not installed'])
+})
+
+test('a run in a project that was added outside of the window loads the list and starts', async () => {
+  const { projects } = answers
+  const added = { id: 9, name: 'nine', path: 'C:\\nine', exists: true }
+  answers.projects = () => [...(projects!({}) as object[]), ...(sent('projects').length > 1 ? [added] : [])]
+  await running({ project_id: 9 })
+  await round()
+  await round()
+  expect(sent('chat_open')).toHaveLength(1)
+  expect(sent('chat_open')[0]).toMatchObject({ projectId: 9 })
+  expect(new Set(reports())).toEqual(new Set(['working']))
+})
+
+test.each([
+  ['without its folder', 3],
+  ['that is not in the list', 9],
+])('a run in a project %s fails once', async (_, project_id) => {
+  await running({ project_id })
+  await round()
+  await round()
+  expect(reports()).toEqual(['failed: no_folder'])
+  expect(sent('chat_open')).toEqual([])
+})
+
+test('a run whose project leaves the list fails, so that its agent is free', async () => {
+  await running()
+  answers.projects = () => [{ id: 2, name: 'two', path: 'C:\\two', exists: true }]
+  fireEvent.focus(window)
+  await round()
+  expect(reports()).toEqual(['working', 'failed: closed'])
+})
+
+test('a run that belongs to somebody else stops, says why, and is not reported again', async () => {
+  await running()
+  await openProject('one')
+  answers.dispatch_report = () => null
+  await round()
+  const before = reports().length
+  expect(sent('chat_close')).toEqual([{ id: 1 }])
+  await round()
+  expect((await screen.findByRole('alert')).textContent).toContain('不再執行這筆派工')
+  expect(reports()).toHaveLength(before)
+  expect(sent('dispatch_claim').at(-1)).toEqual({ held: [] })
+})
+
+test('a new attempt ends the tool of the one before, and starts its own chat', async () => {
+  const add = await running()
+  add(claimed({ attempts: 2 }))
+  await round()
+  const order = calls.map(([command]) => command).filter((c) => /^chat_(open|close)$/.test(c))
+  expect(order).toEqual(['chat_open', 'chat_close', 'chat_open'])
+  await round()
+  expect(sent('dispatch_report').at(-1)).toMatchObject({ attempt: 2 })
+  expect(sent('dispatch_claim').at(-1)).toEqual({ held: [40] })
+  expect(messages()).toHaveLength(2)
+})
+
+test('claims that fail again and again are shown', async () => {
+  queue()
+  answers.dispatch_claim = () => {
+    throw new Error('database is locked')
+  }
+  render(<App />)
+  await round()
+  expect(screen.queryByRole('alert')).toBeNull()
+  await round()
+  expect(screen.getByRole('alert').textContent).toContain('database is locked')
+})
+
+test('a report that fails is tried again in the next round', async () => {
+  await running()
+  const { dispatch_report } = answers
+  answers.dispatch_report = () => {
+    throw new Error('database is locked')
+  }
+  await say(READY, { type: 'idle', error: null })
+  await settle()
+  expect(reports()).toEqual(['working', 'rested'])
+  expect(sent('chat_interrupt')).toEqual([])
+  answers.dispatch_report = dispatch_report!
+  await round()
+  expect(reports()).toEqual(['working', 'rested', 'rested'])
+  expect(sent('dispatch_claim').at(-1)).toEqual({ held: [40] })
+})
+
+test('the reports of a run go out one after the other, and the last state wins', async () => {
+  queue(claimed())
+  const { dispatch_report } = answers
+  const answer: (() => void)[] = []
+  answers.dispatch_report = (args) => new Promise((resolve) => answer.push(() => resolve(dispatch_report!(args))))
+  render(<App />)
+  await settle()
+  await say(READY, QUESTION)
+  await say({ type: 'answered', id: 'q' }, { type: 'idle', error: null })
+  await round()
+  expect(reports()).toEqual(['working'])
+  await act(async () => answer[0]!())
+  await settle()
+  expect(reports()).toEqual(['working', 'rested'])
+})
+
+test('a problem beside the turn leaves the run as it is', async () => {
+  await running()
+  await say(READY, { type: 'problem', error: 'not allowed' })
+  await round()
+  await say({ type: 'idle', error: null }, { type: 'problem', error: 'not allowed' })
+  await round()
+  expect([...new Set(reports())]).toEqual(['working', 'rested'])
+  expect(sent('chat_interrupt')).toEqual([])
+  expect(sent('dispatch_claim').at(-1)).toEqual({ held: [40] })
+})
+
+test('a run whose turn fails is reported once, and its tool ends if a helper goes on', async () => {
+  await running()
+  await say(READY, HELPER, { type: 'idle', error: 'limit reached' })
+  await round()
+  await round()
+  expect(reports()).toEqual(['working', 'failed: limit reached'])
+  expect(sent('chat_close')).toEqual([{ id: 1 }])
+})
+
+test('a chat whose turn has failed stays open if nothing works there', async () => {
+  await running()
+  await say(READY, { type: 'idle', error: 'limit reached' })
+  await round()
+  expect(reports()).toEqual(['working', 'failed: limit reached'])
+  expect(sent('chat_close')).toEqual([])
+})
+
+/** The task tab beside the chat of its run. */
+const openRunning = async (more: object = {}) => {
+  answers.project_tasks = () => [taskWith(claimed())]
+  await running(more)
+  await openProject('one')
+  await click(/^任務/)
+  await userEvent.click(listedRow())
+}
+
+test('stopping ends the tool and fails the run, also after two clicks', async () => {
+  await openRunning()
+  await userEvent.dblClick(dispatchPart().getByRole('button', { name: '停止' }))
+  await round()
+  expect(sent('chat_close')).toEqual([{ id: 1 }])
+  expect(reports()).toEqual(['working', 'failed: stopped'])
+  expect(dispatchPart().queryByRole('button', { name: '停止' })).toBeNull()
+  // The chat is still there, says why, and can be opened again.
+  await userEvent.click(screen.getByRole('tab', { name: /Take over task #7/ }))
+  expect(screen.queryByRole('group', { name: '接手任務的指示還沒送出' })).toBeNull()
+  expect(screen.getByRole('alert').textContent).toContain('派工已停止')
+  expect(screen.getByRole('button', { name: '重新連線' })).toBeTruthy()
+})
+
+test('stopping a run that waits ends its tool, too', async () => {
+  await openRunning()
+  await say(READY, { type: 'idle', error: null })
+  await userEvent.click(dispatchPart().getByRole('button', { name: '停止' }))
+  await round()
+  expect(sent('chat_close')).toEqual([{ id: 1 }])
+  expect(reports()).toEqual(['working', 'rested', 'failed: stopped'])
+})
+
+test('stopping the turn in the chat fails the run, too', async () => {
+  await running()
+  await openProject('one')
+  await say(READY)
+  await click('停止')
+  await round()
+  // An interrupt alone may not reach the tool.
+  expect(sent('chat_close')).toEqual([{ id: 1 }])
+  expect(reports()).toEqual(['working', 'failed: stopped'])
+})
+
+test('the chat of a run can be brought to the front', async () => {
+  await openRunning()
+  const log = () => screen.queryByRole('log')
+  expect(log()).toBeNull()
+  await userEvent.click(dispatchPart().getByRole('button', { name: '開啟對話' }))
+  expect(log()).toBeTruthy()
+  expect(sent('chat_open')).toHaveLength(1)
+})
+
+test('a run of another window or of a later attempt cannot be stopped here', async () => {
+  await openRunning({ attempts: 2 })
+  expect(dispatchPart().queryByRole('button', { name: '停止' })).toBeNull()
+})
+
+test('an attempt that waits for the old tool can be stopped, but has no chat to open', async () => {
+  const add = queue(claimed())
+  let current = taskWith(claimed())
+  answers.project_tasks = () => [{ ...current }]
+  answers.chat_close = () => new Promise(() => {})
+  render(<App />)
+  await settle()
+  await openProject('one')
+  await click(/^任務/)
+  await userEvent.click(listedRow())
+  expect(dispatchPart().getByRole('button', { name: '開啟對話' })).toBeTruthy()
+  current = taskWith(claimed({ attempts: 2 }))
+  add(claimed({ attempts: 2 }))
+  await round()
+  fireEvent.focus(window)
+  await settle()
+  expect(dispatchPart().getByRole('button', { name: '停止' })).toBeTruthy()
+  expect(dispatchPart().queryByRole('button', { name: '開啟對話' })).toBeNull()
+})
+
+const TAKEN = '已有人在處理這項任務，所以不會啟動。'
+
+test.each(['pending', 'queued'])('a %s dispatch of a task that somebody works on says so', (status) => {
+  for (const task of ['in_progress', 'waiting']) {
+    const view = showDispatch(taskWith(dispatched({ status }), { status: task }))
+    expect(screen.getByText(TAKEN)).toBeTruthy()
+    view.unmount()
+  }
+  showDispatch(taskWith(dispatched({ status }), { status: 'in_progress' }), { language: 'en' })
+  expect(screen.getByText('Somebody already works on this task, so it does not start.')).toBeTruthy()
+})
+
+test.each([
+  ['a task that is to do', dispatched(), 'todo'],
+  ['a review', review(), 'in_progress'],
+  ['a dispatch that runs', dispatched({ status: 'running' }), 'in_progress'],
+])('nobody is said to be in the way of %s', (_, latest, status) => {
+  showDispatch(taskWith(latest, { status }))
+  expect(screen.queryByText(TAKEN)).toBeNull()
+})
+
+const REVIEW_WAITS = '任務目前不是「完成」，驗收會等任務再次完成才開始。'
+
+test.each(['pending', 'queued'])('a %s review of a task that is no longer done says what it waits for', (status) => {
+  for (const task of ['todo', 'in_progress', 'waiting']) {
+    const view = showDispatch(taskWith(review({ status }), { status: task }))
+    expect(screen.getByText(REVIEW_WAITS)).toBeTruthy()
+    view.unmount()
+  }
+  showDispatch(taskWith(review({ status }), { status: 'in_progress' }), { language: 'en' })
+  expect(screen.getByText('The task is not done, so the review waits until it is done again.')).toBeTruthy()
+})
+
+test.each([
+  ['a queued review of a done task', review(), 'done'],
+  ['a running review', review({ status: 'running' }), 'in_progress'],
+  ['queued work', dispatched(), 'in_progress'],
+])('%s does not wait for the task to be done again', (_, latest, status) => {
+  showDispatch(taskWith(latest, { status }))
+  expect(screen.queryByText(REVIEW_WAITS)).toBeNull()
+})
+
+test.each([
+  ['work that another agent has begun', dispatched({ status: 'failed' }), 'in_progress', 'antigravity', ['取消']],
+  ['work that waits with another agent', dispatched({ status: 'interrupted' }), 'waiting', 'antigravity', ['取消']],
+  ['work that its own agent has begun', dispatched({ status: 'failed' }), 'in_progress', 'codex', ['重試', '取消']],
+  ['work that nobody has', dispatched({ status: 'failed' }), 'in_progress', null, ['重試', '取消']],
+  ['a task that is to do', dispatched({ status: 'failed' }), 'todo', 'antigravity', ['重試', '取消']],
+  ['a review', review({ status: 'failed' }), 'in_progress', 'antigravity', ['重試', '取消']],
+])('only work that no other agent has can be tried again: %s', (_, latest, status, assignee, expected) => {
+  showDispatch(taskWith(latest, { status, assignee }))
+  expect(buttons()).toEqual(expected)
+})
+
+/** What a screen reader says of the part that has the focus. */
+const focusSays = () => {
+  const part = document.activeElement!
+  const status = document.getElementById(part.getAttribute('aria-describedby') ?? '')
+  return `${part.getAttribute('aria-label')}: ${status?.textContent}`
+}
+
+test('when the button that was used is gone, the focus moves to the dispatch and its new status', async () => {
+  const change = await openDispatched(dispatched({ status: 'failed' }))
+  answers.dispatch_retry = () => {
+    change(taskWith(dispatched()))
+    return dispatched()
+  }
+  dispatchPart().getByRole('button', { name: '重試' }).focus()
+  await userEvent.keyboard('{Enter}')
+  await waitFor(() => expect(dispatchPart().queryByRole('button', { name: '重試' })).toBeNull())
+  expect(focusSays()).toBe('派工: 排隊中')
+})
+
+test('the focus waits for the new status when a stopped run loses its button before', async () => {
+  let current = taskWith(claimed())
+  await openRunning()
+  let load = () => {}
+  answers.project_tasks = () => new Promise((resolve) => (load = () => resolve([current])))
+  current = taskWith(claimed({ status: 'failed', reason: 'stopped' }))
+  dispatchPart().getByRole('button', { name: '停止' }).focus()
+  await userEvent.keyboard('{Enter}')
+  await settle()
+  expect(dispatchPart().queryByRole('button', { name: '停止' })).toBeNull()
+  expect(document.activeElement).toBe(document.body)
+  await act(async () => load())
+  await settle()
+  expect(focusSays()).toBe('派工: 失敗')
+})
+
+test('the focus stays where the user has moved it after an act', async () => {
+  const change = await openDispatched(dispatched({ status: 'pending' }))
+  let allow = () => {}
+  answers.dispatch_allow = () =>
+    new Promise((resolve) => {
+      allow = () => {
+        change(taskWith(dispatched()))
+        resolve(dispatched())
+      }
+    })
+  const use = () => userEvent.click(dispatchPart().getByRole('button', { name: '允許' }))
+  await use()
+  listedRow().focus()
+  await act(async () => allow())
+  await waitFor(() => expect(dispatchPart().queryByRole('button', { name: '允許' })).toBeNull())
+  expect(document.activeElement).toBe(listedRow())
+
+  // Also when it is nowhere, because the user has clicked on the page.
+  change(taskWith(dispatched({ status: 'pending' })))
+  fireEvent.focus(window)
+  await waitFor(() => expect(dispatchPart().getByRole('button', { name: '允許' })).toBeTruthy())
+  await use()
+  await userEvent.click(document.body)
+  await act(async () => allow())
+  await waitFor(() => expect(dispatchPart().queryByRole('button', { name: '允許' })).toBeNull())
+  expect(document.activeElement).toBe(document.body)
+
+  // And on macOS, where a click does not give the focus to a button.
+  change(taskWith(dispatched({ status: 'pending' })))
+  fireEvent.focus(window)
+  await waitFor(() => expect(dispatchPart().getByRole('button', { name: '允許' })).toBeTruthy())
+  listedRow().focus()
+  fireEvent.click(dispatchPart().getByRole('button', { name: '允許' }))
+  await act(async () => allow())
+  await waitFor(() => expect(dispatchPart().queryByRole('button', { name: '允許' })).toBeNull())
+  expect(document.activeElement).toBe(listedRow())
+})
+
+test('a button that is still there after an act keeps the focus', async () => {
+  await openDispatched(dispatched({ status: 'failed' }))
+  answers.dispatch_retry = () => {
+    throw new Error('task 7 is already dispatched')
+  }
+  const retry = dispatchPart().getByRole('button', { name: '重試' })
+  await userEvent.click(retry)
+  await screen.findByRole('alert')
+  await settle()
+  expect(document.activeElement).toBe(retry)
+})
+
+/** The two ways in which a chat can fail to get the instruction that it was started with. */
+const lost = {
+  'cannot be opened': () => {
+    const opened = answers.chat_open!
+    answers.chat_open = () => {
+      answers.chat_open = opened
+      throw { code: 'not_installed', detail: 'codex is not installed' }
+    }
+  },
+  'ends before the instruction arrives': () => {},
+}
+const loseIt = async (how: keyof typeof lost) => {
+  if (how === 'ends before the instruction arrives') await say({ type: 'closed', error: 'exit code 1' })
+  await settle()
+}
+const offered = () => screen.queryByRole('button', { name: '送出接手指示' })
+
+test.each(Object.keys(lost) as (keyof typeof lost)[])(
+  'the chat of a run that %s never offers to send its instruction',
+  async (how) => {
+    const add = queue()
+    lost[how]()
+    add(claimed())
+    render(<App />)
+    await round()
+    await openProject('one')
+    await userEvent.click(screen.getByRole('tab', { name: /Codex|Take over/ }))
+    await loseIt(how)
+    expect(offered()).toBeNull()
+    await click('重新連線')
+    await settle()
+    expect(offered()).toBeNull()
+  },
+)
+
+test.each(Object.keys(lost) as (keyof typeof lost)[])(
+  'the chat of a manual handover that %s still offers to send the instruction',
+  async (how) => {
+    answers.project_tasks = () => [taskWith(null)]
+    lost[how]()
+    render(<App />)
+    await openProject('one')
+    await click(/^任務/)
+    await click(/Fix it/)
+    await userEvent.click(handOverButton())
+    await loseIt(how)
+    expect(offered()).toBeTruthy()
+    await click('重新連線')
+    await settle()
+    expect(offered()).toBeTruthy()
+  },
+)
+
+/** Answers as a Tandra that came with an installer. */
+const installed = (ready: string | null = null) => {
+  const status = { version: '0.1.0', supported: true, ready }
+  answers.update_status = () => ({ ...status, ready: null })
+  answers.update_check = () => status
+}
+const callsOf = (command: string) => calls.filter(([c]) => c === command).map(([, args]) => args)
+
+test('looks for an update at the start and every six hours', async () => {
+  installed()
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  try {
+    render(<App />)
+    await waitFor(() => expect(callsOf('update_check')).toHaveLength(1))
+    expect(callsOf('update_auto')).toEqual([{ on: true }])
+    await act(async () => {
+      vi.advanceTimersByTime(6 * 60 * 60 * 1000 - 1)
+    })
+    expect(callsOf('update_check')).toHaveLength(1)
+    await act(async () => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(callsOf('update_check')).toHaveLength(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('without automatic updates it does not look by itself', async () => {
+  localStorage.setItem('tandra.settings', JSON.stringify({ autoUpdate: false }))
+  installed()
+  render(<App />)
+  await click('設定')
+  await screen.findByRole('button', { name: '立即檢查' })
+  await settle()
+  expect(callsOf('update_auto')).toEqual([{ on: false }])
+  expect(callsOf('update_check')).toEqual([])
+})
+
+test('automatic updates can be turned off', async () => {
+  installed()
+  render(<App />)
+  await click('設定')
+  await userEvent.click(await screen.findByLabelText('自動更新'))
+  await waitFor(() => expect(callsOf('update_auto')).toEqual([{ on: true }, { on: false }]))
+  expect(JSON.parse(localStorage.getItem('tandra.settings')!).autoUpdate).toBe(false)
+})
+
+test('a downloaded update can be installed at once', async () => {
+  installed('0.2.0')
+  answers.update_restart = () => {
+    throw { code: 'update', detail: 'disk full' }
+  }
+  render(<App />)
+  const button = await within(screen.getByRole('navigation')).findByRole('button', {
+    name: '重新啟動並更新',
+  })
+  expect(button.title).toContain('0.2.0')
+  await userEvent.click(button)
+  expect(callsOf('update_restart')).toHaveLength(1)
+  expect((await screen.findByRole('alert')).textContent).toBe('無法更新：disk full')
+})
+
+test('there is no button to update without an update', async () => {
+  installed()
+  render(<App />)
+  await waitFor(() => expect(callsOf('update_check')).toHaveLength(1))
+  await settle()
+  expect(screen.queryByRole('button', { name: '重新啟動並更新' })).toBeNull()
+})
+
+test('only a check that the user asked for shows its error', async () => {
+  installed()
+  answers.update_check = () => {
+    throw { code: 'update', detail: 'offline' }
+  }
+  render(<App />)
+  await waitFor(() => expect(callsOf('update_check')).toHaveLength(1))
+  await settle()
+  await click('設定')
+  expect(screen.queryByRole('alert')).toBeNull()
+  await click('立即檢查')
+  expect((await screen.findByRole('alert')).textContent).toBe('無法更新：offline')
+  installed()
+  await click('立即檢查')
+  expect(await screen.findByText('已是最新版')).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('a build from source says that it does not update itself', async () => {
+  render(<App />)
+  await click('設定')
+  expect(await screen.findByText('這是從原始碼編譯的版本，不會自動更新。')).toBeTruthy()
+  expect(screen.getByText('0.1.0')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '立即檢查' })).toBeNull()
+  expect(screen.queryByLabelText('自動更新')).toBeNull()
+  expect(callsOf('update_check')).toEqual([])
+})
+
+test('takes over settings that another window has changed', async () => {
+  installed()
+  render(<App />)
+  await waitFor(() => expect(callsOf('update_auto')).toEqual([{ on: true }]))
+  localStorage.setItem('tandra.settings', JSON.stringify({ autoUpdate: false }))
+  // The event of the storage may not reach other processes on every system.
+  act(() => void window.dispatchEvent(new Event('focus')))
+  await waitFor(() => expect(callsOf('update_auto')).toEqual([{ on: true }, { on: false }]))
+  localStorage.setItem('tandra.settings', JSON.stringify({ autoUpdate: true }))
+  act(() => void window.dispatchEvent(new StorageEvent('storage', { key: 'tandra.settings' })))
+  await waitFor(() => expect(callsOf('update_auto')).toHaveLength(3))
+})
+
+test('changing a setting keeps what another window has changed', async () => {
+  installed()
+  render(<App />)
+  await click('設定')
+  await screen.findByLabelText('自動更新')
+  localStorage.setItem('tandra.settings', JSON.stringify({ autoUpdate: false }))
+  await userEvent.click(screen.getByLabelText('動畫'))
+  const saved = JSON.parse(localStorage.getItem('tandra.settings')!)
+  expect(saved).toMatchObject({ autoUpdate: false, motion: false })
 })

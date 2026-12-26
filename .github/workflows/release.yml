@@ -1,0 +1,81 @@
+name: Release
+
+# A tag like `v0.2.0` builds the installers into a draft. Nobody gets the
+# update before the draft is published by hand.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag must be the version in Cargo.toml
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "tandra-desktop").version')
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::The tag is $TAG, but the version in Cargo.toml is $version."
+            exit 1
+          fi
+
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  bundle:
+    needs: [check, test]
+    permissions:
+      contents: write
+    strategy:
+      # Each job adds itself to the same `latest.json`, so never two at once.
+      max-parallel: 1
+      fail-fast: true
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          # An AppImage runs only on systems at least as new as this one.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: |
+          rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+          rustup default stable
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev xdg-utils
+      - run: npm ci
+      - run: node scripts/bundle-programs.mjs ${{ matrix.target }}
+      - uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: apps/desktop
+          tagName: ${{ github.ref_name }}
+          releaseName: Tandra ${{ github.ref_name }}
+          releaseDraft: true
+          generateReleaseNotes: true
+          updaterJsonPreferNsis: true
+          args: --config src-tauri/tauri.release.conf.json --target ${{ matrix.target }}

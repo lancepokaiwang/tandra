@@ -22,6 +22,9 @@ export function ProjectList(props: {
   onSelect: (place: Place) => void
   onAdd: () => void
   onSettings: () => void
+  /** The version that waits to be installed. */
+  update: string | null
+  onUpdate: () => void
   expanded: boolean
   onExpand: (expanded: boolean) => void
 }) {
@@ -113,6 +116,18 @@ export function ProjectList(props: {
         </ul>
       </div>
       <div className="sidebar-end">
+        {props.update !== null && (
+          <button
+            className="place update"
+            title={`${t.updateRestart}\n${t.updateRestartHint(props.update)}`}
+            onClick={props.onUpdate}
+          >
+            <span className="place-icon">
+              <Icon name="refresh" />
+            </span>
+            <span className="name">{t.updateRestart}</span>
+          </button>
+        )}
         <button className="add" title={t.addProject} onClick={props.onAdd}>
           <Icon name="plus" />
           <span className="name">{t.addProject}</span>

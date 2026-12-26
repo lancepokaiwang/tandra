@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { close, closeOthers, EMPTY, focus, forget, keep, open, type Panes, type Shown, split } from './panes'
+import { close, closeOthers, EMPTY, focus, forget, keep, open, openBehind, type Panes, type Shown, split } from './panes'
 
 const file = (path: string): Shown => ({ type: 'file', path })
 /** For example "a *b? | c": two sides, `*` is in front, `?` is not kept yet. */
@@ -87,4 +87,18 @@ test('a file and its changes are two tabs', () => {
   // The second one is the same change with news about it.
   expect(p.groups[0]!.tabs).toHaveLength(2)
   expect(p.groups[0]!.tabs[1]!.item).toMatchObject({ change: { kind: 'deleted' } })
+})
+
+test('a tab that opens behind leaves the one in front, and stays', () => {
+  let p = openBehind(open(EMPTY, file('a')), file('b'))
+  expect(draw(p)).toBe('*a? b')
+  // Neither side comes to the front, and the next file does not replace it.
+  p = openBehind(focus(split(p, 0, key(p, 'a')), 0), file('c'))
+  expect(draw(p)).toBe('*a? b c < | *a')
+  expect(draw(open(p, file('d')))).toBe('*d? b c < | *a')
+  expect(openBehind(p, file('c'))).toBe(p)
+})
+
+test('a tab that opens behind nothing is shown', () => {
+  expect(draw(openBehind(EMPTY, file('a')))).toBe('*a')
 })

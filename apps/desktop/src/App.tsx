@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ended, type Local, merge, type Now } from './agents'
-import { addProject, listAgents, listActivity, listOpenTasks, listProjects, type Project } from './api'
+import { addProject, listAgents, listActivity, listOpenTasks, listProjects, type Project, restartToUpdate } from './api'
 import { MenuProvider } from './components/Menu'
 import { Overview } from './components/Overview'
 import { type Place, ProjectList } from './components/ProjectList'
@@ -9,9 +9,11 @@ import { usePulls } from './components/Pulls'
 import { Report } from './components/Report'
 import { SettingsDialog } from './components/SettingsDialog'
 import { useUsage } from './components/Usage'
+import { useDispatches } from './dispatch'
 import { useLoaded, useRefresh } from './hooks'
 import { describeError, detectLanguage, texts, TextsContext } from './i18n'
 import { SettingsContext, useSettingsStore } from './settings'
+import { useUpdates } from './updates'
 
 /** The overview asks git about every project, so it does that less often. */
 const OVERVIEW_MS = 5000
@@ -21,6 +23,7 @@ const AGENTS_MS = 2500
 export function App() {
   const [settings, changeSettings] = useSettingsStore()
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const updates = useUpdates(settings.autoUpdate)
   const [projects, setProjects] = useState<Project[]>()
   const [selected, setSelected] = useState<Place>(null)
   // Projects that were opened once stay mounted, so their terminals go on.
@@ -54,6 +57,21 @@ export function App() {
     window.addEventListener('focus', seen)
     return () => window.removeEventListener('focus', seen)
   }, [selected])
+  const load = useCallback(async () => {
+    const asked = ++version.current
+    try {
+      const list = await listProjects()
+      if (asked !== version.current) return
+      // The same objects as before, unless something has changed.
+      setProjects((old) => (JSON.stringify(old) === JSON.stringify(list) ? old : list))
+      setListError(undefined)
+    } catch (e) {
+      if (asked === version.current) setListError(e)
+    }
+  }, [])
+  const [runs, runner] = useDispatches(projects, load, setActionError)
+  // Their projects are opened in the back, and stay open for the chats.
+  useEffect(() => setVisited((ids) => [...new Set([...ids, ...runs.map((run) => run.project_id)])]), [runs])
   /** The task that was clicked in the overview. A new object for each click. */
   const [target, setTarget] = useState<{ project: number; task: number } | { project: number; agent: Now }>()
 
@@ -80,18 +98,6 @@ export function App() {
     setTarget({ project: agent.project_id, agent })
   }
 
-  const load = useCallback(async () => {
-    const asked = ++version.current
-    try {
-      const list = await listProjects()
-      if (asked !== version.current) return
-      // The same objects as before, unless something has changed.
-      setProjects((old) => (JSON.stringify(old) === JSON.stringify(list) ? old : list))
-      setListError(undefined)
-    } catch (e) {
-      if (asked === version.current) setListError(e)
-    }
-  }, [])
   // Projects can also be added on the command line, and folders can be moved
   // away. `refresh` changes with the focus, too.
   useEffect(() => {
@@ -109,6 +115,11 @@ export function App() {
     } catch (e) {
       setActionError(e)
     }
+  }
+
+  const update = () => {
+    setActionError(undefined)
+    restartToUpdate().catch(setActionError)
   }
 
   const countLive = useCallback(
@@ -139,6 +150,8 @@ export function App() {
               onSelect={select}
               onAdd={add}
               onSettings={() => setSettingsOpen(true)}
+              update={updates.status?.ready ?? null}
+              onUpdate={update}
               expanded={settings.sidebar}
               onExpand={(sidebar) => changeSettings({ sidebar })}
             />
@@ -180,10 +193,17 @@ export function App() {
                     onSettings={changeSettings}
                     agents={agents}
                     pulls={pulls}
+                    runs={runs.filter((run) => run.project_id === p.id)}
+                    runner={runner}
                     onLive={countLive}
                     onLocal={tellLocal}
                     onError={setActionError}
                     onCheck={load}
+                    onProject={(saved) => {
+                      // A list that is being read may not have it yet.
+                      version.current++
+                      setProjects((list) => list?.map((old) => (old.id === saved.id ? saved : old)))
+                    }}
                   />
                 ))}
             </main>
@@ -192,6 +212,7 @@ export function App() {
             <SettingsDialog
               settings={settings}
               onChange={changeSettings}
+              updates={updates}
               onClose={() => setSettingsOpen(false)}
             />
           )}

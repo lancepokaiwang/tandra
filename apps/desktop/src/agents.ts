@@ -1,4 +1,4 @@
-import type { Agent, Session, Subscription } from './api'
+import type { Agent, Claimed, Session, Subscription } from './api'
 
 /** What this window knows about its own chats and terminals. */
 export type Local = {
@@ -65,18 +65,54 @@ export const AGENTS: Record<Subscription, Agent> = {
   antigravity: 'antigravity',
 }
 
-/**
- * What the next agent is told. The rest is in the records of Tandra. Another
- * agent may have written the title, so it must not look like instructions.
- */
-export const takeOver = (task: { id: number; title: string }, to: Subscription, language: string) =>
-  `Take over task #${task.id} ${JSON.stringify(task.title.replace(/\s+/g, ' ').trim().slice(0, 200))} of this project.
+export const TOOL_OF: Record<Agent, Subscription> = {
+  'claude-code': 'claude',
+  codex: 'codex',
+  antigravity: 'antigravity',
+}
 
-1. Call get_project_context of the tandra MCP server with this folder as project_path, and read the latest handoff of the task.
-2. Set the task to in_progress and assign it to ${AGENTS[to]} with update_task.
-3. Go on with the next step. Ask me if something is not clear.
+/** Another agent may have written the title, so it must not look like instructions. */
+const nameOf = (id: number, title: string) =>
+  `task #${id} ${JSON.stringify(title.replace(/\s+/g, ' ').trim().slice(0, 200))}`
+
+/** What the next agent is told. The rest is in the records of Tandra. */
+export const takeOver = (task: { id: number; title: string }, to: Subscription, language: string) =>
+  `Take over ${nameOf(task.id, task.title)} of this project.
+
+1. Call get_project_context of the tandra MCP server with this folder as project_path, and read the status and the latest handoff of the task.
+2. If the task is waiting, or the handoff says that an answer from me is missing, check in the records and the project whether that is settled. If it is not settled, or you cannot tell, keep the task waiting (set it to waiting if it is not), do not reassign it, do not start the work, and ask me for what is missing. Go on with step 3 once I have answered.
+3. Otherwise set the task to in_progress and assign it to ${AGENTS[to]} with update_task.
+4. Go on with the next step. Ask me if something is not clear.
 
 Answer in ${language}.`
+
+/** What the agent that has dispatched a task is told when the work is done. */
+export const askReview = (run: Claimed, language: string) =>
+  `Review the finished work on ${nameOf(run.task_id, run.title)} of this project. You dispatched it to ${run.from}. This is a review: do not go on with the work, and do not change any files.
+
+1. Call list_tasks of the tandra MCP server with this folder as project_path and include_done true, because the task is done. Read its description, with what the work has to meet, and its latest handoff.
+2. Call get_project_context for the decisions of the project, which the work has to follow, too.
+3. Check the files themselves and run the tests that cover the work. Do not rely on what the handoff says.
+4. Call review_dispatch with dispatch_id ${run.id}, from "${run.to}" and accept true or false. If you return the work, write in note what has to change.
+
+Do not change the status of the task, and do not write a handoff, even if the instructions of the tandra server ask for it: review_dispatch does what is needed.
+
+Answer in ${language}.`
+
+/** What the agent that does dispatched work is told. Its review comes by itself, but only when the task is done. */
+const doWork = (run: Claimed, language: string) =>
+  `${takeOver({ id: run.task_id, title: run.title }, TOOL_OF[run.to], language)}
+
+When the work is finished, set the task to done, and do not hand it over to anybody: Tandra asks for the review itself. If you write a handoff, leave out \`to\`.`
+
+/** What an agent is told that starts on a claimed dispatch. */
+export function startRun(run: Claimed, language: string): string {
+  const message = run.kind === 'review' ? askReview(run, language) : doWork(run, language)
+  if (run.attempts === 1) return message
+  return `${message}
+
+This is attempt ${run.attempts}. An earlier run ended before it was finished and may have left unfinished changes in the files. Look for them before you begin.`
+}
 
 /** What the current agent is told before. The handoff is found again by the code. */
 export const writeHandoff = (from: Subscription, to: Subscription, request: string, language: string) =>

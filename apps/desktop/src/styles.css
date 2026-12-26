@@ -451,6 +451,10 @@ main {
 .add {
   justify-content: center;
 }
+.place.update {
+  color: var(--green);
+  background: var(--green-soft);
+}
 
 /* Overview */
 .overview {
@@ -621,8 +625,24 @@ main {
   gap: 8px;
   margin: 14px 0;
 }
-.hand-over > span {
+.hand-over > span,
+.hand-over > small {
   color: var(--muted);
+}
+.hand-over > small {
+  flex-basis: 100%;
+}
+.auto-dispatch {
+  padding: 6px 8px 10px;
+}
+.auto-dispatch small {
+  color: var(--muted);
+}
+.dispatch-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
 }
 .hand-over button {
   display: inline-flex;

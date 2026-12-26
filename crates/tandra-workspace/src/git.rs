@@ -157,6 +157,7 @@ pub(crate) fn has_remote(root: &Path) -> Result<bool> {
 /// without them git would report wrong changes. `--no-optional-locks` keeps out of the way of an agent's own git.
 fn run(root: &Path, args: &[&str]) -> Result<Output> {
     let mut command = Command::new("git");
+    crate::appimage::leave_std(&mut command);
     command
         .current_dir(root)
         .args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"])

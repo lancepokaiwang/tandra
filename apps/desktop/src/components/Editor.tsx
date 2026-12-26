@@ -10,6 +10,7 @@ import {
 } from 'react'
 import type { Local } from '../agents'
 import {
+  type Claimed,
   copyText,
   type Project,
   type Subscription,
@@ -24,6 +25,7 @@ import { ImportFirst } from './Conversations'
 import { fileIcon, Icon, type IconName } from './Icon'
 import { type MenuItem, useMenu, usePathItems } from './Menu'
 import { DiffView, FileView } from './Preview'
+import type { DispatchAct } from './Dispatch'
 import { TaskView } from './Tasks'
 
 type Props = {
@@ -32,11 +34,16 @@ type Props = {
   onChange: (change: (panes: Panes) => Panes) => void
   refresh: number
   tasks: Task[] | undefined
+  /** The dispatches that this window runs in the project. */
+  runs: Claimed[]
+  /** The chat of a run, once it is started. */
+  chatOf: (dispatch: number) => string | undefined
   chats: Chats
   /** Starts a new chat. */
   onChat: (tool: Subscription) => void
   /** Starts another agent with a task. */
   onHandOver: (task: Task, to: Subscription) => void
+  onAct: (task: Task, act: DispatchAct) => void
   /** The agent of a chat writes a handoff first. */
   onPassOn: (chat: string, from: Subscription, to: Subscription) => void
   onChoose: (chat: string, task?: Task) => void
@@ -241,7 +248,7 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
     const copy: MenuItem = { label: t.copy, icon: 'copy', disabled: !text, run: () => copyText(text) }
     openMenu(e, [copy, ...itemsOf(project, item, pathItems)])
   }
-  const chat = (tool: Subscription, resume: string | null) => (
+  const chat = (tool: Subscription, resume: string | null, quiet?: boolean) => (
     <ChatView
       project={project}
       chats={props.chats}
@@ -249,6 +256,7 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
       tool={tool}
       resume={resume}
       visible={visible}
+      quiet={quiet}
       // Next to the chat, which then stays in sight.
       onOpenFile={(path) =>
         props.onChange((p) => panes.openBeside(p, props.tab.key, { type: 'file', path, preview: true }))
@@ -281,7 +289,19 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
       break
     case 'task': {
       const task = tasks?.find((task) => task.id === item.id)
-      view = task && <TaskView task={task} missing={!project.exists} onHandOver={props.onHandOver} />
+      const latest = task?.latest_dispatch
+      const here = props.runs.some((run) => run.id === latest?.id && run.attempts === latest.attempts)
+      view = task && (
+        <TaskView
+          task={task}
+          tasks={tasks!}
+          missing={!project.exists}
+          here={here}
+          hasChat={here && props.chatOf(latest!.id) !== undefined}
+          onHandOver={props.onHandOver}
+          onAct={props.onAct}
+        />
+      )
       break
     }
     case 'conversation':
@@ -292,7 +312,7 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
       )
       break
     case 'chat':
-      view = chat(item.tool, null)
+      view = chat(item.tool, null, item.quiet)
   }
   return (
     <div className="content" role="tabpanel" hidden={!visible} onContextMenu={menu}>

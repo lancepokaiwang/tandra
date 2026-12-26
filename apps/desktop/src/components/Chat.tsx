@@ -29,6 +29,8 @@ export function ChatView(props: {
   tool: Subscription
   resume: string | null
   visible: boolean
+  /** Did not come from the user, so it does not take the focus when it opens. */
+  quiet?: boolean
   onOpenFile: (path: string) => void
   /** Something was written, so the tab must not make room for another one. */
   onUse: () => void
@@ -61,8 +63,10 @@ export function ChatView(props: {
   const atEnd = useRef(true)
 
   useEffect(() => chats.open(id, tool, resume), [chats, id, tool, resume])
+  const quiet = useRef(props.quiet)
   useEffect(() => {
-    if (props.visible && !resume) input.current?.focus()
+    if (props.visible && !resume && !quiet.current) input.current?.focus()
+    quiet.current = false
   }, [props.visible, resume])
   // Also when a text gets its final height later, or the panel its size.
   useEffect(() => {

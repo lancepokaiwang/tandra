@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { marks } from './names'
 
-const project = (id: number, name: string, path: string) => ({ id, name, path, exists: true })
+const project = (id: number, name: string, path: string) => ({ id, name, path, exists: true, auto_dispatch: false })
 
 test('only projects with the same name are marked, with the shortest path that differs', () => {
   const found = marks([
