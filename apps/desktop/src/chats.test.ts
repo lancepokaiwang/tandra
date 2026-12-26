@@ -136,7 +136,8 @@ test('a chat whose tool is ended keeps its text and the reason, and can be opene
 
 test.each([
   ['what the user wrote comes back to the draft', 'user', { items: 0, draft: 'and the tests' }],
-  ['the instruction of a run is not offered again', 'start', { items: 1, draft: '' }],
+  ['the instruction of a run is not offered again', 'run', { items: 1, draft: '' }],
+  ['nor is that of a handover, which stays on the screen', 'start', { items: 1, draft: '' }],
 ] as const)('a tool is ended before it has reacted: %s', async (_, author, expected) => {
   mockIPC((command) => (command === 'chat_open' ? 1 : null))
   const chats = new Chats(1)
