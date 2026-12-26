@@ -3,8 +3,8 @@ mod common;
 use common::store_with_project;
 use rusqlite::Connection;
 use tandra_core::{
-    Agent, Dispatch, DispatchKind, DispatchStatus, Error, NewDispatch, NewHandoff, Status, Store,
-    TaskPatch,
+    Agent, Claimed, Dispatch, DispatchKind, DispatchStatus, Error, NewDispatch, NewHandoff,
+    Progress, Review, Status, Store, TaskPatch,
 };
 
 fn task(s: &Store, p: i64) -> i64 {
@@ -335,4 +335,433 @@ fn opens_a_database_without_dispatches() {
     old.execute("INSERT INTO projects (name, path, path_key) VALUES ('q', '/w/q', '/w/q')", [])
         .unwrap();
     assert!(!s.list_projects().unwrap()[1].auto_dispatch);
+}
+
+/// A dispatch that may start at once.
+fn queued(s: &Store, p: i64, task_id: i64, to: Agent, depends_on: &[i64]) -> Dispatch {
+    let new = NewDispatch { task_id, from: Agent::ClaudeCode, to, depends_on: depends_on.to_vec() };
+    let d = s.dispatch_task(p, new).unwrap();
+    s.allow_dispatch(p, d.id).unwrap()
+}
+
+fn claim(s: &Store) -> Option<Claimed> {
+    s.claim_dispatch("a").unwrap()
+}
+
+fn claimed(s: &Store) -> Dispatch {
+    claim(s).expect("nothing to claim").dispatch
+}
+
+fn report(s: &Store, id: i64, progress: Progress) -> Dispatch {
+    s.report_dispatch(id, "a", progress).unwrap().expect("not the owner")
+}
+
+fn set_task(s: &Store, p: i64, task_id: i64, state: Status) {
+    s.update_task(p, task_id, TaskPatch { status: Some(state), ..Default::default() }).unwrap();
+}
+
+fn task_state(s: &Store, p: i64, task_id: i64) -> (Status, Option<Agent>) {
+    let tasks = s.list_tasks(p, true).unwrap();
+    let task = tasks.into_iter().find(|t| t.id == task_id).unwrap();
+    (task.status, task.assignee)
+}
+
+/// Claims the next work, completes its task and lets the turn rest.
+fn finish_next(s: &Store, p: i64) -> Dispatch {
+    let work = claimed(s);
+    assert_eq!(work.kind, DispatchKind::Work);
+    set_task(s, p, work.task_id, Status::Done);
+    report(s, work.id, Progress::Rested)
+}
+
+/// Finished work of codex on a new task, and its queued review.
+fn finished_work(s: &Store, p: i64) -> (Dispatch, Dispatch) {
+    let t = task(s, p);
+    queued(s, p, t, Agent::Codex, &[]);
+    let work = finish_next(s, p);
+    (work, latest(s, p, t).unwrap())
+}
+
+fn verdict(review: &Dispatch, accept: bool, note: &str) -> Review {
+    Review { dispatch_id: review.id, from: review.to, accept, note: note.into() }
+}
+
+fn failure() -> Progress {
+    Progress::Failed { reason: "stopped".into() }
+}
+
+#[test]
+fn one_at_a_time_for_each_agent() {
+    let (s, p) = store_with_project();
+    let other = s.add_project("q", "/w/q").unwrap().id;
+    let title = s.create_task(p, "first", "", None).unwrap().id;
+    let first = queued(&s, p, title, Agent::Codex, &[]);
+    let second = queued(&s, other, task(&s, other), Agent::Codex, &[]);
+    let third = queued(&s, p, task(&s, p), Agent::ClaudeCode, &[]);
+
+    let got = claim(&s).unwrap();
+    assert_eq!((got.dispatch.id, got.title.as_str()), (first.id, "first"));
+    assert_eq!((got.dispatch.status, got.dispatch.attempts), (DispatchStatus::Running, 1));
+    assert_eq!(claimed(&s).id, third.id);
+    assert_eq!(claim(&s), None);
+
+    // Waiting for the user still occupies the agent.
+    report(&s, first.id, Progress::Asking);
+    assert_eq!(claim(&s), None);
+    report(&s, first.id, failure());
+    assert_eq!(claimed(&s).id, second.id);
+}
+
+#[test]
+fn two_windows_never_claim_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(dir.path()).unwrap();
+    let p = s.add_project("p", "/w/p").unwrap().id;
+    for _ in 0..20 {
+        let d = queued(&s, p, task(&s, p), Agent::Codex, &[]);
+        let barrier = std::sync::Barrier::new(2);
+        let got: Vec<Claimed> = std::thread::scope(|scope| {
+            let windows: Vec<_> = ["a", "b"]
+                .into_iter()
+                .map(|runner| {
+                    let (dir, barrier) = (dir.path(), &barrier);
+                    scope.spawn(move || {
+                        let window = Store::open(dir).unwrap();
+                        barrier.wait();
+                        window.claim_dispatch(runner).unwrap()
+                    })
+                })
+                .collect();
+            windows.into_iter().filter_map(|w| w.join().unwrap()).collect()
+        });
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].dispatch.id, d.id);
+        s.interrupt_stale(-1).unwrap();
+        s.cancel_dispatch(p, d.id).unwrap();
+    }
+}
+
+#[test]
+fn a_blocked_one_does_not_hold_up_the_rest() {
+    let (s, p) = store_with_project();
+    let needed = task(&s, p);
+    queued(&s, p, task(&s, p), Agent::Codex, &[needed]);
+    let free = queued(&s, p, task(&s, p), Agent::Codex, &[]);
+    assert_eq!(claimed(&s).id, free.id);
+}
+
+#[test]
+fn waits_until_the_dependency_is_accepted() {
+    let (s, p) = store_with_project();
+    let needed = task(&s, p);
+    queued(&s, p, needed, Agent::Codex, &[]);
+    let after = queued(&s, p, task(&s, p), Agent::Antigravity, &[needed]);
+    finish_next(&s, p);
+
+    // The review goes to the dispatcher, the dependent one still waits.
+    let review = claimed(&s);
+    assert_eq!(review.kind, DispatchKind::Review);
+    assert_eq!(claim(&s), None);
+    s.review_dispatch(p, verdict(&review, true, "")).unwrap();
+    assert_eq!(claimed(&s).id, after.id);
+
+    // A task that was never dispatched only has to be done.
+    let by_hand = task(&s, p);
+    let later = queued(&s, p, task(&s, p), Agent::Codex, &[by_hand]);
+    assert_eq!(claim(&s), None);
+    set_task(&s, p, by_hand, Status::Done);
+    assert_eq!(claimed(&s).id, later.id);
+}
+
+#[test]
+fn only_the_latest_work_of_a_dependency_counts() {
+    let (s, p) = store_with_project();
+    let (work, review) = finished_work(&s, p);
+    s.accept_dispatch(p, work.id).unwrap();
+    assert_eq!(latest(&s, p, work.task_id).unwrap().id, review.id);
+
+    // Newer work of the same task has no result yet.
+    set_task(&s, p, work.task_id, Status::Todo);
+    let again = dispatch(&s, p, work.task_id, &[]).unwrap();
+    set_task(&s, p, work.task_id, Status::Done);
+    let after = queued(&s, p, task(&s, p), Agent::Antigravity, &[work.task_id]);
+    assert_eq!(claim(&s), None);
+    // Once it is cancelled, the accepted work counts again.
+    s.cancel_dispatch(p, again.id).unwrap();
+    assert_eq!(claimed(&s).id, after.id);
+}
+
+#[test]
+fn leaves_tasks_alone_that_somebody_has_begun() {
+    let (s, p) = store_with_project();
+    let t = task(&s, p);
+    let d = queued(&s, p, t, Agent::Codex, &[]);
+    for state in [Status::InProgress, Status::Waiting] {
+        set_task(&s, p, t, state);
+        assert_eq!(claim(&s), None);
+        assert_eq!(status(&s, p, t), DispatchStatus::Queued);
+    }
+    set_task(&s, p, t, Status::Done);
+    assert_eq!(claim(&s), None);
+    let cancelled = latest(&s, p, t).unwrap();
+    assert_eq!((cancelled.id, cancelled.status), (d.id, DispatchStatus::Cancelled));
+    assert!(cancelled.reason.is_some());
+}
+
+#[test]
+fn rested_decides_by_the_task() {
+    let (s, p) = store_with_project();
+    let t = task(&s, p);
+    let d = queued(&s, p, t, Agent::Codex, &[]);
+    claimed(&s);
+    set_task(&s, p, t, Status::InProgress);
+    assert_eq!(report(&s, d.id, Progress::Rested).status, DispatchStatus::Waiting);
+    assert_eq!(report(&s, d.id, Progress::Working).status, DispatchStatus::Running);
+    assert_eq!(report(&s, d.id, Progress::Asking).status, DispatchStatus::Waiting);
+    set_task(&s, p, t, Status::Done);
+    assert_eq!(report(&s, d.id, Progress::Rested).status, DispatchStatus::Finished);
+}
+
+#[test]
+fn a_repeated_report_changes_nothing() {
+    let (_dir, s, raw, p) = store_with_raw_access();
+    let d = queued(&s, p, task(&s, p), Agent::Codex, &[]);
+    claimed(&s);
+    for progress in [Progress::Working, Progress::Asking, Progress::Rested] {
+        report(&s, d.id, progress.clone());
+        raw.execute("UPDATE dispatches SET updated_at = 'before'", []).unwrap();
+        assert_eq!(report(&s, d.id, progress).updated_at, "before");
+    }
+}
+
+#[test]
+fn finishing_asks_the_dispatcher_once() {
+    let (_dir, s, raw, p) = store_with_raw_access();
+    let (work, review) = finished_work(&s, p);
+    assert_eq!(work.status, DispatchStatus::Finished);
+    assert_eq!((review.kind, review.work_id), (DispatchKind::Review, Some(work.id)));
+    assert_eq!((review.from, review.to), (Agent::Codex, Agent::ClaudeCode));
+    assert_eq!((review.status, review.attempts), (DispatchStatus::Queued, 0));
+    assert_eq!(review.task_id, work.task_id);
+
+    assert_eq!(s.report_dispatch(work.id, "a", Progress::Rested).unwrap(), None);
+    let count: i64 = raw
+        .query_row("SELECT count(*) FROM dispatches WHERE kind = 'review'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn review_accepts_or_returns() {
+    let (s, p) = store_with_project();
+    let (work, review) = finished_work(&s, p);
+    // Not running yet.
+    assert_invalid(s.review_dispatch(p, verdict(&review, true, "")));
+    let review = claimed(&s);
+    let stranger = Review { from: Agent::Antigravity, ..verdict(&review, true, "") };
+    assert_invalid(s.review_dispatch(p, stranger));
+    assert_invalid(s.review_dispatch(p, verdict(&review, false, " ")));
+    // Work is not something that can be reviewed.
+    assert_invalid(s.review_dispatch(p, verdict(&work, true, "")));
+
+    let returned = s.review_dispatch(p, verdict(&review, false, "add a test")).unwrap();
+    assert_eq!((returned.status, returned.accepted), (DispatchStatus::Running, Some(false)));
+    assert_eq!(task_state(&s, p, work.task_id), (Status::Todo, Some(Agent::Codex)));
+    let listed = s.list_tasks_with_handoff(p, true).unwrap().remove(0);
+    let handoff = listed.latest_handoff.unwrap();
+    assert_eq!((handoff.from, handoff.to), (Agent::ClaudeCode, Some(Agent::Codex)));
+    assert_eq!(handoff.next, "add a test");
+    assert_invalid(s.review_dispatch(p, verdict(&review, true, "")));
+    assert_invalid(s.accept_dispatch(p, work.id));
+
+    // The review ends with its turn, and nothing starts the work again.
+    assert_eq!(report(&s, review.id, Progress::Rested).status, DispatchStatus::Finished);
+    assert_eq!(claim(&s), None);
+    assert_eq!(latest(&s, p, work.task_id).unwrap().id, review.id);
+
+    let (work, _) = finished_work(&s, p);
+    let review = claimed(&s);
+    assert_eq!(report(&s, review.id, Progress::Rested).status, DispatchStatus::Waiting);
+    let accepted = s.review_dispatch(p, verdict(&review, true, "")).unwrap();
+    assert_eq!(accepted.accepted, Some(true));
+    assert_eq!(task_state(&s, p, work.task_id).0, Status::Done);
+    // The result is on the work too.
+    assert_invalid(s.accept_dispatch(p, work.id));
+}
+
+#[test]
+fn the_user_can_accept() {
+    let (s, p) = store_with_project();
+    let (work, review) = finished_work(&s, p);
+    assert_invalid(s.accept_dispatch(p, review.id));
+    let other = s.add_project("q", "/w/q").unwrap().id;
+    assert_invalid(s.accept_dispatch(other, work.id));
+
+    let accepted = s.accept_dispatch(p, work.id).unwrap();
+    assert_eq!((accepted.id, accepted.accepted), (work.id, Some(true)));
+    let review = latest(&s, p, work.task_id).unwrap();
+    assert_eq!((review.status, review.accepted), (DispatchStatus::Cancelled, Some(true)));
+    assert_eq!(claim(&s), None);
+    assert_invalid(s.accept_dispatch(p, work.id));
+
+    // A failed review.
+    let (work, _) = finished_work(&s, p);
+    let review = claimed(&s);
+    report(&s, review.id, failure());
+    s.accept_dispatch(p, work.id).unwrap();
+    assert_eq!(status(&s, p, work.task_id), DispatchStatus::Cancelled);
+    assert_invalid(s.retry_dispatch(p, review.id));
+
+    // A running one goes on, but can no longer change the result.
+    let (work, _) = finished_work(&s, p);
+    let review = claimed(&s);
+    s.accept_dispatch(p, work.id).unwrap();
+    assert_eq!(status(&s, p, work.task_id), DispatchStatus::Running);
+    assert_invalid(s.review_dispatch(p, verdict(&review, false, "no")));
+    assert_eq!(task_state(&s, p, work.task_id).0, Status::Done);
+    assert_eq!(report(&s, review.id, Progress::Rested).status, DispatchStatus::Finished);
+}
+
+#[test]
+fn only_finished_work_can_be_accepted() {
+    let (s, p) = store_with_project();
+    let d = queued(&s, p, task(&s, p), Agent::Codex, &[]);
+    assert_invalid(s.accept_dispatch(p, d.id));
+    claimed(&s);
+    assert_invalid(s.accept_dispatch(p, d.id));
+}
+
+#[test]
+fn retry_starts_again() {
+    let (s, p) = store_with_project();
+    let t = task(&s, p);
+    let d = queued(&s, p, t, Agent::Codex, &[]);
+    assert_invalid(s.retry_dispatch(p, d.id));
+    claimed(&s);
+    assert_invalid(s.retry_dispatch(p, d.id));
+    set_task(&s, p, t, Status::InProgress);
+    let failed = report(&s, d.id, failure());
+    assert_eq!(
+        (failed.status, failed.reason.as_deref()),
+        (DispatchStatus::Failed, Some("stopped"))
+    );
+
+    let again = s.retry_dispatch(p, d.id).unwrap();
+    assert_eq!((again.status, again.attempts), (DispatchStatus::Queued, 1));
+    assert_eq!(again.reason.as_deref(), Some("stopped"));
+    assert_eq!(task_state(&s, p, t).0, Status::Todo);
+    let second = claimed(&s);
+    assert_eq!((second.id, second.attempts, second.reason), (d.id, 2, None));
+
+    set_task(&s, p, t, Status::Waiting);
+    s.interrupt_runner("a").unwrap();
+    assert_eq!(status(&s, p, t), DispatchStatus::Interrupted);
+    assert_eq!(s.retry_dispatch(p, d.id).unwrap().status, DispatchStatus::Queued);
+    assert_eq!(task_state(&s, p, t).0, Status::Todo);
+
+    s.cancel_dispatch(p, d.id).unwrap();
+    assert_invalid(s.retry_dispatch(p, d.id));
+}
+
+#[test]
+fn retry_refuses_what_has_moved_on() {
+    let (s, p) = store_with_project();
+    let t = task(&s, p);
+    let first = queued(&s, p, t, Agent::Codex, &[]);
+    claimed(&s);
+    report(&s, first.id, failure());
+
+    // The task is done.
+    set_task(&s, p, t, Status::Done);
+    assert_invalid(s.retry_dispatch(p, first.id));
+    set_task(&s, p, t, Status::Todo);
+
+    // Another active one, then a newer one that has ended.
+    let second = dispatch(&s, p, t, &[]).unwrap();
+    assert_invalid(s.retry_dispatch(p, first.id));
+    s.cancel_dispatch(p, second.id).unwrap();
+    assert_invalid(s.retry_dispatch(p, first.id));
+
+    // The project is full.
+    let t = task(&s, p);
+    let full = queued(&s, p, t, Agent::Codex, &[]);
+    claimed(&s);
+    report(&s, full.id, failure());
+    for _ in 0..20 {
+        dispatch(&s, p, task(&s, p), &[]).unwrap();
+    }
+    assert_invalid(s.retry_dispatch(p, full.id));
+}
+
+#[test]
+fn retrying_a_review_leaves_the_task_done() {
+    let (s, p) = store_with_project();
+    let (work, _) = finished_work(&s, p);
+    let review = claimed(&s);
+    report(&s, review.id, failure());
+    assert_eq!(s.retry_dispatch(p, review.id).unwrap().status, DispatchStatus::Queued);
+    assert_eq!(task_state(&s, p, work.task_id).0, Status::Done);
+    assert_eq!(claimed(&s).attempts, 2);
+
+    // Once it has given its result, there is nothing to retry.
+    s.review_dispatch(p, verdict(&review, false, "no")).unwrap();
+    report(&s, review.id, failure());
+    assert_invalid(s.retry_dispatch(p, review.id));
+}
+
+#[test]
+fn a_lost_runner_cannot_report() {
+    let (s, p) = store_with_project();
+    let t = task(&s, p);
+    let d = queued(&s, p, t, Agent::Codex, &[]);
+    claimed(&s);
+    assert_eq!(s.interrupt_stale(-1).unwrap(), 1);
+    set_task(&s, p, t, Status::Done);
+    assert_eq!(s.report_dispatch(d.id, "a", Progress::Rested).unwrap(), None);
+    assert_eq!(status(&s, p, t), DispatchStatus::Interrupted);
+
+    set_task(&s, p, t, Status::Todo);
+    s.retry_dispatch(p, d.id).unwrap();
+    s.claim_dispatch("b").unwrap().unwrap();
+    for progress in [Progress::Asking, Progress::Rested, failure()] {
+        assert_eq!(s.report_dispatch(d.id, "a", progress).unwrap(), None);
+    }
+    assert_eq!(status(&s, p, t), DispatchStatus::Running);
+}
+
+#[test]
+fn only_own_runs_are_interrupted() {
+    let (_dir, s, raw, p) = store_with_raw_access();
+    let (a, b) = (task(&s, p), task(&s, p));
+    queued(&s, p, a, Agent::Codex, &[]);
+    queued(&s, p, b, Agent::ClaudeCode, &[]);
+    s.claim_dispatch("a").unwrap().unwrap();
+    s.claim_dispatch("b").unwrap().unwrap();
+
+    // Only a beat keeps a run from going stale.
+    raw.execute("UPDATE dispatches SET seen_at = '2026-01-01T00:00:00.000Z'", []).unwrap();
+    s.beat("b").unwrap();
+    s.beat("a").unwrap();
+    assert_eq!(s.interrupt_stale(60).unwrap(), 0);
+    raw.execute("UPDATE dispatches SET seen_at = '2026-01-01T00:00:00.000Z'", []).unwrap();
+    s.beat("b").unwrap();
+    assert_eq!(s.interrupt_stale(60).unwrap(), 1);
+    assert_eq!(status(&s, p, a), DispatchStatus::Interrupted);
+    assert_eq!(status(&s, p, b), DispatchStatus::Running);
+
+    assert_eq!(s.interrupt_runner("a").unwrap(), 0);
+    assert_eq!(s.interrupt_runner("b").unwrap(), 1);
+}
+
+#[test]
+fn progress_and_claims_as_json() {
+    let failed: Progress = serde_json::from_str(r#"{"state":"failed","reason":"r"}"#).unwrap();
+    assert_eq!(failed, Progress::Failed { reason: "r".into() });
+    let rested: Progress = serde_json::from_str(r#"{"state":"rested"}"#).unwrap();
+    assert_eq!(rested, Progress::Rested);
+
+    let (s, p) = store_with_project();
+    queued(&s, p, task(&s, p), Agent::Codex, &[]);
+    let json = serde_json::to_value(claim(&s).unwrap()).unwrap();
+    assert_eq!((&json["title"], &json["status"]), (&"t".into(), &"running".into()));
 }

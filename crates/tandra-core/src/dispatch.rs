@@ -9,8 +9,9 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use crate::db::now;
-use crate::task::{find_task, text_enum};
-use crate::{Agent, Error, Result, Status, Store};
+use crate::record::insert_handoff;
+use crate::task::{find_task, patch_task, text_enum};
+use crate::{Agent, Error, NewHandoff, Result, Status, Store, TaskPatch};
 
 /// Active dispatches of one project. The limit stops agents that keep
 /// dispatching to each other.
@@ -19,6 +20,9 @@ const MAX_ACTIVE: i64 = 20;
 /// Matches the rows that are active: the statuses of the `dispatches_active`
 /// index, which allows one of them for each task.
 const IS_ACTIVE: &str = "status IN ('pending', 'queued', 'running', 'waiting')";
+
+/// Matches the rows that a runner owns. Each occupies its agent.
+const IS_RUNNING: &str = "status IN ('running', 'waiting')";
 
 text_enum!(DispatchStatus, "dispatch status", {
     Pending = "pending",
@@ -86,6 +90,41 @@ impl Dispatch {
     }
 }
 
+/// A dispatch that a runner has just taken on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Claimed {
+    #[serde(flatten)]
+    pub dispatch: Dispatch,
+    /// The title of its task.
+    pub title: String,
+}
+
+/// What the runner sees in the chat of a dispatch.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Progress {
+    Working,
+    /// A question waits for the user.
+    Asking,
+    /// The turn has ended.
+    Rested,
+    Failed {
+        reason: String,
+    },
+}
+
+/// The result of a review.
+#[derive(Debug, Clone)]
+pub struct Review {
+    /// The review, not the work that it checks.
+    pub dispatch_id: i64,
+    /// The reviewer, who must be the agent that dispatched the work.
+    pub from: Agent,
+    pub accept: bool,
+    /// What to change. Needed to return the work.
+    pub note: String,
+}
+
 impl Store {
     /// Asks for `new.to` to work on a `todo` task. It waits for the user's
     /// permission unless the project has automatic dispatch on.
@@ -99,28 +138,13 @@ impl Store {
                 task.status.as_str()
             )));
         }
-        let active: bool = tx.query_row(
-            &format!("SELECT EXISTS (SELECT 1 FROM dispatches WHERE task_id = ?1 AND {IS_ACTIVE})"),
-            [task.id],
-            |r| r.get(0),
-        )?;
-        if active {
+        if has_active_dispatch(&tx, task.id)? {
             return Err(Error::Invalid(format!(
                 "task {} is already dispatched; wait for it to end, or ask the user to cancel it",
                 task.id
             )));
         }
-        let active_in_project: i64 = tx.query_row(
-            &format!("SELECT count(*) FROM dispatches WHERE project_id = ?1 AND {IS_ACTIVE}"),
-            [project_id],
-            |r| r.get(0),
-        )?;
-        if active_in_project >= MAX_ACTIVE {
-            return Err(Error::Invalid(format!(
-                "this project already has {MAX_ACTIVE} active dispatches; \
-                 wait for one to end, or ask the user to cancel one"
-            )));
-        }
+        require_room(&tx, project_id)?;
 
         let mut depends_on = new.depends_on;
         depends_on.sort_unstable();
@@ -220,6 +244,276 @@ impl Store {
         Ok(dispatch)
     }
 
+    /// Starts the oldest queued dispatch that can start now. An agent runs one
+    /// at a time, in any project.
+    pub fn claim_dispatch(&self, runner: &str) -> Result<Option<Claimed>> {
+        let tx = self.write_tx()?;
+        let queued: Vec<Dispatch> = tx
+            .prepare("SELECT * FROM dispatches WHERE status = ?1 ORDER BY id")?
+            .query_map([DispatchStatus::Queued], Dispatch::from_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut claimed = None;
+        for next in queued {
+            // The task may have changed since it was dispatched. A review
+            // checks a task that is done, so these rules are only for work.
+            let task = find_task(&tx, next.project_id, next.task_id)?;
+            if next.kind == DispatchKind::Work {
+                if task.status == Status::Done {
+                    tx.execute(
+                        "UPDATE dispatches SET status = ?1, reason = ?2, updated_at = ?3
+                         WHERE id = ?4",
+                        params![
+                            DispatchStatus::Cancelled,
+                            "the task was done before it could start",
+                            now(&tx)?,
+                            next.id
+                        ],
+                    )?;
+                    continue;
+                }
+                if task.status != Status::Todo || !dependencies_met(&tx, next.id)? {
+                    continue;
+                }
+            }
+            if is_busy(&tx, next.to)? {
+                continue;
+            }
+            tx.execute(
+                "UPDATE dispatches
+                 SET status = ?1, runner = ?2, seen_at = ?3, updated_at = ?3,
+                     attempts = attempts + 1, reason = NULL
+                 WHERE id = ?4",
+                params![DispatchStatus::Running, runner, now(&tx)?, next.id],
+            )?;
+            let dispatch = find_dispatch(&tx, next.project_id, next.id)?;
+            claimed = Some(Claimed { dispatch, title: task.title });
+            break;
+        }
+        tx.commit()?;
+        Ok(claimed)
+    }
+
+    /// Records what happens in the chat of a running dispatch. Repeating a
+    /// report changes nothing.
+    ///
+    /// Returns `None` if this runner no longer owns the dispatch.
+    pub fn report_dispatch(
+        &self,
+        id: i64,
+        runner: &str,
+        progress: Progress,
+    ) -> Result<Option<Dispatch>> {
+        let tx = self.write_tx()?;
+        let owned = format!("id = ?1 AND runner = ?2 AND {IS_RUNNING}");
+        let Some(old) = tx
+            .query_row(
+                &format!("SELECT * FROM dispatches WHERE {owned}"),
+                params![id, runner],
+                Dispatch::from_row,
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let (status, reason) = match progress {
+            Progress::Working => (DispatchStatus::Running, old.reason.clone()),
+            Progress::Asking => (DispatchStatus::Waiting, old.reason.clone()),
+            Progress::Failed { reason } => (DispatchStatus::Failed, Some(reason)),
+            Progress::Rested if has_result(&tx, &old)? => {
+                (DispatchStatus::Finished, old.reason.clone())
+            }
+            Progress::Rested => (DispatchStatus::Waiting, old.reason.clone()),
+        };
+        if (status, &reason) != (old.status, &old.reason) {
+            let at = now(&tx)?;
+            tx.execute(
+                &format!(
+                    "UPDATE dispatches SET status = ?3, reason = ?4, updated_at = ?5 WHERE {owned}"
+                ),
+                params![id, runner, status, reason, at],
+            )?;
+            if status == DispatchStatus::Finished && old.kind == DispatchKind::Work {
+                // The permission for the work covers its review.
+                tx.execute(
+                    "INSERT INTO dispatches
+                     (project_id, task_id, kind, work_id, from_agent, to_agent, status,
+                      created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                    params![
+                        old.project_id,
+                        old.task_id,
+                        DispatchKind::Review,
+                        old.id,
+                        old.to,
+                        old.from,
+                        DispatchStatus::Queued,
+                        at
+                    ],
+                )?;
+            }
+        }
+        let dispatch = find_dispatch(&tx, old.project_id, id)?;
+        tx.commit()?;
+        Ok(Some(dispatch))
+    }
+
+    /// Records the result of a running review. Returning the work hands its
+    /// task back to the agent that did it, but does not dispatch it again.
+    pub fn review_dispatch(&self, project_id: i64, review: Review) -> Result<Dispatch> {
+        let tx = self.write_tx()?;
+        let row = find_dispatch(&tx, project_id, review.dispatch_id)?;
+        let Some(work_id) = row.work_id else {
+            return Err(Error::Invalid(format!("dispatch {} is not a review", row.id)));
+        };
+        if !matches!(row.status, DispatchStatus::Running | DispatchStatus::Waiting) {
+            return Err(Error::Invalid(format!(
+                "review {} is {}; only a running review can give a result",
+                row.id,
+                row.status.as_str()
+            )));
+        }
+        if review.from != row.to {
+            return Err(Error::Invalid(format!(
+                "review {} is for {}, not {}",
+                row.id,
+                row.to.as_str(),
+                review.from.as_str()
+            )));
+        }
+        let work = find_dispatch(&tx, project_id, work_id)?;
+        if work.accepted.is_some() {
+            return Err(Error::Invalid(format!(
+                "review {} already has a result; there is nothing more to do",
+                row.id
+            )));
+        }
+        if !review.accept {
+            if review.note.trim().is_empty() {
+                return Err(Error::Invalid("say in `note` what to change".into()));
+            }
+            let handoff = NewHandoff {
+                task_id: work.task_id,
+                from: review.from,
+                to: Some(work.to),
+                done: String::new(),
+                next: review.note,
+                request: None,
+            };
+            insert_handoff(&tx, project_id, handoff)?;
+        }
+        set_accepted(&tx, work.id, review.accept)?;
+        let row = find_dispatch(&tx, project_id, row.id)?;
+        tx.commit()?;
+        Ok(row)
+    }
+
+    /// The user accepts finished work that has no result yet, so that a review
+    /// that fails or waits cannot hold up the tasks that depend on it.
+    pub fn accept_dispatch(&self, project_id: i64, work_id: i64) -> Result<Dispatch> {
+        use DispatchStatus::{Cancelled, Failed, Finished, Interrupted, Pending, Queued};
+        let tx = self.write_tx()?;
+        let work = find_dispatch(&tx, project_id, work_id)?;
+        if work.kind != DispatchKind::Work || work.status != Finished || work.accepted.is_some() {
+            return Err(Error::Invalid(format!(
+                "dispatch {work_id} is not finished work that waits for a result"
+            )));
+        }
+        set_accepted(&tx, work.id, true)?;
+        // A review that is running goes on until its turn ends.
+        tx.execute(
+            "UPDATE dispatches SET status = ?1 WHERE work_id = ?2 AND status IN (?3, ?4, ?5, ?6)",
+            params![Cancelled, work.id, Pending, Queued, Failed, Interrupted],
+        )?;
+        let work = find_dispatch(&tx, project_id, work_id)?;
+        tx.commit()?;
+        Ok(work)
+    }
+
+    /// Queues a failed or interrupted dispatch again. The task of work goes
+    /// back to `todo`.
+    pub fn retry_dispatch(&self, project_id: i64, id: i64) -> Result<Dispatch> {
+        let tx = self.write_tx()?;
+        let old = find_dispatch(&tx, project_id, id)?;
+        if !matches!(old.status, DispatchStatus::Failed | DispatchStatus::Interrupted) {
+            return Err(Error::Invalid(format!(
+                "dispatch {id} is {}; only a failed or interrupted one can be retried",
+                old.status.as_str()
+            )));
+        }
+        let task = find_task(&tx, project_id, old.task_id)?;
+        if has_active_dispatch(&tx, task.id)? {
+            return Err(Error::Invalid(format!("task {} is already dispatched", task.id)));
+        }
+        let newer: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM dispatches WHERE task_id = ?1 AND kind = ?2 AND id > ?3)",
+            params![task.id, DispatchKind::Work, id],
+            |r| r.get(0),
+        )?;
+        if newer {
+            return Err(Error::Invalid(format!("task {} was dispatched again since", task.id)));
+        }
+        match old.work_id {
+            Some(work_id) => {
+                if find_dispatch(&tx, project_id, work_id)?.accepted.is_some() {
+                    return Err(Error::Invalid(format!("review {id} already has a result")));
+                }
+            }
+            None if task.status == Status::Done => {
+                return Err(Error::Invalid(format!("task {} is already done", task.id)));
+            }
+            None => {}
+        }
+        require_room(&tx, project_id)?;
+        if old.kind == DispatchKind::Work {
+            let patch = TaskPatch { status: Some(Status::Todo), ..Default::default() };
+            patch_task(&tx, project_id, task.id, patch)?;
+        }
+        tx.execute(
+            "UPDATE dispatches SET status = ?1, updated_at = ?2 WHERE id = ?3",
+            params![DispatchStatus::Queued, now(&tx)?, id],
+        )?;
+        let dispatch = find_dispatch(&tx, project_id, id)?;
+        tx.commit()?;
+        Ok(dispatch)
+    }
+
+    /// Shows that the runner still looks after its dispatches.
+    pub fn beat(&self, runner: &str) -> Result<()> {
+        self.conn.execute(
+            &format!("UPDATE dispatches SET seen_at = ?1 WHERE runner = ?2 AND {IS_RUNNING}"),
+            params![now(&self.conn)?, runner],
+        )?;
+        Ok(())
+    }
+
+    /// Interrupts the running dispatches whose runner has not been heard of for
+    /// `seconds`. Returns how many.
+    pub fn interrupt_stale(&self, seconds: i64) -> Result<usize> {
+        Ok(self.conn.execute(
+            &format!(
+                "UPDATE dispatches SET status = ?1, updated_at = ?2
+                 WHERE {IS_RUNNING} AND seen_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?3)"
+            ),
+            params![
+                DispatchStatus::Interrupted,
+                now(&self.conn)?,
+                format!("{:+} seconds", -seconds)
+            ],
+        )?)
+    }
+
+    /// Interrupts every running dispatch of one runner, which has lost its
+    /// chats. Returns how many.
+    pub fn interrupt_runner(&self, runner: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            &format!(
+                "UPDATE dispatches SET status = ?1, updated_at = ?2
+                 WHERE runner = ?3 AND {IS_RUNNING}"
+            ),
+            params![DispatchStatus::Interrupted, now(&self.conn)?, runner],
+        )?)
+    }
+
     /// For each dispatched task of the project, its latest work, or the review
     /// of that work if there is one.
     pub(crate) fn latest_dispatches(&self, project_id: i64) -> Result<HashMap<i64, Dispatch>> {
@@ -281,4 +575,72 @@ fn auto_dispatch(conn: &Connection, project_id: i64) -> Result<bool> {
     Ok(conn.query_row("SELECT auto_dispatch FROM projects WHERE id = ?1", [project_id], |r| {
         r.get(0)
     })?)
+}
+
+fn has_active_dispatch(conn: &Connection, task_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        &format!("SELECT EXISTS (SELECT 1 FROM dispatches WHERE task_id = ?1 AND {IS_ACTIVE})"),
+        [task_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Refuses one more active dispatch in a project that has its limit.
+fn require_room(conn: &Connection, project_id: i64) -> Result<()> {
+    let active: i64 = conn.query_row(
+        &format!("SELECT count(*) FROM dispatches WHERE project_id = ?1 AND {IS_ACTIVE}"),
+        [project_id],
+        |r| r.get(0),
+    )?;
+    if active >= MAX_ACTIVE {
+        return Err(Error::Invalid(format!(
+            "this project already has {MAX_ACTIVE} active dispatches; \
+             wait for one to end, or ask the user to cancel one"
+        )));
+    }
+    Ok(())
+}
+
+fn is_busy(conn: &Connection, agent: Agent) -> Result<bool> {
+    Ok(conn.query_row(
+        &format!("SELECT EXISTS (SELECT 1 FROM dispatches WHERE to_agent = ?1 AND {IS_RUNNING})"),
+        [agent],
+        |r| r.get(0),
+    )?)
+}
+
+/// Whether every task that the dispatch depends on is done, and its latest work
+/// that was not cancelled, if it was ever dispatched, is accepted.
+fn dependencies_met(conn: &Connection, dispatch_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT NOT EXISTS (
+             SELECT 1 FROM dispatch_dependencies AS needed
+             JOIN tasks ON tasks.id = needed.task_id
+             WHERE needed.dispatch_id = ?1 AND (tasks.status <> ?2 OR 0 = (
+                 SELECT coalesce(accepted, 0) FROM dispatches
+                 WHERE project_id = tasks.project_id AND task_id = tasks.id
+                       AND kind = ?3 AND status <> ?4
+                 ORDER BY id DESC LIMIT 1
+             ))
+         )",
+        params![dispatch_id, Status::Done, DispatchKind::Work, DispatchStatus::Cancelled],
+        |r| r.get(0),
+    )?)
+}
+
+/// Whether a turn that ends now has done what the dispatch asks for.
+fn has_result(conn: &Connection, dispatch: &Dispatch) -> Result<bool> {
+    Ok(match dispatch.work_id {
+        None => find_task(conn, dispatch.project_id, dispatch.task_id)?.status == Status::Done,
+        Some(work_id) => find_dispatch(conn, dispatch.project_id, work_id)?.accepted.is_some(),
+    })
+}
+
+/// Writes the result on the work and on its review.
+fn set_accepted(conn: &Connection, work_id: i64, accepted: bool) -> Result<()> {
+    conn.execute(
+        "UPDATE dispatches SET accepted = ?1, updated_at = ?2 WHERE id = ?3 OR work_id = ?3",
+        params![accepted, now(conn)?, work_id],
+    )?;
+    Ok(())
 }

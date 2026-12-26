@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use rusqlite::{Row, params};
+use rusqlite::{Connection, Row, params};
 use serde::Serialize;
 
 use crate::db::now;
@@ -93,27 +93,10 @@ impl Store {
     /// Records a handoff. With a target agent, the task is also assigned to
     /// that agent and goes back to `todo`.
     pub fn add_handoff(&self, project_id: i64, h: NewHandoff) -> Result<Handoff> {
-        if h.done.trim().is_empty() && h.next.trim().is_empty() {
-            return Err(Error::Invalid("handoff has no text in `done` or `next`".into()));
-        }
-        let request = h.request.map(|code| code.trim().to_owned()).filter(|code| !code.is_empty());
         let tx = self.write_tx()?;
-        find_task(&tx, project_id, h.task_id)?;
-        let at = now(&tx)?;
-        tx.execute(
-            "INSERT INTO handoffs (project_id, task_id, from_agent, to_agent, done, next, at, request)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![project_id, h.task_id, h.from, h.to, h.done, h.next, at, request],
-        )?;
-        let id = tx.last_insert_rowid();
-        if h.to.is_some() {
-            let patch =
-                TaskPatch { status: Some(Status::Todo), assignee: h.to, ..Default::default() };
-            patch_task(&tx, project_id, h.task_id, patch)?;
-        }
+        let handoff = insert_handoff(&tx, project_id, h)?;
         tx.commit()?;
-        let NewHandoff { task_id, from, to, done, next, .. } = h;
-        Ok(Handoff { id, task_id, from, to, done, next, at, request })
+        Ok(handoff)
     }
 
     /// Newest task first. `context` only holds the project's latest handoffs,
@@ -174,4 +157,26 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         Ok(Context { project, tasks: self.list_tasks(project_id, false)?, handoffs, decisions })
     }
+}
+
+/// The work of [`Store::add_handoff`]. The caller owns the transaction.
+pub(crate) fn insert_handoff(conn: &Connection, project_id: i64, h: NewHandoff) -> Result<Handoff> {
+    if h.done.trim().is_empty() && h.next.trim().is_empty() {
+        return Err(Error::Invalid("handoff has no text in `done` or `next`".into()));
+    }
+    let request = h.request.map(|code| code.trim().to_owned()).filter(|code| !code.is_empty());
+    find_task(conn, project_id, h.task_id)?;
+    let at = now(conn)?;
+    conn.execute(
+        "INSERT INTO handoffs (project_id, task_id, from_agent, to_agent, done, next, at, request)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![project_id, h.task_id, h.from, h.to, h.done, h.next, at, request],
+    )?;
+    let id = conn.last_insert_rowid();
+    if h.to.is_some() {
+        let patch = TaskPatch { status: Some(Status::Todo), assignee: h.to, ..Default::default() };
+        patch_task(conn, project_id, h.task_id, patch)?;
+    }
+    let NewHandoff { task_id, from, to, done, next, .. } = h;
+    Ok(Handoff { id, task_id, from, to, done, next, at, request })
 }
