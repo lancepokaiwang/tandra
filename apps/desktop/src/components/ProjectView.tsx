@@ -103,14 +103,27 @@ export function ProjectView(props: {
       setChanged((n) => n + 1)
     }
   }
-  /** For the chat that is handing over, which says why nobody starts. */
+  /**
+   * For the chat that is handing over, which says why nobody starts. Says
+   * whether somebody does.
+   */
   const handOverFrom = async (key: string, task: Task, to: Subscription) => {
-    if (!(await handOver(task, to))) chats.report(key, t.dispatchBusy)
+    try {
+      if (await handOver(task, to)) return true
+      chats.report(key, t.dispatchBusy)
+    } catch (error) {
+      chats.report(key, error)
+    }
+    return false
   }
+  /** The dispatches whose command has not settled yet. */
+  const acting = useRef(new Set<number>())
   const act = async (task: Task, what: DispatchAct) => {
     const dispatch = task.latest_dispatch
     // Only the window that runs a dispatch can stop it or open its chat.
     if (!dispatch || what === 'stop' || what === 'open') return
+    if (acting.current.has(dispatch.id)) return
+    acting.current.add(dispatch.id)
     onError(undefined)
     const change = {
       allow: allowDispatch,
@@ -124,6 +137,8 @@ export function ProjectView(props: {
       await change(project.id, id)
     } catch (error) {
       onError(error)
+    } finally {
+      acting.current.delete(dispatch.id)
     }
     setChanged((n) => n + 1)
   }
@@ -170,9 +185,11 @@ export function ProjectView(props: {
   /** Without a task, nobody takes over. */
   const choose = (key: string, task?: Task) => {
     const offer = chats.takeOffer(key)
-    if (offer && task) {
-      handOverFrom(key, task, offer.to).catch((error) => chats.report(key, error))
-    }
+    if (!offer || !task) return
+    handOverFrom(key, task, offer.to).then((started) => {
+      // The user can choose again, unless there is a newer choice.
+      if (!started && !chats.state(key)?.offer) chats.offer(key, offer)
+    })
   }
   const now = useSyncExternalStore(chats.subscribe, chats.now)
   /** The programs in terminals that need an answer, as JSON. */

@@ -506,7 +506,7 @@ fn leaves_tasks_alone_that_somebody_has_begun() {
     assert_eq!(claim(&s), None);
     let cancelled = latest(&s, p, t).unwrap();
     assert_eq!((cancelled.id, cancelled.status), (d.id, DispatchStatus::Cancelled));
-    assert!(cancelled.reason.is_some());
+    assert_eq!(cancelled.reason.as_deref(), Some("done_before_start"));
 }
 
 #[test]
@@ -830,7 +830,7 @@ fn a_later_handoff_to_another_agent_wins() {
     assert_eq!(claimed(&s).id, next.id);
     let cancelled = latest(&s, p, t).unwrap();
     assert_eq!((cancelled.id, cancelled.status), (handed_over.id, DispatchStatus::Cancelled));
-    assert!(cancelled.reason.unwrap().contains("antigravity"));
+    assert_eq!(cancelled.reason.as_deref(), Some("handed_to:antigravity"));
 }
 
 #[test]

@@ -1,5 +1,5 @@
-import { useId, useState } from 'react'
-import type { Dispatch, Project, Task } from '../api'
+import { useId } from 'react'
+import type { Agent, Dispatch, Project, Task } from '../api'
 import { type Texts, useTexts } from '../i18n'
 
 export type DispatchAct = 'allow' | 'cancel' | 'stop' | 'retry' | 'accept' | 'open'
@@ -39,6 +39,18 @@ function actsFor(task: Task, d: Dispatch, here: boolean): DispatchAct[] {
   return acts
 }
 
+/** A run that was cancelled before it began. The core does not count it. */
+const neverRan = (d: Dispatch) => d.kind === 'work' && d.status === 'cancelled' && d.attempts === 0
+
+/** The codes are translated. Other reasons are in the words of the tool or the core. */
+function reasonText(reason: string, t: Texts): string {
+  if (reason === 'stopped' || reason === 'closed' || reason === 'done_before_start') {
+    return t.reasons[reason]
+  }
+  const to = reason.startsWith('handed_to:') ? reason.slice('handed_to:'.length) : ''
+  return Object.hasOwn(t.agents, to) ? t.handedTo(t.agents[to as Agent]) : reason
+}
+
 export function DispatchView(props: {
   task: Task
   /** All of the project, to name the dependencies. */
@@ -49,8 +61,6 @@ export function DispatchView(props: {
 }) {
   const { task, tasks } = props
   const t = useTexts()
-  /** What was acted on. It stays locked until the tasks are loaded again. */
-  const [acted, setActed] = useState<Dispatch>()
   const d = task.latest_dispatch
   if (!d) return null
   // A review goes the other way: from the one who did the work to the one who asked for it.
@@ -58,11 +68,11 @@ export function DispatchView(props: {
   const dependencies = d.depends_on.map((id) => {
     const other = tasks.find((one) => one.id === id)
     const last = other?.latest_dispatch
-    const met = other?.status === 'done' && (!last || last.accepted === true)
+    const met = other?.status === 'done' && (!last || neverRan(last) || last.accepted === true)
     const name = other ? `#${id} ${other.title}` : `#${id}`
     return { id, text: met ? name : t.unmet(name) }
   })
-  const reason = d.reason === 'stopped' || d.reason === 'closed' ? t.reasons[d.reason] : d.reason
+  const reason = d.reason && reasonText(d.reason, t)
   const result =
     d.accepted === true
       ? t.passed
@@ -117,15 +127,7 @@ export function DispatchView(props: {
       {acts.length > 0 && (
         <div className="dispatch-acts">
           {acts.map((act) => (
-            <button
-              key={act}
-              disabled={acted === d}
-              onClick={() => {
-                // Opening the chat changes nothing, so nothing would unlock it.
-                if (act !== 'open') setActed(d)
-                props.onAct(act)
-              }}
-            >
+            <button key={act} onClick={() => props.onAct(act)}>
               {t.dispatchActs[act]}
             </button>
           ))}

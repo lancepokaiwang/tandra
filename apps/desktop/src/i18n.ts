@@ -36,7 +36,12 @@ const en = {
     interrupted: 'Interrupted',
     cancelled: 'Cancelled',
   },
-  reasons: { stopped: 'It was stopped.', closed: 'The chat was closed.' },
+  reasons: {
+    stopped: 'It was stopped.',
+    closed: 'The chat was closed.',
+    done_before_start: 'The task was done before it could start.',
+  },
+  handedTo: (agent: string) => `The task was handed to ${agent}.`,
   dispatchActs: {
     allow: 'Allow',
     cancel: 'Cancel',
@@ -396,7 +401,12 @@ const zhTW: Texts = {
     interrupted: '已中斷',
     cancelled: '已取消',
   },
-  reasons: { stopped: '已停止。', closed: '聊天已關閉。' },
+  reasons: {
+    stopped: '已停止。',
+    closed: '聊天已關閉。',
+    done_before_start: '任務在開始前就已經完成。',
+  },
+  handedTo: (agent) => `任務已交接給 ${agent}。`,
   dispatchActs: {
     allow: '允許',
     cancel: '取消',

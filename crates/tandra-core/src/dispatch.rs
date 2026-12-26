@@ -273,7 +273,7 @@ impl Store {
                         )?;
                         queue_review(&tx, &next, &at)?;
                     } else {
-                        cancel_unstarted(&tx, next.id, "the task was done before it could start")?;
+                        cancel_unstarted(&tx, next.id, "done_before_start")?;
                     }
                     continue;
                 }
@@ -285,7 +285,7 @@ impl Store {
             if next.kind == DispatchKind::Work
                 && let Some(other) = task.assignee.filter(|&agent| agent != next.to)
             {
-                let reason = format!("the task was handed to {}", other.as_str());
+                let reason = format!("handed_to:{}", other.as_str());
                 cancel_unstarted(&tx, next.id, &reason)?;
                 continue;
             }

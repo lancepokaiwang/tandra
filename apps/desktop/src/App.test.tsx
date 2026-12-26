@@ -1688,11 +1688,13 @@ test.each([
 })
 
 test('a dispatch says why it stopped, what it waits for and how often it has run', () => {
-  const shown = taskWith(dispatched({ status: 'failed', reason: 'stopped', attempts: 2, depends_on: [8, 9] }))
+  const shown = taskWith(dispatched({ status: 'failed', reason: 'stopped', attempts: 2, depends_on: [8, 9, 10] }))
   const tasks = [
     shown,
     taskWith(dispatched({ status: 'finished' }), { id: 8, title: 'Schema', status: 'done' }),
     taskWith(null, { id: 9, title: 'Docs', status: 'done' }),
+    // Cancelled before it ever ran, which the core does not count.
+    taskWith(dispatched({ status: 'cancelled' }), { id: 10, title: 'Icons', status: 'done' }),
   ]
   showDispatch(shown, { tasks })
   const text = screen.getByRole('region', { name: '派工' }).textContent
@@ -1701,6 +1703,8 @@ test('a dispatch says why it stopped, what it waits for and how often it has run
   expect(text).toContain('#8 Schema（未完成）')
   expect(text).toContain('#9 Docs')
   expect(text).not.toContain('#9 Docs（未完成）')
+  expect(text).toContain('#10 Icons')
+  expect(text).not.toContain('#10 Icons（未完成）')
 })
 
 test('other reasons are shown as they are, and the English page is in English', () => {
@@ -1710,6 +1714,17 @@ test('other reasons are shown as they are, and the English page is in English', 
   closed.unmount()
   showDispatch(taskWith(dispatched({ status: 'failed', reason: 'no such folder' })), { language: 'en' })
   expect(screen.getByText('no such folder')).toBeTruthy()
+})
+
+test.each([
+  ['done_before_start', '任務在開始前就已經完成。', 'The task was done before it could start.'],
+  ['handed_to:claude-code', '任務已交接給 Claude Code。', 'The task was handed to Claude Code.'],
+])('the reason %s of the core is translated', (reason, chinese, english) => {
+  for (const [language, text] of [['zh-TW', chinese], ['en', english]] as const) {
+    const view = showDispatch(taskWith(dispatched({ status: 'cancelled', reason })), { language })
+    expect(screen.getByText(text)).toBeTruthy()
+    view.unmount()
+  }
 })
 
 test('a review names the agent that reviews as the one who dispatched', () => {
@@ -1747,6 +1762,24 @@ test('allowing a dispatch asks once, also after two clicks, and loads the tasks 
   await waitFor(() => expect(dispatchPart().queryByRole('button', { name: '允許' })).toBeNull())
   expect(sent('dispatch_allow')).toEqual([{ projectId: 1, id: 40 }])
   expect(listedRow().textContent).toContain('排隊中')
+})
+
+test('an act is not sent again while it is still running, also after the tasks are loaded again', async () => {
+  await openDispatched(dispatched({ status: 'pending' }))
+  let fail = (_: Error) => {}
+  answers.dispatch_allow = () => new Promise((_, reject) => (fail = reject))
+  const allow = () => userEvent.click(dispatchPart().getByRole('button', { name: '允許' }))
+  await allow()
+  const loads = sent('project_tasks').length
+  fireEvent.focus(window)
+  await waitFor(() => expect(sent('project_tasks').length).toBeGreaterThan(loads))
+  await settle()
+  await allow()
+  expect(sent('dispatch_allow')).toHaveLength(1)
+  // Once it has settled, it can be tried again.
+  await act(async () => fail(new Error('database is locked')))
+  await allow()
+  expect(sent('dispatch_allow')).toHaveLength(2)
 })
 
 test('a refused act is shown with the other errors of the project', async () => {
@@ -1864,4 +1897,54 @@ test('a load that is asked for now is not skipped, and an older answer does not 
   await act(async () => answer[1]!('new'))
   await act(async () => answer[0]!('old'))
   expect(view.result.current.value).toBe('new')
+})
+
+test('a double click on a handover button starts one agent', async () => {
+  await openDispatched(dispatched())
+  answers.dispatch_cancel = () => dispatched({ status: 'cancelled' })
+  await userEvent.dblClick(handOverButton())
+  await waitFor(() => expect(sent('chat_open')).toHaveLength(1))
+  await settle()
+  expect(sent('chat_open')).toHaveLength(1)
+  expect(sent('dispatch_cancel')).toHaveLength(1)
+})
+
+/** Two handoffs that cannot be checked, one of a task with this dispatch. */
+const askWhich = async (latest: Dispatch) => {
+  answers.project_tasks = () => [taskWith(latest)]
+  await passingOn()
+  answers.project_tasks = () => [
+    taskWith(latest, { latest_handoff: passed(4) }),
+    taskWith(null, { id: 99, title: 'Other chat', latest_handoff: passed(5) }),
+  ]
+  await say({ type: 'idle', error: null })
+  await whichTask()
+}
+const chooseFirst = async () =>
+  userEvent.click(within(await whichTask()).getByRole('button', { name: /Fix it/ }))
+
+test('a choice of a task with a running dispatch starts nobody, and can be made again', async () => {
+  await askWhich(dispatched({ status: 'running' }))
+  await chooseFirst()
+  expect((await screen.findByRole('alert')).textContent).toContain('不能交接')
+  expect(sent('chat_open')).toHaveLength(1)
+  answers.project_tasks = () => [taskWith(dispatched({ status: 'finished' }))]
+  await chooseFirst()
+  await waitFor(() => expect(sent('chat_open')).toHaveLength(2))
+  expect(screen.queryByRole('group', { name: /要交接哪個任務/ })).toBeNull()
+})
+
+test('a choice of a queued task cancels its dispatch first, and can be made again if that fails', async () => {
+  await askWhich(dispatched())
+  answers.dispatch_cancel = () => {
+    throw new Error('database is locked')
+  }
+  await chooseFirst()
+  expect((await screen.findByRole('alert')).textContent).toContain('database is locked')
+  expect(sent('chat_open')).toHaveLength(1)
+  answers.dispatch_cancel = () => dispatched({ status: 'cancelled' })
+  await chooseFirst()
+  await waitFor(() => expect(sent('chat_open')).toHaveLength(2))
+  const order = calls.map(([command]) => command).filter((c) => c === 'dispatch_cancel' || c === 'chat_open')
+  expect(order).toEqual(['chat_open', 'dispatch_cancel', 'dispatch_cancel', 'chat_open'])
 })
