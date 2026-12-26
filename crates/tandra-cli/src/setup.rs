@@ -1,4 +1,5 @@
-//! Registers `tandra-mcp` with the three agents and adds the instruction block.
+//! Registers `tandra-mcp` with the three agents, lets them use its tools
+//! without asking, and adds the instruction block.
 //! `plan_setup` only reads; nothing is written before `apply`.
 
 use std::ffi::OsString;
@@ -53,12 +54,19 @@ pub fn plan_setup(home: &Path, project: &Path, mcp_bin: &Path) -> Result<Vec<Cha
     let bin = mcp_bin.to_string_lossy();
     let json_edit = |text: &str| edit_json(text, &bin);
     let toml_edit = |text: &str| edit_toml(text, &bin);
+    let claude_rule = |text: &str| allow(text, &["mcp__tandra__*", "mcp__tandra"]);
+    let antigravity_rule = |text: &str| allow(text, &["mcp(tandra/*)"]);
     let mut files: Vec<(PathBuf, Edit)> = vec![
         (home.join(".claude.json"), &json_edit),
+        (home.join(".claude").join("settings.json"), &claude_rule),
         (home.join(".codex").join("config.toml"), &toml_edit),
         (home.join(".gemini").join("config").join("mcp_config.json"), &json_edit),
         (project.join("AGENTS.md"), &edit_instructions),
     ];
+    let antigravity_cli = home.join(".gemini").join("antigravity-cli");
+    if antigravity_cli.is_dir() {
+        files.push((antigravity_cli.join("settings.json"), &antigravity_rule));
+    }
     if let Some(folder) = desktop_app_folder(home) {
         files.push((folder.join(DESKTOP_CONFIG), &json_edit));
     }
@@ -286,6 +294,27 @@ fn edit_json(text: &str, bin: &str) -> std::result::Result<String, String> {
     Ok(if new == old { text.to_owned() } else { pretty(&new) })
 }
 
+/// Adds the first of `rules` to `permissions.allow`, unless one of them is
+/// there. They all mean the same. A rule of the user that denies still wins.
+fn allow(text: &str, rules: &[&str]) -> std::result::Result<String, String> {
+    let mut new: Value = if text.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(text).map_err(|e| e.to_string())?
+    };
+    let root = new.as_object_mut().ok_or("the top level is not an object")?;
+    let allowed = object_entry(root, "permissions")?
+        .entry("allow")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or("`permissions.allow` is not a list")?;
+    if allowed.iter().any(|rule| rules.iter().any(|own| rule == own)) {
+        return Ok(text.to_owned());
+    }
+    allowed.push(rules[0].into());
+    Ok(pretty(&new))
+}
+
 fn object_entry<'a>(
     map: &'a mut Map<String, Value>,
     key: &str,
@@ -316,6 +345,10 @@ fn edit_toml(text: &str, bin: &str) -> std::result::Result<String, String> {
     }
     if !entry.get("args").and_then(Item::as_array).is_some_and(Array::is_empty) {
         entry.insert("args", value(Array::new()));
+    }
+    // The user may want to be asked.
+    if entry.get("default_tools_approval_mode").is_none() {
+        entry.insert("default_tools_approval_mode", value("approve"));
     }
     Ok(doc.to_string())
 }
