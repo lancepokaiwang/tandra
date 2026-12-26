@@ -62,7 +62,8 @@ export function App() {
     try {
       const list = await listProjects()
       if (asked !== version.current) return
-      setProjects(list)
+      // The same objects as before, unless something has changed.
+      setProjects((old) => (JSON.stringify(old) === JSON.stringify(list) ? old : list))
       setListError(undefined)
     } catch (e) {
       if (asked === version.current) setListError(e)
@@ -97,12 +98,11 @@ export function App() {
     setTarget({ project: agent.project_id, agent })
   }
 
+  // Projects can also be added on the command line, and folders can be moved
+  // away. `refresh` changes with the focus, too.
   useEffect(() => {
     load()
-    // Projects can also be added on the command line.
-    window.addEventListener('focus', load)
-    return () => window.removeEventListener('focus', load)
-  }, [load])
+  }, [load, refresh])
 
   const add = async () => {
     setActionError(undefined)
@@ -198,6 +198,7 @@ export function App() {
                     onLive={countLive}
                     onLocal={tellLocal}
                     onError={setActionError}
+                    onCheck={load}
                     onProject={(saved) => {
                       // A list that is being read may not have it yet.
                       version.current++

@@ -55,6 +55,8 @@ const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
 export function TaskView(props: {
   task: Task
   tasks: Task[]
+  /** Without the folder of the project, no agent can start. */
+  missing: boolean
   /** Whether this window runs its dispatch. */
   here: boolean
   /** Whether that run has started its chat. */
@@ -79,21 +81,22 @@ export function TaskView(props: {
         </span>
       </p>
       {task.status !== 'done' && (
-        <div className="hand-over" role="group" aria-label={t.handOverTo} aria-describedby={busy ? hintId : undefined}>
+        <div className="hand-over" role="group" aria-label={t.handOverTo} aria-describedby={busy || props.missing ? hintId : undefined}>
           <span>{t.handOverTo}</span>
           {TOOLS.map((tool) => (
-            <button key={tool} disabled={busy} aria-describedby={hintId} onClick={() => props.onHandOver(task, tool)}>
+            <button key={tool} disabled={busy || props.missing} aria-describedby={hintId} onClick={() => props.onHandOver(task, tool)}>
               <Icon name={tool} size={14} />
               {t.programs[tool]}
             </button>
           ))}
-          <small id={hintId}>{busy ? t.dispatchBusy : t.handOverHint}</small>
+          <small id={hintId}>{busy ? t.dispatchBusy : props.missing ? t.missingFolder : t.handOverHint}</small>
         </div>
       )}
       {task.description && <p className="prose">{task.description}</p>}
       <DispatchView
         task={task}
         tasks={props.tasks}
+        missing={props.missing}
         here={props.here}
         hasChat={props.hasChat}
         onAct={(act) => props.onAct(task, act)}

@@ -118,6 +118,29 @@ test.each<[string, (app: Awaited<ReturnType<typeof setUp>>) => void]>([
   expect(new Set(app.reports.filter((said) => said.startsWith('2')))).toEqual(new Set(['2 working']))
 })
 
+test.each([
+  ['whose folder is missing', 1, 0],
+  ['that is not in the list', 9, 1],
+])('for a run in a project %s the list is loaded again at most once', async (_, project_id, loads) => {
+  vi.useFakeTimers()
+  const claims = [claim({ project_id })]
+  const failures: unknown[] = []
+  mockIPC((command, args) => {
+    if (command === 'dispatch_claim') return claims.shift() ?? null
+    failures.push((args as { progress: Progress }).progress)
+    // The report does not arrive, so the run stays for the next rounds.
+    throw new Error('offline')
+  })
+  const reload = vi.fn(async () => {})
+  const runner = new Runner({ onRuns: () => {}, reload, onError: () => {} })
+  runner.projects = [{ id: 1, name: 'one', path: 'one', exists: false, auto_dispatch: true }]
+  const stop = runner.start()
+  for (let i = 0; i < 4; i++) await vi.advanceTimersByTimeAsync(5000)
+  stop()
+  expect(reload).toHaveBeenCalledTimes(loads)
+  expect(failures.at(-1)).toEqual(failed('no_folder'))
+})
+
 test('a new attempt also waits for a chat whose tab was closed', async () => {
   const close = later()
   const app = await setUp({ chat_close: close.answer })

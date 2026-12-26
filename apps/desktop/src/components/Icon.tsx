@@ -29,6 +29,9 @@ const PATHS = {
   check: 'M5 13l4 4L19 7',
   task: 'M4 6l1.500 1.500L8 5M4 13l1.500 1.500L8 12M4 20l1.500 1.500L8 19M12 6h8M12 13h8M12 20h8',
   panel: 'M4 5h16v14H4zM9.500 5v14',
+  // The list of a project. Not like `panel`, which is for the whole window.
+  browse:
+    'M4 6.500v11M11.500 9.800h5M11.500 14.200h3.500M10.500 5h7a2.500 2.500 0 0 1 2.500 2.500v9a2.500 2.500 0 0 1-2.500 2.500h-7A2.500 2.500 0 0 1 8 16.500v-9A2.500 2.500 0 0 1 10.500 5z',
   decision: 'M12 3l2.600 5.600 6 .7-4.500 4.100 1.200 6L12 16.400 6.700 19.400l1.200-6L3.400 9.300l6-.7z',
   arrow: 'M5 12h14M13 6l6 6-6 6',
   back: 'M19 12H5M11 6l-6 6 6 6',
@@ -65,13 +68,17 @@ export function fileIcon(path: string): IconName {
   return 'file'
 }
 
-/** The first letter of a project, in a color that stays the same. */
-export function Avatar({ name }: { name: string }) {
+/**
+ * The first letter of a project, in a color that stays the same. A number is
+ * for projects that share their name.
+ */
+export function Avatar({ name, number }: { name: string; number?: number }) {
   let hash = 0
   for (const char of name) hash = (hash * 31 + char.codePointAt(0)!) % 360
   return (
     <span className="avatar" style={{ '--hue': hash } as React.CSSProperties} aria-hidden="true">
       {[...name][0]?.toUpperCase()}
+      {number !== undefined && <span className="number">{number}</span>}
     </span>
   )
 }

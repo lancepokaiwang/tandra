@@ -4,6 +4,7 @@ import {
   type MouseEvent,
   type PointerEvent,
   type ReactNode,
+  useEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -55,8 +56,20 @@ export const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
 export function Editor(props: Props) {
   const t = useTexts()
   const { groups, focus } = props.panes
+  const missing = !props.project.exists
   /** The part of the width that the left side gets. */
   const [ratio, setRatio] = useState(0.5)
+  const element = useRef<HTMLDivElement>(null)
+  /** Where the focus belongs after the next change of the tabs. */
+  const goal = useRef<Goal>(undefined)
+  // Runs after the effects of the content, where a chat may take the focus.
+  useEffect(() => {
+    const wanted = goal.current
+    goal.current = undefined
+    if (!wanted || (wanted === 'if lost' && document.activeElement !== document.body)) return
+    const group = element.current!.querySelectorAll('.group')[focus]
+    group?.querySelector<HTMLElement>('[data-current] [role=tab], :scope > .blank')?.focus()
+  }, [groups, focus])
   const limit = (next: number) => Math.max(0.2, Math.min(next, 0.8))
   const drag = (e: PointerEvent<HTMLDivElement>) => {
     if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
@@ -69,9 +82,9 @@ export function Editor(props: Props) {
   }
   if (groups.length === 0) {
     return (
-      <div className="preview">
+      <div className="preview starting" ref={element}>
         <div className="group panel">
-          <div className="blank">
+          <div className="blank" tabIndex={-1}>
             <Icon name="file" size={40} />
             <p>{t.chooseFile}</p>
             <div className="launchers" role="group" aria-label={t.newChat}>
@@ -80,6 +93,7 @@ export function Editor(props: Props) {
                   key={tool}
                   className={`launcher ${tool}`}
                   aria-label={t.newChatWith(t.programs[tool])}
+                  disabled={missing}
                   onClick={() => props.onChat(tool)}
                 >
                   <span className="tool">
@@ -96,6 +110,7 @@ export function Editor(props: Props) {
   }
   return (
     <div
+      ref={element}
       className={`preview ${groups.length > 1 ? 'two' : ''}`}
       style={{ '--left': `${ratio}fr`, '--right': `${1 - ratio}fr` } as CSSProperties}
     >
@@ -107,7 +122,7 @@ export function Editor(props: Props) {
           onPointerDownCapture={() => props.onChange((p) => panes.focus(p, at))}
           onFocusCapture={() => props.onChange((p) => panes.focus(p, at))}
         >
-          <Tabs {...props} at={at} />
+          <Tabs {...props} at={at} onGoal={(next) => (goal.current = next)} />
           {group.tabs.map((tab) => (
             <Content key={tab.key} {...props} tab={tab} visible={tab.key === group.current} />
           ))}
@@ -133,7 +148,10 @@ export function Editor(props: Props) {
   )
 }
 
-function Tabs(props: Props & { at: number }) {
+/** `if lost` leaves the focus where it is, unless what had it is gone. */
+type Goal = 'tab' | 'if lost' | undefined
+
+function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
   const t = useTexts()
   const openMenu = useMenu()
   const pathItems = usePathItems()
@@ -141,9 +159,26 @@ function Tabs(props: Props & { at: number }) {
   const group = props.panes.groups[at]!
   const chats: Local[] = JSON.parse(useSyncExternalStore(props.chats.subscribe, props.chats.now))
   const working = chats.filter((chat) => chat.state === 'busy').map((chat) => chat.chat)
+  const close = (key: string) => {
+    props.onGoal('if lost')
+    onChange((p) => panes.close(p, at, key))
+  }
+  const keys = (e: KeyboardEvent) => {
+    if ((e.target as Element).getAttribute('role') !== 'tab') return
+    if (e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return
+    const { tabs } = group
+    const now = tabs.findIndex((tab) => tab.key === group.current)
+    const next = { ArrowLeft: now - 1, ArrowRight: now + 1, Home: 0, End: tabs.length - 1 }[e.key]
+    if (next === undefined) return
+    e.preventDefault()
+    const { key } = tabs[(next + tabs.length) % tabs.length]!
+    if (key === group.current) return
+    props.onGoal('tab')
+    onChange((p) => panes.show(p, at, key))
+  }
   const menu = (e: MouseEvent, { key, item }: Tab) => {
     const items: MenuItem[] = [
-      { label: t.close, icon: 'close', run: () => onChange((p) => panes.close(p, at, key)) },
+      { label: t.close, icon: 'close', run: () => close(key) },
       {
         label: t.closeOthers,
         icon: 'close',
@@ -156,7 +191,7 @@ function Tabs(props: Props & { at: number }) {
   }
   return (
     <div className="editor-bar">
-      <div className="tabs" role="tablist">
+      <div className="tabs" role="tablist" onKeyDown={keys}>
         {group.tabs.map((tab) => {
           const { key, item, kept } = tab
           const [icon, name, title] = describe(item, props.tasks, t, props.chats)
@@ -172,7 +207,7 @@ function Tabs(props: Props & { at: number }) {
               // The middle button closes, like in a browser.
               // Without this, it would start to scroll if there are many tabs.
               onMouseDown={(e) => e.button === 1 && e.preventDefault()}
-              onAuxClick={(e) => e.button === 1 && onChange((p) => panes.close(p, at, key))}
+              onAuxClick={(e) => e.button === 1 && close(key)}
               onContextMenu={(e) => menu(e, tab)}
             >
               <button
@@ -189,7 +224,7 @@ function Tabs(props: Props & { at: number }) {
               <button
                 className="close"
                 aria-label={t.closeTerminal(name)}
-                onClick={() => onChange((p) => panes.close(p, at, key))}
+                onClick={() => close(key)}
               >
                 <Icon name="close" size={12} />
               </button>
@@ -202,6 +237,7 @@ function Tabs(props: Props & { at: number }) {
         aria-label={t.newChat}
         title={t.newChat}
         aria-haspopup="menu"
+        disabled={!props.project.exists}
         onClick={(e) => {
           const item = (tool: Subscription): MenuItem => ({
             label: t.newChatWith(t.programs[tool]),
@@ -272,6 +308,7 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
           path={item.path}
           preview={item.preview}
           refresh={refresh.current}
+          missing={!project.exists}
           onOpen={openFile}
         />
       )
@@ -281,7 +318,12 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
         item.change.kind === 'repository' ? (
           <p className="hint">{t.nestedRepo}</p>
         ) : (
-          <DiffView projectId={project.id} change={item.change} refresh={refresh.current} />
+          <DiffView
+            projectId={project.id}
+            change={item.change}
+            refresh={refresh.current}
+            missing={!project.exists}
+          />
         )
       break
     case 'task': {
@@ -292,6 +334,7 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
         <TaskView
           task={task}
           tasks={tasks!}
+          missing={!project.exists}
           here={here}
           hasChat={here && props.chatOf(latest!.id) !== undefined}
           onHandOver={props.onHandOver}

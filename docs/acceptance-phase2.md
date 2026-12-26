@@ -17,6 +17,20 @@
 | 關閉分頁或視窗後，沒有殘留的程式 | 通過 |
 | 繁體中文與英文、深色與淺色 | 通過 |
 
+### 鍵盤與焦點（任務 #10）
+
+2026-12-25 在 Windows 11 執行除錯版，使用暫存紀錄，透過 WebView2 的除錯介面只送出按鍵。終端機是 PowerShell。
+
+| 項目 | 修正前 | 修正後 |
+| --- | --- | --- |
+| 用 Tab、Enter 啟動終端機，Tab 補全檔名 | 可以 | 可以 |
+| 離開終端機 | Tab、Shift+Tab、Esc 都離不開 | `Ctrl+Shift+↑` 到終端機分頁，畫面有提示 |
+| 回到同一個終端機 | 無法測試 | `Ctrl+Shift+↓` 或 Enter，內容還在，沒有另開新的 |
+| 文件分頁按左右鍵 | 沒有作用（自動測試） | 切換到相鄰分頁，焦點看得見 |
+| 關閉中間、最後、唯一的分頁 | 焦點遺失（自動測試） | 相鄰分頁、相鄰分頁、空白頁的入口區 |
+
+macOS、Linux、螢幕閱讀器，以及 Claude Code、Codex、Antigravity 在終端機裡是否用到這兩組按鍵，都還沒測。
+
 ## 需要使用者操作
 
 先依 [README](../README.md#桌面介面) 編譯並開啟 `tandra-desktop.exe`。
@@ -141,8 +155,8 @@ Codex、Antigravity 接手，以及 macOS、Linux、螢幕閱讀器都還沒測�
 
 | 項目 | 結果 | 看到的畫面 |
 | --- | --- | --- |
-| 72. 推 `v0.1.0` 標籤後，Actions 產生含 Windows、macOS（兩種）、Linux 安裝檔與 `latest.json` 的草稿 | 未測 | |
-| 73. 從 GitHub 下載安裝檔安裝，依 README 執行 `setup` 後，agent 連得到 tandra | 未測 | |
+| 72. 推 `v0.1.0` 標籤後，Actions 產生含 Windows、macOS（兩種）、Linux 安裝檔與 `latest.json` 的草稿 | 通過 | Release 的 11 個工作全部成功，2026-12-25 發佈。四個更新檔的簽章都能用 app 的公鑰驗證；不登入 GitHub 也能下載 `latest.json` 和更新檔 |
+| 73. 從 GitHub 下載安裝檔安裝，依 README 執行 `setup` 後，agent 連得到 tandra | 部分通過 | 從 GitHub 下載 Windows 安裝檔，拆開後以獨立的使用者資料夾執行：`setup` 寫入三個 agent 的設定，Claude Code 顯示 tandra 已連線，檢查更新正常。還沒測：執行安裝程式本身，以及 Codex、Antigravity 實際連線 |
 | 74. 發佈下一版後，已安裝的 Tandra 從 GitHub 收到更新 | 未測 | |
 | 75. macOS 的安裝與更新 | 未測 | |
 | 76. Linux 的安裝與更新 | 未測 | |

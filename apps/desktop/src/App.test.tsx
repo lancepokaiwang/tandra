@@ -105,12 +105,177 @@ test('switching projects keeps each view as it was', async () => {
   expect(opened.closest('[hidden]')).toBeNull()
 })
 
-test('a project whose folder is missing is marked and cannot be opened', async () => {
+test('projects with the same name show where they are, also to screen readers', async () => {
+  answers.projects = () => [
+    { id: 1, name: 'web', path: 'C:\\client\\web', exists: true },
+    { id: 2, name: 'web', path: 'C:\\server\\web', exists: true },
+    { id: 3, name: 'api', path: 'C:\\server\\api', exists: true },
+  ]
   render(<App />)
   const list = within(screen.getByRole('navigation'))
-  const button = (await list.findByText('three')).closest('button')!
-  expect(within(button).getByText('找不到資料夾')).toBeTruthy()
-  expect(button.disabled).toBe(true)
+  const second = await list.findByRole('button', { name: 'web server/web' })
+  expect(list.getByRole('button', { name: 'web client/web' }).querySelector('.number')!.textContent).toBe('1')
+  expect(second.querySelector('.number')!.textContent).toBe('2')
+  expect(list.getByRole('button', { name: 'api' }).querySelector('.number')).toBeNull()
+  // The names stay for screen readers when only icons are shown.
+  await click('收合側欄')
+  await userEvent.click(list.getByRole('button', { name: 'web server/web' }))
+  expect(await screen.findByText('only-in-2.md')).toBeTruthy()
+})
+
+test('a project whose folder is missing shows the path, and nothing can start there', async () => {
+  render(<App />)
+  await openProject('three')
+  expect((await screen.findByRole('alert')).textContent).toContain('C:\\three')
+  for (const name of ['用 VS Code 開啟', '終端機', '在終端機啟動工具', /Claude Code/, /Codex/, /Antigravity/]) {
+    expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true)
+  }
+  await click('重試')
+  expect(await screen.findByText('還是找不到。')).toBeTruthy()
+  expect(calls.some(([c]) => c === 'chat_open' || c === 'terminal_open')).toBe(false)
+})
+
+test('a folder that disappears keeps the draft, and all goes on when it is back', async () => {
+  const at = (exists: boolean) => () => [{ id: 1, name: 'one', path: 'C:\\one', exists }]
+  const [changes, dir] = [answers.project_changes!, answers.project_dir!]
+  const gone = () => {
+    throw { code: 'not_found', detail: 'not found' }
+  }
+  answers.projects = at(true)
+  render(<App />)
+  await openProject('one')
+  await screen.findByText('only-in-1.md')
+  await userEvent.click(await screen.findByRole('button', { name: /Claude Code/ }))
+  const draft = (await screen.findByRole('textbox', { name: '訊息' })) as HTMLTextAreaElement
+  await userEvent.type(draft, 'half')
+
+  // The list of files notices it first, with an error of its own.
+  answers.projects = () => new Promise((done) => setTimeout(() => done(at(false)()), 100))
+  answers.project_changes = gone
+  answers.project_dir = gone
+  await click('重新整理')
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('C:\\one'))
+  await userEvent.type(draft, ' done{Enter}')
+  expect(draft.value).toBe('half done')
+  expect((screen.getByRole('button', { name: '送出' }) as HTMLButtonElement).disabled).toBe(true)
+  expect(calls.some(([c]) => c === 'chat_send' || c === 'chat_close')).toBe(false)
+
+  answers.projects = at(true)
+  answers.project_changes = changes
+  answers.project_dir = dir
+  await click('重試')
+  expect(await screen.findByText('only-in-1.md')).toBeTruthy()
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+  expect(screen.getByRole('textbox', { name: '訊息' })).toBe(draft)
+  await userEvent.type(draft, '{Enter}')
+  await waitFor(() => expect(calls.filter(([c]) => c === 'chat_send')).toHaveLength(1))
+})
+
+test('open files and changes are neither read nor opened elsewhere while the folder is missing', async () => {
+  const at = (exists: boolean) => () => [{ id: 1, name: 'one', path: 'C:\\one', exists }]
+  const changes = () => ({
+    branch: 'main',
+    changes: [{ path: 'b/new.txt', old_path: null, kind: 'modified' }],
+  })
+  const gone = () => {
+    throw { code: 'not_found', detail: 'not found' }
+  }
+  const page = { kind: 'text', text: '[more](more.md)\n\n![shot](shot.png)\n', truncated: false }
+  const diff = { text: '@@ -1 +1 @@\n-before\n+after\n', truncated: false }
+  answers.project_file = () => page
+  answers.project_diff = () => diff
+  const back = () => {
+    answers.projects = at(true)
+    answers.project_changes = changes
+  }
+  const OUTSIDE = ['project_file', 'project_diff', 'project_in_vscode', 'project_reveal']
+  const used = () => calls.filter(([c]) => OUTSIDE.includes(c)).map(([c, args]) => `${c} ${args.path}`)
+  const tab = (name: RegExp) => screen.getByRole('tab', { name })
+  /** What the menu offers for the project outside of Tandra. */
+  const offered = async (target: Element) => {
+    fireEvent.contextMenu(target)
+    expect(await screen.findByRole('menuitem', { name: '複製路徑' })).toBeTruthy()
+    const outside = screen.queryAllByRole('menuitem', { name: /用 VS Code 開啟|顯示$/ })
+    await userEvent.keyboard('{Escape}')
+    return outside.length
+  }
+  back()
+  render(<App />)
+  await openProject('one')
+  await userEvent.dblClick(await screen.findByRole('button', { name: 'only-in-1.md' }))
+  await click('預覽')
+  const link = await screen.findByRole('link', { name: 'more' })
+  await click(/^變更/)
+  await userEvent.dblClick(await screen.findByRole('button', { name: /new\.txt/ }))
+  expect(await screen.findByText('after')).toBeTruthy()
+  expect(await offered(tab(/new\.txt/))).toBe(2)
+
+  answers.projects = at(false)
+  // The files would still answer, so that only the number of reads counts.
+  answers.project_changes = gone
+  await click('重新整理')
+  await screen.findByRole('button', { name: '重試' })
+  const before = used().length
+  const look = async () => {
+    window.dispatchEvent(new Event('focus'))
+    await act(() => new Promise((done) => setTimeout(done, 50)))
+  }
+  await look()
+  for (const name of [/new\.txt/, /only-in-1\.md/]) {
+    await userEvent.click(tab(name))
+    await look()
+    expect(await offered(tab(name))).toBe(0)
+    expect(await offered(screen.getByRole('tabpanel'))).toBe(0)
+  }
+  // A new tab, and a tab that moves to the other side, have nothing to show yet.
+  await userEvent.click(link)
+  await screen.findByRole('tab', { name: /more\.md/ })
+  await click('在另一側開啟')
+  await look()
+  expect(used().slice(before)).toEqual([])
+
+  back()
+  await click('重試')
+  await waitFor(() => expect(screen.queryByRole('button', { name: '重試' })).toBeNull())
+  await waitFor(() => expect(used().slice(before)).toContain('project_file more.md'))
+  await userEvent.click(tab(/new\.txt/))
+  await waitFor(() => expect(used().slice(before)).toContain('project_diff b/new.txt'))
+  expect(await screen.findByText('after')).toBeTruthy()
+  expect(await offered(tab(/new\.txt/))).toBe(2)
+})
+
+test('a small window narrows the file list, and the saved width comes back later', async () => {
+  localStorage.setItem('tandra.settings', JSON.stringify({ browseWidth: 480 }))
+  let wide = 566
+  const size = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => wide)
+  const saved = () => JSON.parse(localStorage.getItem('tandra.settings')!).browseWidth
+  try {
+    const first = render(<App />)
+    await openProject('one')
+    const edge = () => screen.findByRole('separator', { name: '檔案清單的寬度' })
+    const width = async () => Number((await edge()).getAttribute('aria-valuenow'))
+    expect(await width()).toBe(298)
+    ;(await edge()).focus()
+    // There is no more room, so this is not a choice.
+    await userEvent.keyboard('{ArrowRight}')
+    expect(saved()).toBe(480)
+    first.unmount()
+    wide = 1046
+    const second = render(<App />)
+    await openProject('one')
+    expect(await width()).toBe(480)
+    second.unmount()
+    wide = 566
+    render(<App />)
+    await openProject('one')
+    ;(await edge()).focus()
+    // From the width that is seen, not from the saved one.
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(await width()).toBe(274)
+    expect(saved()).toBe(274)
+  } finally {
+    size.mockRestore()
+  }
 })
 
 test('backend errors are shown in the chosen language', async () => {
@@ -798,6 +963,140 @@ test('files open in tabs, and a double click keeps one', async () => {
   expect(tabNames(0)).toEqual(['a.txt'])
   await userEvent.click(side(0).getByRole('button', { name: '關閉 a.txt' }))
   expect(screen.getByText('選一個檔案來看，或是開始新對話。')).toBeTruthy()
+})
+
+const focused = () => document.activeElement as HTMLElement
+
+test('the arrow keys go through the tabs, and leave the page alone', async () => {
+  manyFiles()
+  render(<App />)
+  await openProject('one')
+  for (const name of ['a.txt', 'b.txt', 'x.md']) await userEvent.dblClick(await listed(name))
+  side(0).getByRole('tab', { name: 'x.md' }).focus()
+  await userEvent.keyboard('{ArrowRight}')
+  expect(focused()).toBe(side(0).getByRole('tab', { name: 'a.txt', selected: true }))
+  await userEvent.keyboard('{ArrowLeft}{ArrowLeft}')
+  expect(focused()).toBe(side(0).getByRole('tab', { name: 'b.txt', selected: true }))
+  await userEvent.keyboard('{Home}')
+  expect(focused()).toBe(side(0).getByRole('tab', { name: 'a.txt', selected: true }))
+  await userEvent.keyboard('{End}')
+  expect(focused()).toBe(side(0).getByRole('tab', { name: 'x.md', selected: true }))
+  // In a chat they move the cursor.
+  await click('新對話')
+  await userEvent.click(screen.getByRole('menuitem', { name: '與 Codex 的新對話' }))
+  await userEvent.type(await composer(), 'ab{ArrowLeft}c')
+  expect((await composer()).value).toBe('acb')
+  // The tab keeps the focus, also when a chat comes to the front.
+  side(0).getByRole('tab', { name: 'x.md' }).focus()
+  await userEvent.keyboard('{Enter}{ArrowRight}')
+  expect(focused().getAttribute('role')).toBe('tab')
+  expect(focused().getAttribute('aria-selected')).toBe('true')
+})
+
+test('closing a tab with the keyboard puts the focus where the user can go on', async () => {
+  manyFiles()
+  render(<App />)
+  await openProject('one')
+  for (const name of ['a.txt', 'b.txt', 'x.md']) await userEvent.dblClick(await listed(name))
+  const close = async (name: string) => {
+    side(0).getByRole('button', { name: `關閉 ${name}` }).focus()
+    await userEvent.keyboard('{Enter}')
+  }
+  await userEvent.click(side(0).getByRole('tab', { name: 'b.txt' }))
+  // In the middle, then the last, then the only one.
+  await close('b.txt')
+  expect(focused()).toBe(side(0).getByRole('tab', { name: 'x.md', selected: true }))
+  await close('x.md')
+  expect(focused()).toBe(side(0).getByRole('tab', { name: 'a.txt', selected: true }))
+  await close('a.txt')
+  expect(focused().textContent).toContain('選一個檔案來看')
+  expect(focused().tagName).not.toBe('BODY')
+  // A key that is still held down starts nothing.
+  await userEvent.keyboard('{Enter}')
+  expect(sent('chat_open')).toEqual([])
+})
+
+test('closing with the menu or on one of two sides keeps the focus in the editor', async () => {
+  manyFiles()
+  render(<App />)
+  await openProject('one')
+  for (const name of ['a.txt', 'b.txt']) await userEvent.dblClick(await listed(name))
+  side(0).getByRole('tab', { name: 'b.txt' }).focus()
+  await tabMenu('b.txt', '關閉')
+  expect(focused()).toBe(side(0).getByRole('tab', { name: 'a.txt' }))
+  await tabMenu('a.txt', '在另一側開啟')
+  side(1).getByRole('button', { name: '關閉 a.txt' }).focus()
+  await userEvent.keyboard('{Enter}')
+  expect(focused()).toBe(side(0).getByRole('tab', { name: 'a.txt' }))
+})
+
+test('a shell can be left and entered again with the keyboard, and goes on', async () => {
+  answers.terminal_open = () => 7
+  render(<App />)
+  await openProject('one')
+  const region = within(await screen.findByRole('region', { name: '終端機' }))
+  const start = region.getByRole('button', { name: '終端機' })
+  start.focus()
+  await userEvent.keyboard('{Enter}')
+  const input = await waitFor(() => {
+    const input = document.querySelector<HTMLElement>('.xterm-helper-textarea')!
+    expect(focused()).toBe(input)
+    return input
+  })
+  const written = () => sent('terminal_write').map(({ data }) => data)
+  // The way out can be seen, and is read out.
+  const hint = region.getByText(/Ctrl\+Shift\+↑/)
+  expect(input.getAttribute('aria-describedby')).toBe(hint.id)
+  // The program gets Tab, which completes there.
+  fireEvent.keyDown(input, { key: 'Tab', code: 'Tab', keyCode: 9 })
+  await waitFor(() => expect(written()).toEqual(['\t']))
+  expect(focused()).toBe(input)
+
+  const chord = (target: HTMLElement, key: string, keyCode: number) =>
+    fireEvent.keyDown(target, { key, code: key, keyCode, ctrlKey: true, shiftKey: true })
+  chord(input, 'ArrowUp', 38)
+  const tab = region.getByRole('button', { name: '終端機', pressed: true })
+  expect(focused()).toBe(tab)
+  chord(tab, 'ArrowDown', 40)
+  expect(focused()).toBe(input)
+  chord(input, 'ArrowUp', 38)
+  await userEvent.keyboard('{Enter}')
+  expect(focused()).toBe(input)
+  await settle()
+  expect(written()).toEqual(['\t'])
+  expect(sent('terminal_open')).toHaveLength(1)
+  expect(sent('terminal_close')).toHaveLength(0)
+})
+
+test('closing the last terminal leads back to where one is started', async () => {
+  render(<App />)
+  await openProject('one')
+  const region = within(await screen.findByRole('region', { name: '終端機' }))
+  await userEvent.click(region.getByRole('button', { name: '終端機' }))
+  region.getByRole('button', { name: '關閉 終端機' }).focus()
+  await userEvent.keyboard('{Enter}')
+  expect(focused()).toBe(region.getByRole('button', { name: '終端機' }))
+})
+
+test('closing the last terminal keeps the focus there when the folder is missing', async () => {
+  render(<App />)
+  await openProject('one')
+  const region = within(await screen.findByRole('region', { name: '終端機' }))
+  await userEvent.click(region.getByRole('button', { name: '終端機' }))
+  answers.projects = () => [{ id: 1, name: 'one', path: 'C:\\one', exists: false }]
+  fireEvent.focus(window)
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('C:\\one'))
+  region.getByRole('button', { name: '關閉 終端機' }).focus()
+  await userEvent.keyboard('{Enter}')
+  expect(focused()).not.toBe(document.body)
+  expect(screen.getByRole('region', { name: '終端機' }).contains(document.activeElement)).toBe(true)
+})
+
+test('the list of a project does not have the icon of the sidebar', async () => {
+  render(<App />)
+  await openProject('one')
+  const icon = (name: string) => screen.getByRole('button', { name }).querySelector('.icon')!.innerHTML
+  expect(icon('收合檔案清單')).not.toBe(icon('收合側欄'))
 })
 
 test('two files can be seen side by side', async () => {
@@ -1690,11 +1989,11 @@ const taskWith = (latest_dispatch: Dispatch | null, more: object = {}) =>
 
 const showDispatch = (
   shown: Task,
-  { tasks = [shown], here = true, hasChat = true, language = 'zh-TW' as 'zh-TW' | 'en', onAct = (_: DispatchAct) => {} } = {},
+  { tasks = [shown], missing = false, here = true, hasChat = true, language = 'zh-TW' as 'zh-TW' | 'en', onAct = (_: DispatchAct) => {} } = {},
 ) =>
   render(
     <TextsContext value={texts[language]}>
-      <DispatchView task={shown} tasks={tasks} here={here} hasChat={hasChat} onAct={onAct} />
+      <DispatchView task={shown} tasks={tasks} missing={missing} here={here} hasChat={hasChat} onAct={onAct} />
     </TextsContext>,
   )
 const buttons = () => screen.queryAllByRole('button').map((button) => button.textContent)
@@ -1711,6 +2010,30 @@ test.each([
 ])('a %s dispatch has only its own buttons', (status, expected) => {
   showDispatch(taskWith(dispatched({ status })))
   expect(buttons()).toEqual(expected)
+})
+
+test.each([
+  ['pending', ['允許']],
+  ['failed', ['重試']],
+  ['running', []],
+])('without the folder a %s dispatch cannot start, but can still be ended', (status, off) => {
+  showDispatch(taskWith(dispatched({ status })), { missing: true })
+  const disabled = screen.getAllByRole<HTMLButtonElement>('button').filter((button) => button.disabled)
+  expect(disabled.map((button) => button.textContent)).toEqual(off)
+})
+
+test('a task of a project without its folder says why nobody can take over', async () => {
+  answers.project_tasks = () => [toDo({ status: 'todo' })]
+  render(<App />)
+  await openProject('three')
+  await click(/^任務/)
+  await click(/Fix it/)
+  const group = await screen.findByRole('group', { name: '交接給' })
+  const takers = within(group).getAllByRole<HTMLButtonElement>('button')
+  expect(takers.map((button) => button.disabled)).toEqual([true, true, true])
+  for (const part of [group, ...takers]) {
+    expect(document.getElementById(part.getAttribute('aria-describedby')!)!.textContent).toBe('找不到資料夾')
+  }
 })
 
 test('only the window that runs a dispatch can stop it or open its chat', () => {
@@ -2181,20 +2504,18 @@ test('a run in a project that was added outside of the window loads the list and
   await running({ project_id: 9 })
   await round()
   await round()
-  expect(sent('projects')).toHaveLength(2)
   expect(sent('chat_open')).toHaveLength(1)
   expect(sent('chat_open')[0]).toMatchObject({ projectId: 9 })
   expect(new Set(reports())).toEqual(new Set(['working']))
 })
 
 test.each([
-  ['without its folder', 3, 1],
-  ['that is not in the list', 9, 2],
-])('a run in a project %s fails once', async (_, project_id, loads) => {
+  ['without its folder', 3],
+  ['that is not in the list', 9],
+])('a run in a project %s fails once', async (_, project_id) => {
   await running({ project_id })
   await round()
   await round()
-  expect(sent('projects')).toHaveLength(loads)
   expect(reports()).toEqual(['failed: no_folder'])
   expect(sent('chat_open')).toEqual([])
 })
@@ -2658,6 +2979,8 @@ test('only a check that the user asked for shows its error', async () => {
   expect(screen.queryByRole('alert')).toBeNull()
   await click('立即檢查')
   expect((await screen.findByRole('alert')).textContent).toBe('無法更新：offline')
+  // Turning automatic updates off stops only the first of them.
+  expect(callsOf('update_check')).toEqual([{ asked: false }, { asked: true }])
   installed()
   await click('立即檢查')
   expect(await screen.findByText('已是最新版')).toBeTruthy()

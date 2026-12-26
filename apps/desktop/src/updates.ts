@@ -22,10 +22,10 @@ export function useUpdates(auto: boolean): Updates {
   // An answer counts only if nothing newer has been asked since.
   const version = useRef(0)
 
-  const look = useCallback(async () => {
-    const asked = ++version.current
-    const found = await checkUpdate()
-    if (asked !== version.current) return
+  const look = useCallback(async (asked: boolean) => {
+    const own = ++version.current
+    const found = await checkUpdate(asked)
+    if (own !== version.current) return
     setStatus(found)
     setLatest(found.ready === null)
     setError(undefined)
@@ -43,7 +43,7 @@ export function useUpdates(auto: boolean): Updates {
   useEffect(() => {
     if (!auto || !supported) return
     // Without a network this fails, and the next one may not.
-    const quietly = () => void look().catch(() => {})
+    const quietly = () => void look(false).catch(() => {})
     quietly()
     const timer = setInterval(quietly, CHECK_MS)
     return () => clearInterval(timer)
@@ -54,7 +54,7 @@ export function useUpdates(auto: boolean): Updates {
     setLatest(false)
     setError(undefined)
     try {
-      await look()
+      await look(true)
     } catch (e) {
       setError(e)
     } finally {
