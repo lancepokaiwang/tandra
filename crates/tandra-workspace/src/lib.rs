@@ -1,6 +1,7 @@
 //! What the desktop app does inside a project folder, without any UI code.
 
 mod agents;
+mod appimage;
 mod chat;
 mod conversation;
 mod editor;

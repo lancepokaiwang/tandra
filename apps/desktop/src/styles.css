@@ -429,6 +429,10 @@ main {
 .add {
   justify-content: center;
 }
+.place.update {
+  color: var(--green);
+  background: var(--green-soft);
+}
 
 /* Overview */
 .overview {
