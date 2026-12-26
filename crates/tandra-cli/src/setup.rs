@@ -21,7 +21,7 @@ When you start a task, set it to in_progress with update_task; set it to done wh
 Before you stop, call add_handoff with what is done and what comes next.
 <!-- tandra:end -->";
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     pub path: PathBuf,
     /// `None` when the file does not exist yet.
@@ -60,7 +60,7 @@ fn server_files(home: &Path) -> [(&'static str, PathBuf); 3] {
 }
 
 /// The plan for the window, which shows it before anything is written.
-pub fn describe(home: &Path, changes: &[Change]) -> Value {
+pub fn describe(home: &Path, server: &Path, changes: &[Change]) -> Value {
     let shown = changes.iter().map(|c| {
         json!({
             "path": c.path,
@@ -69,8 +69,13 @@ pub fn describe(home: &Path, changes: &[Change]) -> Value {
             "reformats": reformats(c),
         })
     });
-    let connected = server_files(home)
-        .map(|(agent, file)| (agent.to_owned(), changes.iter().all(|c| c.path != file).into()));
+    // A file can still lack something that only makes it easier.
+    let connected = server_files(home).map(|(agent, file)| {
+        let text = read(&file).ok().flatten().unwrap_or_default();
+        let command = command_in(&file, &text);
+        let works = command.is_some_and(|c| Path::new(&c) == server || is_server(&c));
+        (agent.to_owned(), works.into())
+    });
     json!({
         "changes": shown.collect::<Vec<_>>(),
         "connected": Map::from_iter(connected),
@@ -78,11 +83,31 @@ pub fn describe(home: &Path, changes: &[Change]) -> Value {
     })
 }
 
-/// Tells whether a plan is still the one that was shown.
+/// Tells whether a plan is still the one that was shown. The rest of a file does
+/// not count: Claude Code writes to its own all the time.
 pub fn digest(changes: &[Change]) -> String {
     let mut hasher = DefaultHasher::new();
-    changes.hash(&mut hasher);
+    for c in changes {
+        (&c.path, c.before.is_none(), preview(c), reformats(c)).hash(&mut hasher);
+    }
     format!("{:016x}", hasher.finish())
+}
+
+/// Whether an agent can start Tandra with this command.
+fn is_server(command: &str) -> bool {
+    let path = Path::new(command);
+    path.is_absolute() && path.file_stem().is_some_and(|n| n == "tandra-mcp") && path.is_file()
+}
+
+/// The command of the `tandra` entry in a file that names MCP servers.
+fn command_in(file: &Path, text: &str) -> Option<String> {
+    let text = text.trim_start_matches('\u{feff}');
+    if file.extension().is_some_and(|e| e == "toml") {
+        let doc: DocumentMut = text.parse().ok()?;
+        return Some(doc.get("mcp_servers")?.get("tandra")?.get("command")?.as_str()?.to_owned());
+    }
+    let all: Value = serde_json::from_str(text).ok()?;
+    Some(all.pointer("/mcpServers/tandra/command")?.as_str()?.to_owned())
 }
 
 /// Works out every change without writing. Files that need none are left out.
@@ -92,9 +117,19 @@ pub fn plan_setup<'a>(
     project: impl Into<Option<&'a Path>>,
     mcp_bin: &Path,
 ) -> Result<Vec<Change>> {
+    plan(home, project.into(), mcp_bin, false)
+}
+
+/// Like `plan_setup`, but an agent that can start another copy of Tandra keeps
+/// it. A window that is only tried out must not move agents that work.
+pub fn plan_missing(home: &Path, project: Option<&Path>, mcp_bin: &Path) -> Result<Vec<Change>> {
+    plan(home, project, mcp_bin, true)
+}
+
+fn plan(home: &Path, project: Option<&Path>, mcp_bin: &Path, keep: bool) -> Result<Vec<Change>> {
     let bin = mcp_bin.to_string_lossy();
-    let json_edit = |text: &str| edit_json(text, &bin);
-    let toml_edit = |text: &str| edit_toml(text, &bin);
+    let json_edit = |text: &str| edit_json(text, &bin, keep);
+    let toml_edit = |text: &str| edit_toml(text, &bin, keep);
     let claude_rule = |text: &str| allow(text, &["mcp__tandra__*", "mcp__tandra"]);
     let antigravity_rule = |text: &str| allow(text, &["mcp(tandra/*)"]);
     let [(_, claude), (_, codex), (_, antigravity)] = server_files(home);
@@ -104,7 +139,6 @@ pub fn plan_setup<'a>(
         (codex, &toml_edit),
         (antigravity, &json_edit),
     ];
-    let project = project.into();
     if let Some(project) = project {
         files.push((project.join("AGENTS.md"), &edit_instructions));
     }
@@ -322,8 +356,9 @@ fn pretty(value: &Value) -> String {
     format!("{value:#}\n")
 }
 
-/// Sets `mcpServers.tandra`. Other keys of an existing entry are kept.
-fn edit_json(text: &str, bin: &str) -> std::result::Result<String, String> {
+/// Sets `mcpServers.tandra`. Other keys of an existing entry are kept. With
+/// `keep`, so is a server that works.
+fn edit_json(text: &str, bin: &str, keep: bool) -> std::result::Result<String, String> {
     let old: Value = if text.trim().is_empty() {
         json!({})
     } else {
@@ -333,6 +368,9 @@ fn edit_json(text: &str, bin: &str) -> std::result::Result<String, String> {
     let root = new.as_object_mut().ok_or("the top level is not an object")?;
     let servers = object_entry(root, "mcpServers")?;
     let entry = object_entry(servers, "tandra")?;
+    if keep && entry.get("command").and_then(Value::as_str).is_some_and(is_server) {
+        return Ok(text.to_owned());
+    }
     entry.insert("command".into(), bin.into());
     entry.insert("args".into(), json!([]));
     Ok(if new == old { text.to_owned() } else { pretty(&new) })
@@ -369,8 +407,9 @@ fn object_entry<'a>(
         .ok_or_else(|| format!("`{key}` is not an object"))
 }
 
-/// Sets `[mcp_servers.tandra]`, keeping comments and layout.
-fn edit_toml(text: &str, bin: &str) -> std::result::Result<String, String> {
+/// Sets `[mcp_servers.tandra]`, keeping comments and layout. With `keep`, a
+/// server that works stays, too.
+fn edit_toml(text: &str, bin: &str, keep: bool) -> std::result::Result<String, String> {
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
     let mut parent = Table::new();
     parent.set_implicit(true);
@@ -384,10 +423,12 @@ fn edit_toml(text: &str, bin: &str) -> std::result::Result<String, String> {
         .or_insert(Item::Table(Table::new()))
         .as_table_like_mut()
         .ok_or("`mcp_servers.tandra` is not a table")?;
-    if entry.get("command").and_then(Item::as_str) != Some(bin) {
+    let command = entry.get("command").and_then(Item::as_str);
+    let stays = keep && command.is_some_and(is_server);
+    if !stays && command != Some(bin) {
         entry.insert("command", value(bin));
     }
-    if !entry.get("args").and_then(Item::as_array).is_some_and(Array::is_empty) {
+    if !stays && !entry.get("args").and_then(Item::as_array).is_some_and(Array::is_empty) {
         entry.insert("args", value(Array::new()));
     }
     // The user may want to be asked.

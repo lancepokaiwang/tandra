@@ -5,7 +5,9 @@ use std::process::ExitCode;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use tandra_cli::i18n::{Lang, Msg, detect_lang, t};
-use tandra_cli::setup::{SetupError, apply, describe, digest, plan_setup, preview, reformats};
+use tandra_cli::setup::{
+    SetupError, apply, describe, digest, plan_missing, plan_setup, preview, reformats,
+};
 use tandra_core::{Context, Error, Project, Status, Store, Task, TaskPatch};
 
 #[derive(Parser)]
@@ -249,9 +251,9 @@ fn quiet_setup(args: &SetupArgs, lang: Lang) -> Result<(), String> {
     let project = args.project.as_deref().map(|p| project_folder(p, lang)).transpose()?;
     let (home, server) = setup_places(args, lang)?;
     let failed = |e| t(lang, Msg::SetupFailed(&e));
-    let changes = plan_setup(&home, project.as_deref(), &server).map_err(failed)?;
+    let changes = plan_missing(&home, project.as_deref(), &server).map_err(failed)?;
     let Some(shown) = &args.apply else {
-        println!("{}", describe(&home, &changes));
+        println!("{}", describe(&home, &server, &changes));
         return Ok(());
     };
     if *shown != digest(&changes) {

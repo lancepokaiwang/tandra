@@ -515,3 +515,53 @@ fn without_a_project_only_the_settings_of_the_agents_are_planned() {
     assert_eq!(all.len(), 4);
     assert!(all.iter().all(|c| c.path.starts_with(e.home.path())));
 }
+
+fn plan_of(o: &Output) -> serde_json::Value {
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    serde_json::from_slice(&o.stdout).unwrap()
+}
+
+/// Claude Code writes to its file all the time while it runs.
+#[test]
+fn the_window_can_write_although_another_part_of_a_file_has_changed() {
+    let e = Env::new();
+    write(&e.claude(), "{\n  \"starts\": 1\n}\n");
+    let plan = plan_of(&run_json(&e, &["--json"]));
+    write(&e.claude(), "{\n  \"starts\": 2,\n  \"tips\": {}\n}\n");
+    let o = run_json(&e, &["--apply", plan["digest"].as_str().unwrap()]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let now = json(&e.claude());
+    assert_eq!(now["starts"], 2);
+    assert!(now["mcpServers"]["tandra"]["command"].is_string());
+}
+
+#[test]
+fn the_window_keeps_another_server_that_works() {
+    let e = Env::new();
+    let other = e.project.path().join(format!("tandra-mcp{}", std::env::consts::EXE_SUFFIX));
+    fs::write(&other, "").unwrap();
+    let entry = serde_json::json!({"mcpServers": {"tandra": {"command": other, "args": ["-v"]}}});
+    write(&e.claude(), &entry.to_string());
+    let toml = toml_edit::value(other.to_str().unwrap()).to_string();
+    write(&e.codex(), &format!("[mcp_servers.tandra]\ncommand = {toml}\nargs = []\n"));
+    // This one is gone, so it is replaced.
+    write(
+        &e.antigravity(),
+        r#"{"mcpServers": {"tandra": {"command": "/gone/tandra-mcp", "args": []}}}"#,
+    );
+    let plan = plan_of(&run_json(&e, &["--json"]));
+    let connected = serde_json::json!({"claude": true, "codex": true, "antigravity": false});
+    assert_eq!(plan["connected"], connected);
+    let o = run_json(&e, &["--apply", plan["digest"].as_str().unwrap()]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(json(&e.claude()), entry);
+    let codex: toml_edit::DocumentMut = fs::read_to_string(e.codex()).unwrap().parse().unwrap();
+    assert_eq!(codex["mcp_servers"]["tandra"]["command"].as_str(), other.to_str());
+    // What only makes it easier is still added.
+    let mode = codex["mcp_servers"]["tandra"]["default_tools_approval_mode"].as_str();
+    assert_eq!(mode, Some("approve"));
+    let new = json(&e.antigravity())["mcpServers"]["tandra"]["command"].clone();
+    assert_ne!(new, "/gone/tandra-mcp");
+    // The command line still moves all of them, for example to the copy that updates itself.
+    assert!(e.plan().iter().any(|c| c.path == e.claude()));
+}
