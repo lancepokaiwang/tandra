@@ -327,6 +327,10 @@ export type Chat = {
   /** Asks for what a helper has done, which comes as events. */
   look(helper: string): Promise<void>
   stop(helper: string): Promise<void>
+  /**
+   * Resolves when the tool has ended. What was asked for before but waits for
+   * the tool to open is not sent any more. After an error it can be tried again.
+   */
   close(): Promise<void>
 }
 
@@ -339,17 +343,33 @@ export function openChat(
 ): Chat {
   const events = new Channel<ChatEvent[]>(onEvents)
   const opened = invoke<number>('chat_open', { projectId, tool, resume, events })
+  let over = false
+  let closing: Promise<void> | undefined
+  const call = async (command: string, args = {}) => {
+    const id = await opened
+    if (!over) await invoke<void>(command, { id, ...args })
+  }
+  const end = async () => {
+    // One that never opened has nothing to close.
+    const id = await opened.catch(() => null)
+    if (id !== null) await invoke<void>('chat_close', { id })
+  }
   return {
     opened,
-    prepare: async () => invoke<void>('chat_prepare', { id: await opened }),
-    set: async (setting, value) => invoke<void>('chat_set', { id: await opened, setting, value }),
-    send: async (text) => invoke<void>('chat_send', { id: await opened, text }),
-    answer: async (ask, answer) => invoke<void>('chat_answer', { id: await opened, ask, answer }),
-    interrupt: async () => invoke<void>('chat_interrupt', { id: await opened }),
-    look: async (helper) => invoke<void>('chat_look', { id: await opened, helper }),
-    stop: async (helper) => invoke<void>('chat_stop', { id: await opened, helper }),
-    // One that never opened has nothing to close.
-    close: () => opened.then((id) => invoke<void>('chat_close', { id })).catch(() => {}),
+    prepare: () => call('chat_prepare'),
+    set: (setting, value) => call('chat_set', { setting, value }),
+    send: (text) => call('chat_send', { text }),
+    answer: (ask, answer) => call('chat_answer', { ask, answer }),
+    interrupt: () => call('chat_interrupt'),
+    look: (helper) => call('chat_look', { helper }),
+    stop: (helper) => call('chat_stop', { helper }),
+    close() {
+      over = true
+      return (closing ??= end().catch((error) => {
+        closing = undefined
+        throw error
+      }))
+    },
   }
 }
 

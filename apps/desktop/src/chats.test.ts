@@ -1,6 +1,7 @@
+import { mockIPC } from '@tauri-apps/api/mocks'
 import { expect, test } from 'vitest'
 import type { ChatEvent } from './api'
-import { isWorking, reduce, START } from './chats'
+import { Chats, isWorking, reduce, START } from './chats'
 
 const after = (...events: ChatEvent[]) => reduce(START, events)
 
@@ -103,4 +104,32 @@ test('a helper that nobody has announced does not run, and its steps end with th
   expect(isWorking(after({ type: 'inside', id: 'h', events: [step] }))).toBe(false)
   const closed = after({ ...news, state: 'running' }, { type: 'inside', id: 'h', events: [step] }, { type: 'closed', error: null })
   expect(closed.helpers[0]!.inside.items).toMatchObject([{ state: 'done' }])
+})
+
+test('a chat whose tool is ended keeps its text and the reason, and can be opened again', async () => {
+  const calls: string[] = []
+  let say = (_: ChatEvent[]) => {}
+  mockIPC((command, args) => {
+    calls.push(command)
+    if (command !== 'chat_open') return null
+    say = (args as { events: { onmessage: typeof say } }).events.onmessage
+    return 1
+  })
+  const chats = new Chats(1)
+  chats.open('c', 'codex', null)
+  chats.send('c', 'go')
+  await new Promise((resolve) => setTimeout(resolve))
+  say([{ type: 'text', id: 'a', role: 'agent', text: 'On it', append: false }])
+  await chats.end('c', 'the reason')
+  // What the tool still says at its end does not count.
+  say([{ type: 'working' }, { type: 'closed', error: 'killed' }])
+  chats.send('c', 'more')
+  expect(chats.state('c')).toMatchObject({ closed: true, busy: false, error: 'the reason' })
+  expect(chats.state('c')!.items).toHaveLength(2)
+  await chats.end('c', 'another one')
+  expect(chats.state('c')!.error).toBe('the reason')
+  chats.reopen('c')
+  expect(chats.state('c')).toMatchObject({ closed: false, error: undefined })
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(calls).toEqual(['chat_open', 'chat_send', 'chat_close', 'chat_open'])
 })

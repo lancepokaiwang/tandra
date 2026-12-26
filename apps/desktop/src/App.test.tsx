@@ -2164,29 +2164,35 @@ test('a run that belongs to somebody else stops, says why, and is not reported a
   answers.dispatch_report = () => null
   await round()
   const before = reports().length
-  expect(sent('chat_interrupt')).toEqual([{ id: 1 }])
-  await say({ type: 'idle', error: null })
+  expect(sent('chat_close')).toEqual([{ id: 1 }])
   await round()
   expect((await screen.findByRole('alert')).textContent).toContain('不再執行這筆派工')
   expect(reports()).toHaveLength(before)
   expect(sent('dispatch_claim').at(-1)).toEqual({ held: [] })
 })
 
-test('a new attempt stops the chat of the one before, and starts its own', async () => {
+test('a new attempt ends the tool of the one before, and starts its own chat', async () => {
   const add = await running()
   add(claimed({ attempts: 2 }))
   await round()
-  // The old turn has not ended yet.
-  expect(sent('chat_open')).toHaveLength(1)
-  await say({ type: 'idle', error: null })
-  await settle()
-  const order = calls.map(([command]) => command).filter((c) => c === 'chat_open' || c === 'chat_interrupt')
-  expect(order).toEqual(['chat_open', 'chat_interrupt', 'chat_open'])
-  expect(sent('chat_interrupt')).toEqual([{ id: 1 }])
+  const order = calls.map(([command]) => command).filter((c) => /^chat_(open|close)$/.test(c))
+  expect(order).toEqual(['chat_open', 'chat_close', 'chat_open'])
   await round()
   expect(sent('dispatch_report').at(-1)).toMatchObject({ attempt: 2 })
   expect(sent('dispatch_claim').at(-1)).toEqual({ held: [40] })
   expect(messages()).toHaveLength(2)
+})
+
+test('claims that fail again and again are shown', async () => {
+  queue()
+  answers.dispatch_claim = () => {
+    throw new Error('database is locked')
+  }
+  render(<App />)
+  await round()
+  expect(screen.queryByRole('alert')).toBeNull()
+  await round()
+  expect(screen.getByRole('alert').textContent).toContain('database is locked')
 })
 
 test('a report that fails is tried again in the next round', async () => {
@@ -2232,13 +2238,21 @@ test('a problem beside the turn leaves the run as it is', async () => {
   expect(sent('dispatch_claim').at(-1)).toEqual({ held: [40] })
 })
 
-test('a run whose turn fails is reported once, and the helpers that go on are stopped', async () => {
+test('a run whose turn fails is reported once, and its tool ends if a helper goes on', async () => {
   await running()
-  await say(READY, { ...HELPER, can_stop: true }, { type: 'idle', error: 'limit reached' })
+  await say(READY, HELPER, { type: 'idle', error: 'limit reached' })
   await round()
   await round()
   expect(reports()).toEqual(['working', 'failed: limit reached'])
-  expect(sent('chat_stop')).toEqual([{ id: 1, helper: 'h' }])
+  expect(sent('chat_close')).toEqual([{ id: 1 }])
+})
+
+test('a chat whose turn has failed stays open if nothing works there', async () => {
+  await running()
+  await say(READY, { type: 'idle', error: 'limit reached' })
+  await round()
+  expect(reports()).toEqual(['working', 'failed: limit reached'])
+  expect(sent('chat_close')).toEqual([])
 })
 
 /** The task tab beside the chat of its run. */
@@ -2250,21 +2264,26 @@ const openRunning = async (more: object = {}) => {
   await userEvent.click(listedRow())
 }
 
-test('stopping interrupts the chat and fails the run, also after two clicks', async () => {
+test('stopping ends the tool and fails the run, also after two clicks', async () => {
   await openRunning()
   await userEvent.dblClick(dispatchPart().getByRole('button', { name: '停止' }))
   await round()
-  expect(sent('chat_interrupt')).toEqual([{ id: 1 }])
+  expect(sent('chat_close')).toEqual([{ id: 1 }])
   expect(reports()).toEqual(['working', 'failed: stopped'])
   expect(dispatchPart().queryByRole('button', { name: '停止' })).toBeNull()
+  // The chat is still there, says why, and can be opened again.
+  await userEvent.click(screen.getByRole('tab', { name: /Take over task #7/ }))
+  expect(screen.queryByRole('group', { name: '接手任務的指示還沒送出' })).toBeNull()
+  expect(screen.getByRole('alert').textContent).toContain('派工已停止')
+  expect(screen.getByRole('button', { name: '重新連線' })).toBeTruthy()
 })
 
-test('stopping a run that waits only reports it', async () => {
+test('stopping a run that waits ends its tool, too', async () => {
   await openRunning()
   await say(READY, { type: 'idle', error: null })
   await userEvent.click(dispatchPart().getByRole('button', { name: '停止' }))
   await round()
-  expect(sent('chat_interrupt')).toEqual([])
+  expect(sent('chat_close')).toEqual([{ id: 1 }])
   expect(reports()).toEqual(['working', 'rested', 'failed: stopped'])
 })
 
@@ -2274,7 +2293,8 @@ test('stopping the turn in the chat fails the run, too', async () => {
   await say(READY)
   await click('停止')
   await round()
-  expect(sent('chat_interrupt')).toEqual([{ id: 1 }])
+  // An interrupt alone may not reach the tool.
+  expect(sent('chat_close')).toEqual([{ id: 1 }])
   expect(reports()).toEqual(['working', 'failed: stopped'])
 })
 

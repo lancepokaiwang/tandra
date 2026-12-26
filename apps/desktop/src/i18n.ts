@@ -346,6 +346,7 @@ const en = {
     outside: () => 'This path is outside the project folder.',
     not_found: () => 'This file or folder was not found.',
     unknown_project: () => 'This project is no longer registered.',
+    dispatch_stopped: () => 'The dispatch was stopped, so this chat has ended.',
     dispatch_lost: () =>
       'This chat no longer runs the dispatch, which has ended or started again elsewhere. It was stopped so that two agents do not work on the same task.',
     duplicate_project: () => 'This folder is already a project.',
@@ -688,6 +689,7 @@ const zhTW: Texts = {
     outside: () => '這個路徑在專案資料夾之外。',
     not_found: () => '找不到這個檔案或資料夾。',
     unknown_project: () => '這個專案已經不在清單裡。',
+    dispatch_stopped: () => '派工已停止，所以這個對話已結束。',
     dispatch_lost: () => '這個對話不再執行這筆派工，因為派工已經結束，或已在別處重新開始。為了避免兩個 AI 做同一個任務，這個對話已停止。',
     duplicate_project: () => '這個資料夾已經是專案了。',
     store: (detail) => `無法讀寫紀錄：${detail}`,

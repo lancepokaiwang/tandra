@@ -66,7 +66,7 @@ export function App() {
       if (asked === version.current) setListError(e)
     }
   }, [])
-  const [runs, runner] = useDispatches(projects, load)
+  const [runs, runner] = useDispatches(projects, load, setActionError)
   // Their projects are opened in the back, and stay open for the chats.
   useEffect(() => setVisited((ids) => [...new Set([...ids, ...runs.map((run) => run.project_id)])]), [runs])
   /** The task that was clicked in the overview. A new object for each click. */
