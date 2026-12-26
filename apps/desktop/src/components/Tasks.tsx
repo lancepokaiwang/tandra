@@ -64,7 +64,7 @@ export function TaskView(props: {
 }) {
   const { task } = props
   const t = useTexts()
-  const busyId = useId()
+  const hintId = useId()
   // A second agent would get in the way of the one that runs the dispatch.
   const busy = !!task.latest_dispatch && isActive(task.latest_dispatch)
   const handoff = task.latest_handoff
@@ -79,21 +79,15 @@ export function TaskView(props: {
         </span>
       </p>
       {task.status !== 'done' && (
-        <div
-          className="hand-over"
-          role="group"
-          aria-label={t.handOverTo}
-          aria-describedby={busy ? busyId : undefined}
-          title={t.handOverHint}
-        >
+        <div className="hand-over" role="group" aria-label={t.handOverTo} aria-describedby={busy ? hintId : undefined}>
           <span>{t.handOverTo}</span>
           {TOOLS.map((tool) => (
-            <button key={tool} disabled={busy} onClick={() => props.onHandOver(task, tool)}>
+            <button key={tool} disabled={busy} aria-describedby={hintId} onClick={() => props.onHandOver(task, tool)}>
               <Icon name={tool} size={14} />
               {t.programs[tool]}
             </button>
           ))}
-          {busy && <small id={busyId}>{t.dispatchBusy}</small>}
+          <small id={hintId}>{busy ? t.dispatchBusy : t.handOverHint}</small>
         </div>
       )}
       {task.description && <p className="prose">{task.description}</p>}

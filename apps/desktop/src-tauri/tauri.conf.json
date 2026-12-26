@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Tandra",
-  "version": "0.1.0",
   "identifier": "io.github.lancepokaiwang.tandra",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -23,5 +22,13 @@
     "active": true,
     "targets": "all",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/lancepokaiwang/tandra/releases/latest/download/latest.json"],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDNBRDc5MzBBM0NBMDkxM0MKUldROGthQThDcFBYT3I3Z3ZNT2lYOTh4TnEvQmlKL0dTTzJqK0I4VEF2R0kzL1Z0aDVqWUp5MDgK",
+      "requireSignedVersion": true,
+      "windows": { "installMode": "passive" }
+    }
   }
 }

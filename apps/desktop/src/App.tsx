@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ended, type Local, merge, type Now } from './agents'
-import { addProject, listAgents, listActivity, listOpenTasks, listProjects, type Project } from './api'
+import { addProject, listAgents, listActivity, listOpenTasks, listProjects, type Project, restartToUpdate } from './api'
 import { MenuProvider } from './components/Menu'
 import { Overview } from './components/Overview'
 import { type Place, ProjectList } from './components/ProjectList'
@@ -13,6 +13,7 @@ import { useDispatches } from './dispatch'
 import { useLoaded, useRefresh } from './hooks'
 import { describeError, detectLanguage, texts, TextsContext } from './i18n'
 import { SettingsContext, useSettingsStore } from './settings'
+import { useUpdates } from './updates'
 
 /** The overview asks git about every project, so it does that less often. */
 const OVERVIEW_MS = 5000
@@ -22,6 +23,7 @@ const AGENTS_MS = 2500
 export function App() {
   const [settings, changeSettings] = useSettingsStore()
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const updates = useUpdates(settings.autoUpdate)
   const [projects, setProjects] = useState<Project[]>()
   const [selected, setSelected] = useState<Place>(null)
   // Projects that were opened once stay mounted, so their terminals go on.
@@ -115,6 +117,11 @@ export function App() {
     }
   }
 
+  const update = () => {
+    setActionError(undefined)
+    restartToUpdate().catch(setActionError)
+  }
+
   const countLive = useCallback(
     (id: number, count: number) => setLive((all) => ({ ...all, [id]: count })),
     [],
@@ -143,6 +150,8 @@ export function App() {
               onSelect={select}
               onAdd={add}
               onSettings={() => setSettingsOpen(true)}
+              update={updates.status?.ready ?? null}
+              onUpdate={update}
               expanded={settings.sidebar}
               onExpand={(sidebar) => changeSettings({ sidebar })}
             />
@@ -202,6 +211,7 @@ export function App() {
             <SettingsDialog
               settings={settings}
               onChange={changeSettings}
+              updates={updates}
               onClose={() => setSettingsOpen(false)}
             />
           )}

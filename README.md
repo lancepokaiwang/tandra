@@ -8,16 +8,38 @@
 
 ## 安裝
 
-目前沒有現成的安裝檔，需要從原始碼編譯。
+### 1. 安裝 Tandra
 
-### 1. 前置需求
+從 [GitHub 的最新版本](https://github.com/lancepokaiwang/tandra/releases/latest)下載：
 
-| 需要 | 用途 | 安裝連結 |
-| --- | --- | --- |
-| Git | 下載原始碼 | [git-scm.com](https://git-scm.com/downloads) |
-| Rust 最新穩定版 | 編譯 | [rustup.rs](https://rustup.rs/) |
-| C++ 編譯工具 | 編譯內建的 SQLite | 見下方各系統說明 |
-| 至少一個 agent | 使用 Tandra 的對象 | 見下表 |
+| 系統 | 檔案 |
+| --- | --- |
+| Windows | `Tandra_<版本>_x64-setup.exe` |
+| macOS（Apple 晶片） | `Tandra_<版本>_aarch64.dmg` |
+| macOS（Intel） | `Tandra_<版本>_x64.dmg` |
+| Linux（x86_64） | `Tandra_<版本>_amd64.AppImage` |
+
+安裝檔沒有向 Microsoft 或 Apple 購買簽章，所以第一次開啟時系統會警告：
+
+- **Windows**：在 SmartScreen 視窗按「其他資訊」→「仍要執行」。
+- **macOS**：先開啟一次，再到「系統設定」→「隱私權與安全性」按「強制打開」。
+- **Linux**：先執行 `chmod +x Tandra_*.AppImage`。
+
+裝好後**開啟 Tandra 一次**。它會把 `tandra`（你用的指令）和 `tandra-mcp`（由 agent 啟動）放進固定的資料夾，之後也由它更新：
+
+| 系統 | 資料夾 |
+| --- | --- |
+| Windows | `%USERPROFILE%\.tandra\bin` |
+| macOS | `~/Library/Application Support/tandra/bin` |
+| Linux | `~/.local/share/tandra/bin` |
+
+想直接輸入 `tandra`，請把這個資料夾加進 PATH；否則用完整路徑執行。
+
+也可以[從原始碼編譯](#從原始碼編譯)，但那樣不會自動更新。
+
+### 2. 安裝 agent
+
+至少需要一個：
 
 | Agent | 安裝連結 |
 | --- | --- |
@@ -25,55 +47,6 @@
 | Claude Code VS Code 擴充 | [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=anthropic.claude-code) |
 | Codex（ChatGPT 桌面 app） | [Windows 安裝說明](https://learn.chatgpt.com/docs/windows/windows-app)、[其他系統](https://learn.chatgpt.com/docs) |
 | Antigravity | [antigravity.google/download](https://antigravity.google/download) |
-
-**Windows**
-
-1. 安裝 Git。
-2. 從 [rustup.rs](https://rustup.rs/) 下載並執行 `rustup-init.exe`。
-3. 如果它說缺少 Visual C++ 工具，選擇自動安裝。這會安裝 Visual Studio Community，個人使用免費。
-4. 其他選項用預設值，完成後關掉終端機再重新開啟。
-
-想自己安裝 C++ 工具的話，從 [Visual Studio 下載頁](https://visualstudio.microsoft.com/downloads/)取得安裝程式，勾選「使用 C++ 的桌面開發」。細節見 [rustup 的 Windows 說明](https://rust-lang.github.io/rustup/installation/windows-msvc.html)。
-
-**macOS**
-
-```sh
-xcode-select --install   # Git 與 C++ 編譯工具
-```
-
-接著依 [rustup.rs](https://rustup.rs/) 首頁的指令安裝 Rust，再重新開啟終端機。
-
-**Linux（Debian、Ubuntu）**
-
-```sh
-sudo apt install build-essential curl git
-```
-
-接著依 [rustup.rs](https://rustup.rs/) 首頁的指令安裝 Rust，再重新開啟終端機。
-
-**確認**：下面兩個指令都要顯示版本號。
-
-```sh
-git --version
-cargo --version
-```
-
-### 2. 編譯並安裝 Tandra
-
-```sh
-git clone https://github.com/lancepokaiwang/tandra.git
-cd tandra
-cargo install --locked --path crates/tandra-mcp
-cargo install --locked --path crates/tandra-cli
-```
-
-兩個都要裝：`tandra` 是你用的指令，`tandra-mcp` 由 agent 啟動。它們會裝在同一個資料夾（預設是 `~/.cargo/bin`），`tandra setup` 靠這點找到 `tandra-mcp`。
-
-確認安裝成功：
-
-```sh
-tandra --version
-```
 
 ### 3. 連接你的專案與 agent
 
@@ -84,6 +57,10 @@ cd 你的專案
 tandra project add .   # 註冊專案
 tandra setup           # 設定三個 agent
 ```
+
+`tandra` 不在 PATH 時，Windows 的 PowerShell 寫成 `& "$HOME\.tandra\bin\tandra.exe" setup`。
+
+以前用 `cargo install` 安裝的人，改用安裝檔後要以新資料夾裡的 `tandra` 重新執行一次 `setup`，agent 才會改用會自動更新的那一份。舊的可以用 `cargo uninstall tandra-cli tandra-mcp` 移除，先關閉所有 agent。
 
 `tandra setup` 會先列出每個變更，你輸入 `y` 才寫入：
 
@@ -111,23 +88,22 @@ tandra setup           # 設定三個 agent
 - Cowork 寫的紀錄會標成 `claude-code`。
 - 如果它沒有主動讀取紀錄，直接說「先用 tandra 讀取目前的工作」。
 
-### 更新
+### 自動更新
 
-先完全關閉所有 agent。還在執行的 agent 用的是舊版，Windows 也無法覆寫執行中的 `tandra-mcp`。再到 `tandra` 資料夾執行：
+Tandra 開啟時與之後每 6 小時檢查一次 GitHub 上的新版本，在背景下載並驗證簽章：
 
-```sh
-git pull
-cargo install --locked --path crates/tandra-mcp
-cargo install --locked --path crates/tandra-cli
-```
+- 下載好後，左下角出現「重新啟動並更新」。按下去會關閉進行中的終端機和聊天。
+- 不按的話，關閉 Tandra 時自動安裝。同時開著其他 Tandra 視窗時不會安裝，等最後一個關閉。
+- `tandra` 和 `tandra-mcp` 在下次開啟 Tandra 時一起更新。執行中的 agent 不會中斷，重新開啟後才用到新版。
+- 可以在「設定」關閉自動更新，或按「立即檢查」。
 
 ### 常見問題
 
 | 狀況 | 處理方式 |
 | --- | --- |
-| `linker 'link.exe' not found` | 缺少 C++ 編譯工具，見上方 Windows 說明 |
-| 找不到 `cargo` 或 `tandra` 指令 | 重新開啟終端機；仍然找不到就確認 `~/.cargo/bin` 在 PATH 裡 |
-| `setup` 說找不到 `tandra-mcp` | 還沒安裝 `crates/tandra-mcp` |
+| `linker 'link.exe' not found` | 缺少 C++ 編譯工具，見[從原始碼編譯](#從原始碼編譯) |
+| 找不到 `tandra` 指令 | 用完整路徑執行，或把[安裝 Tandra](#1-安裝-tandra) 列出的資料夾加進 PATH。從原始碼編譯的在 `~/.cargo/bin` |
+| `setup` 說找不到 `tandra-mcp` | 先開啟 Tandra 一次。從原始碼編譯的話，還沒安裝 `crates/tandra-mcp` |
 | agent 回報專案不存在 | 在專案資料夾執行 `tandra project add .` |
 | `setup` 警告 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME` | 你改過設定檔位置，需要把同樣的內容手動加到該位置 |
 
@@ -177,9 +153,9 @@ cargo install --locked --path crates/tandra-cli
 
 **交接**有兩種方式，都會開啟新的聊天，自動讓下一個 AI 接手：
 
-- 在任務裡按「交接給」：依最新的交接內容接手。
+- 在任務裡按「交接給」：按下後立即送出，依最新的交接內容接手。如果任務仍在等你回覆，接手的 AI 會先確認問題是否已解決，還沒解決就保留「等你處理」並問你。
 - 在聊天下方按「交接…」：先由目前的 AI 寫下交接，再啟動下一個。
-  - Tandra 會核對交接是不是由這個對話寫下。無法確認時會列出任務讓你選，選擇之前不會啟動任何 AI。舊版 `tandra-mcp` 不支援核對，請依[更新](#更新)重新安裝。
+  - Tandra 會核對交接是不是由這個對話寫下。無法確認時會列出任務讓你選，選擇之前不會啟動任何 AI。舊版 `tandra-mcp` 不支援核對，請依[自動更新](#自動更新)重新安裝。
 
 工具啟動失敗時，還沒送達的訊息會留在輸入框，按「重新連線」後由你決定要不要再送。
 
@@ -203,31 +179,6 @@ cargo install --locked --path crates/tandra-cli
 
 專案清單與 `tandra project list` 相同。在專案、檔案、變更、預覽和終端機上按右鍵有更多功能。左下角的「設定」可以改外觀、配色、語言、終端機字級和動畫。
 
-除了[前置需求](#1-前置需求)，還需要：
-
-| 需要 | 用途 | 安裝連結 |
-| --- | --- | --- |
-| Node.js 24 以上 | 編譯介面 | [nodejs.org](https://nodejs.org/) |
-| `claude`、`codex`、`agy` 指令 | 只需要你會用到的 | [Claude Code](https://code.claude.com/docs)、[Codex](https://learn.chatgpt.com/docs)、[Antigravity](https://antigravity.google/download) |
-| VS Code | 選用，修改檔案 | [code.visualstudio.com](https://code.visualstudio.com/) |
-
-- **Windows**：需要 WebView2，Windows 11 已內建。
-- **Linux（Debian、Ubuntu）**：
-
-  ```sh
-  sudo apt install libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
-  ```
-
-在 `tandra` 資料夾裡編譯：
-
-```sh
-cd apps/desktop
-npm ci
-npm run tauri build -- --no-bundle
-```
-
-第一次需要幾分鐘。完成後，執行檔在 `tandra` 資料夾的 `target/release/tandra-desktop`（Windows 是 `target\release\tandra-desktop.exe`），可以直接執行或建立捷徑。
-
 關閉終端機分頁或整個視窗，會結束裡面的程式。
 
 ## 自動派工
@@ -236,7 +187,7 @@ npm run tauri build -- --no-bundle
 
 ### 開始使用
 
-1. 照[更新](#更新)重新安裝 `tandra-mcp` 並重啟 agent，舊版沒有派工工具。桌面介面也要重新編譯。
+1. 照[自動更新](#自動更新)更新 Tandra 並重啟 agent，舊版沒有派工工具。從原始碼編譯的人，指令、`tandra-mcp` 與桌面介面都要重新編譯。
 2. 對任一個 AI 說明要派什麼，例如：
    - 「用 tandra 把任務 #3 派給 Codex。」
    - 「建兩個任務：API 派給 Codex，說明文件派給 Antigravity，文件要等 API 完成。」
@@ -291,6 +242,7 @@ npm run tauri build -- --no-bundle
 - 同時執行的 AI 共用同一個資料夾。會改到相同檔案的任務，請設成依賴。
 - 每個專案最多 20 筆未結束的派工。
 - 視窗長時間隱藏時，啟動可能稍慢。
+- 按「重新啟動並更新」會關閉聊天，執行中的派工會變成「已中斷」，重新開啟後可以按「重試」。
 
 設計細節見[自動派工設計](docs/superpowers/specs/2026-12-25-auto-dispatch-design.md)。
 
@@ -308,7 +260,7 @@ tandra task update 1 --status waiting   # todo、in_progress、waiting、done
 
 ## 資料存放位置
 
-紀錄存在使用者資料夾的 `tandra.db`（SQLite），不會寫進你的 repo。Tandra 自己不連網，也不會把登入憑證寫進紀錄；PR、用量和聊天是透過你已安裝的官方工具連線。
+紀錄存在使用者資料夾的 `tandra.db`（SQLite），不會寫進你的 repo。Tandra 自己只會連到 GitHub 檢查和下載更新，可以在設定關閉，也不會把登入憑證寫進紀錄；PR、用量和聊天是透過你已安裝的官方工具連線。
 
 | 系統 | 位置 |
 | --- | --- |
@@ -319,6 +271,119 @@ tandra task update 1 --status waiting   # todo、in_progress、waiting、done
 Windows 版不放在 AppData，因為 Windows 會替 Claude 桌面 app 這類封裝程式另存一份私有檔案，紀錄就無法共用。舊版放在 `%APPDATA%\tandra\data` 的紀錄，會在第一次執行新版時自動複製過來，舊檔會保留。更新時若有 agent 沒關，它之後的紀錄會寫進舊檔，新版看不到。
 
 設定 `TANDRA_DATA_DIR` 可以改用其他資料夾。指令列與 agent 啟動的 MCP server 必須看到相同的值。
+
+## 從原始碼編譯
+
+這樣編譯的版本不會自動更新。
+
+### 前置需求
+
+| 需要 | 用途 | 安裝連結 |
+| --- | --- | --- |
+| Git | 下載原始碼 | [git-scm.com](https://git-scm.com/downloads) |
+| Rust 最新穩定版 | 編譯 | [rustup.rs](https://rustup.rs/) |
+| C++ 編譯工具 | 編譯內建的 SQLite | 見下方各系統說明 |
+
+**Windows**
+
+1. 安裝 Git。
+2. 從 [rustup.rs](https://rustup.rs/) 下載並執行 `rustup-init.exe`。
+3. 如果它說缺少 Visual C++ 工具，選擇自動安裝。這會安裝 Visual Studio Community，個人使用免費。
+4. 其他選項用預設值，完成後關掉終端機再重新開啟。
+
+想自己安裝 C++ 工具的話，從 [Visual Studio 下載頁](https://visualstudio.microsoft.com/downloads/)取得安裝程式，勾選「使用 C++ 的桌面開發」。細節見 [rustup 的 Windows 說明](https://rust-lang.github.io/rustup/installation/windows-msvc.html)。
+
+**macOS**
+
+```sh
+xcode-select --install   # Git 與 C++ 編譯工具
+```
+
+接著依 [rustup.rs](https://rustup.rs/) 首頁的指令安裝 Rust，再重新開啟終端機。
+
+**Linux（Debian、Ubuntu）**
+
+```sh
+sudo apt install build-essential curl git
+```
+
+接著依 [rustup.rs](https://rustup.rs/) 首頁的指令安裝 Rust，再重新開啟終端機。
+
+**確認**：下面兩個指令都要顯示版本號。
+
+```sh
+git --version
+cargo --version
+```
+
+### 指令與 MCP server
+
+```sh
+git clone https://github.com/lancepokaiwang/tandra.git
+cd tandra
+cargo install --locked --path crates/tandra-mcp
+cargo install --locked --path crates/tandra-cli
+```
+
+兩個都要裝：`tandra` 是你用的指令，`tandra-mcp` 由 agent 啟動。它們會裝在同一個資料夾（預設是 `~/.cargo/bin`），`tandra setup` 靠這點找到 `tandra-mcp`。
+
+確認安裝成功：
+
+```sh
+tandra --version
+```
+
+### 桌面介面的編譯
+
+除了[前置需求](#前置需求)，還需要：
+
+| 需要 | 用途 | 安裝連結 |
+| --- | --- | --- |
+| Node.js 24 以上 | 編譯介面 | [nodejs.org](https://nodejs.org/) |
+| `claude`、`codex`、`agy` 指令 | 只需要你會用到的 | [Claude Code](https://code.claude.com/docs)、[Codex](https://learn.chatgpt.com/docs)、[Antigravity](https://antigravity.google/download) |
+| VS Code | 選用，修改檔案 | [code.visualstudio.com](https://code.visualstudio.com/) |
+
+- **Windows**：需要 WebView2，Windows 11 已內建。
+- **Linux（Debian、Ubuntu）**：
+
+  ```sh
+  sudo apt install libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+  ```
+
+在 `tandra` 資料夾裡編譯：
+
+```sh
+cd apps/desktop
+npm ci
+npm run tauri build -- --no-bundle
+```
+
+第一次需要幾分鐘。完成後，執行檔在 `tandra` 資料夾的 `target/release/tandra-desktop`（Windows 是 `target\release\tandra-desktop.exe`），可以直接執行或建立捷徑。
+
+### 更新從原始碼編譯的版本
+
+先完全關閉所有 agent。還在執行的 agent 用的是舊版，Windows 也無法覆寫執行中的 `tandra-mcp`。再到 `tandra` 資料夾執行：
+
+```sh
+git pull
+cargo install --locked --path crates/tandra-mcp
+cargo install --locked --path crates/tandra-cli
+```
+
+## 發佈新版
+
+1. 改根目錄 `Cargo.toml` 的 `version`，執行 `cargo check` 更新 `Cargo.lock`，合併到 `main`。
+2. 推標籤，例如 `git tag v0.2.0`，再 `git push origin v0.2.0`。標籤和版本不符時會失敗。
+3. 等 GitHub Actions 的 Release 全部成功，再到 Releases 檢查草稿，按下發佈。發佈後使用者才會收到更新。只有部分成功時不要發佈。
+
+打包需要 repo 的 secrets `TAURI_SIGNING_PRIVATE_KEY` 與 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。私鑰和密碼請另外備份：遺失後，已安裝的 Tandra 不會接受之後的更新，使用者必須重新手動安裝。
+
+在本機打包（在 `apps/desktop` 執行，需要同名的環境變數）：
+
+```sh
+node scripts/bundle-programs.mjs
+npm run tauri build -- --config src-tauri/tauri.release.conf.json
+```
 
 ## 開發
 

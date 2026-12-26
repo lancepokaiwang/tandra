@@ -47,6 +47,8 @@ beforeEach(() => {
     agents: () => [],
     tokens: () => ({ spent: [], unread: 0 }),
     subscription_usage: () => [],
+    update_auto: () => null,
+    update_status: () => ({ version: '0.1.0', supported: false, ready: null }),
     project_changes: () => ({ branch: 'main', changes: [] }),
     project_pulls: () => null,
     dispatch_claim: () => null,
@@ -1290,6 +1292,49 @@ test('a task is handed to another agent with one click', async () => {
   expect(screen.getByRole('log', { name: /Claude Code/ })).toBeTruthy()
 })
 
+const handOverTo = async (group: string) => {
+  render(<App />)
+  await openProject('one')
+  await click(/^(任務|Tasks)/)
+  await click(/Fix it/)
+  return within(screen.getByRole('group', { name: group }))
+}
+
+test.each([
+  ['zh-TW', '交接給', /立即.*送出.*改派/],
+  ['en', 'Hand over to', /right away.*assign/],
+])('what handing over does can be seen and is read out before it is done (%s)', async (language, group, words) => {
+  vi.spyOn(navigator, 'languages', 'get').mockReturnValue([language])
+  answers.project_tasks = () => [toDo({ status: 'waiting' })]
+  const place = await handOverTo(group)
+  const hint = place.getByText(words)
+  const buttons = place.getAllByRole('button')
+  expect(buttons).toHaveLength(3)
+  for (const button of buttons) expect(button.getAttribute('aria-describedby')).toBe(hint.id)
+  expect(document.getElementById(hint.id)).toBe(hint)
+  expect(sent('chat_open')).toEqual([])
+})
+
+test.each([
+  ['a double click', (button: HTMLElement) => userEvent.dblClick(button)],
+  ['Enter that is held', async (button: HTMLElement) => {
+    button.focus()
+    await userEvent.keyboard('{Enter>3/}')
+  }],
+  ['the space bar', async (button: HTMLElement) => {
+    button.focus()
+    await userEvent.keyboard(' ')
+  }],
+])('%s hands a task over once', async (_, press) => {
+  answers.project_tasks = () => [toDo({})]
+  const place = await handOverTo('交接給')
+  await press(place.getByRole('button', { name: 'Codex' }))
+  await waitFor(() => expect(sent('chat_send')).toHaveLength(1))
+  await settle()
+  expect(sent('chat_open')).toHaveLength(1)
+  expect(sent('chat_send')).toHaveLength(1)
+})
+
 test('a finished task has nothing to hand over', async () => {
   answers.project_tasks = () => [toDo({ status: 'done' })]
   render(<App />)
@@ -2526,3 +2571,126 @@ test.each(Object.keys(lost) as (keyof typeof lost)[])(
     expect(offered()).toBeTruthy()
   },
 )
+
+/** Answers as a Tandra that came with an installer. */
+const installed = (ready: string | null = null) => {
+  const status = { version: '0.1.0', supported: true, ready }
+  answers.update_status = () => ({ ...status, ready: null })
+  answers.update_check = () => status
+}
+const callsOf = (command: string) => calls.filter(([c]) => c === command).map(([, args]) => args)
+
+test('looks for an update at the start and every six hours', async () => {
+  installed()
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  try {
+    render(<App />)
+    await waitFor(() => expect(callsOf('update_check')).toHaveLength(1))
+    expect(callsOf('update_auto')).toEqual([{ on: true }])
+    await act(async () => {
+      vi.advanceTimersByTime(6 * 60 * 60 * 1000 - 1)
+    })
+    expect(callsOf('update_check')).toHaveLength(1)
+    await act(async () => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(callsOf('update_check')).toHaveLength(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('without automatic updates it does not look by itself', async () => {
+  localStorage.setItem('tandra.settings', JSON.stringify({ autoUpdate: false }))
+  installed()
+  render(<App />)
+  await click('設定')
+  await screen.findByRole('button', { name: '立即檢查' })
+  await settle()
+  expect(callsOf('update_auto')).toEqual([{ on: false }])
+  expect(callsOf('update_check')).toEqual([])
+})
+
+test('automatic updates can be turned off', async () => {
+  installed()
+  render(<App />)
+  await click('設定')
+  await userEvent.click(await screen.findByLabelText('自動更新'))
+  await waitFor(() => expect(callsOf('update_auto')).toEqual([{ on: true }, { on: false }]))
+  expect(JSON.parse(localStorage.getItem('tandra.settings')!).autoUpdate).toBe(false)
+})
+
+test('a downloaded update can be installed at once', async () => {
+  installed('0.2.0')
+  answers.update_restart = () => {
+    throw { code: 'update', detail: 'disk full' }
+  }
+  render(<App />)
+  const button = await within(screen.getByRole('navigation')).findByRole('button', {
+    name: '重新啟動並更新',
+  })
+  expect(button.title).toContain('0.2.0')
+  await userEvent.click(button)
+  expect(callsOf('update_restart')).toHaveLength(1)
+  expect((await screen.findByRole('alert')).textContent).toBe('無法更新：disk full')
+})
+
+test('there is no button to update without an update', async () => {
+  installed()
+  render(<App />)
+  await waitFor(() => expect(callsOf('update_check')).toHaveLength(1))
+  await settle()
+  expect(screen.queryByRole('button', { name: '重新啟動並更新' })).toBeNull()
+})
+
+test('only a check that the user asked for shows its error', async () => {
+  installed()
+  answers.update_check = () => {
+    throw { code: 'update', detail: 'offline' }
+  }
+  render(<App />)
+  await waitFor(() => expect(callsOf('update_check')).toHaveLength(1))
+  await settle()
+  await click('設定')
+  expect(screen.queryByRole('alert')).toBeNull()
+  await click('立即檢查')
+  expect((await screen.findByRole('alert')).textContent).toBe('無法更新：offline')
+  installed()
+  await click('立即檢查')
+  expect(await screen.findByText('已是最新版')).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('a build from source says that it does not update itself', async () => {
+  render(<App />)
+  await click('設定')
+  expect(await screen.findByText('這是從原始碼編譯的版本，不會自動更新。')).toBeTruthy()
+  expect(screen.getByText('0.1.0')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '立即檢查' })).toBeNull()
+  expect(screen.queryByLabelText('自動更新')).toBeNull()
+  expect(callsOf('update_check')).toEqual([])
+})
+
+test('takes over settings that another window has changed', async () => {
+  installed()
+  render(<App />)
+  await waitFor(() => expect(callsOf('update_auto')).toEqual([{ on: true }]))
+  localStorage.setItem('tandra.settings', JSON.stringify({ autoUpdate: false }))
+  // The event of the storage may not reach other processes on every system.
+  act(() => void window.dispatchEvent(new Event('focus')))
+  await waitFor(() => expect(callsOf('update_auto')).toEqual([{ on: true }, { on: false }]))
+  localStorage.setItem('tandra.settings', JSON.stringify({ autoUpdate: true }))
+  act(() => void window.dispatchEvent(new StorageEvent('storage', { key: 'tandra.settings' })))
+  await waitFor(() => expect(callsOf('update_auto')).toHaveLength(3))
+})
+
+test('changing a setting keeps what another window has changed', async () => {
+  installed()
+  render(<App />)
+  await click('設定')
+  await screen.findByLabelText('自動更新')
+  localStorage.setItem('tandra.settings', JSON.stringify({ autoUpdate: false }))
+  await userEvent.click(screen.getByLabelText('動畫'))
+  const saved = JSON.parse(localStorage.getItem('tandra.settings')!)
+  expect(saved).toMatchObject({ autoUpdate: false, motion: false })
+})

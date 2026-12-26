@@ -29,6 +29,7 @@ fn existing(root: &Path, rel: &str) -> Result<PathBuf> {
 }
 
 fn start(mut command: Command, error: fn(String) -> Error, not_found: &str) -> Result<()> {
+    crate::appimage::leave_std(&mut command);
     let mut child =
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(
             |e| match e.kind() {
