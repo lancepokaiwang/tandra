@@ -597,3 +597,16 @@ test('a schedule is written down and can start at once', async () => {
   expect(sent('chat_open').at(-1)).toMatchObject({ tool: 'claude', projectId: 1 })
   localStorage.removeItem('tandra.schedules')
 })
+
+test('each piece of code can be copied, also while the message goes on', async () => {
+  await newChat()
+  const text = (text: string) => say({ type: 'text', id: 'a', role: 'agent', text, append: true })
+  text('One:\n\n```sh\nnpm ci\n```\n')
+  await click('複製程式碼')
+  text('\nTwo:\n\n```js\nconst a = "<b>"\n\nrun(a)\n```\n')
+  const buttons = await screen.findAllByRole('button', { name: '複製程式碼' })
+  expect(buttons).toHaveLength(2)
+  await userEvent.click(buttons[1]!)
+  const copied = sent('plugin:clipboard-manager|write_text').map((args) => args.text)
+  expect(copied).toEqual(['npm ci', 'const a = "<b>"\n\nrun(a)'])
+})

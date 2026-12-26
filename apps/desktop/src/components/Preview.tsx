@@ -1,4 +1,5 @@
-import { memo, type MouseEvent, type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 import {
   type FileChange,
   openLink,
@@ -16,6 +17,7 @@ import { useLoaded } from '../hooks'
 import { highlight } from '../highlight'
 import { describeError, useTexts } from '../i18n'
 import { insideProject, isExternal, localPath, renderMarkdown, resolveLink } from '../markdown'
+import { CopyButton } from './CopyButton'
 import { fileIcon, Icon } from './Icon'
 import { TextEditor } from './TextEditor'
 
@@ -380,7 +382,31 @@ const Markdown = memo((props: MarkdownProps) => {
       )
     }
   }, [projectId, missing, path, root, html])
-  return <div ref={element} dangerouslySetInnerHTML={html} />
+  /** The corners of the code. They are new ones whenever the text has changed. */
+  const [corners, setCorners] = useState<Element[]>([])
+  useLayoutEffect(() => {
+    const found = [...element.current!.querySelectorAll('.copy-code')]
+    // Most messages have no code, and need not be drawn twice.
+    setCorners((old) => (old.length + found.length === 0 ? old : found))
+  }, [html])
+  const t = useTexts()
+  return (
+    <>
+      <div ref={element} dangerouslySetInnerHTML={html} />
+      {corners.map((corner, i) =>
+        createPortal(
+          <CopyButton
+            className=""
+            label={t.copyCode}
+            // The last line has an end of its own, which would run a command in a terminal.
+            text={() => corner.parentElement?.querySelector('pre')?.textContent?.replace(/\n$/, '') ?? ''}
+          />,
+          corner,
+          `${i}`,
+        ),
+      )}
+    </>
+  )
 })
 
 const TextContent = memo(({ text, path }: { text: string; path: string }) => {

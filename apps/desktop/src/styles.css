@@ -2596,7 +2596,7 @@ header h2 {
 .markdown h3 {
   font-size: 16px;
 }
-.markdown :is(p, ul, ol, pre, blockquote, table) {
+.markdown :is(p, ul, ol, .code-block, blockquote, table) {
   margin: 0 0 0.9em;
 }
 .markdown :is(ul, ol) {
@@ -2623,6 +2623,28 @@ header h2 {
   background: var(--raised);
   border: 1px solid var(--line);
   border-radius: 9px;
+}
+.code-block {
+  position: relative;
+}
+.code-block > pre {
+  margin: 0;
+  padding-right: 42px;
+}
+.copy-code {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+}
+.copy-code button {
+  padding: 5px 6px;
+  color: var(--muted);
+  background: var(--raised);
+  opacity: 0.65;
+}
+.code-block:hover .copy-code button,
+.copy-code button:focus-visible {
+  opacity: 1;
 }
 .markdown pre code {
   padding: 0;

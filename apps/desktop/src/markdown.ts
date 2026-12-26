@@ -23,6 +23,13 @@ md.renderer.rules.image = (tokens, i, options, env, self) => {
   return `<img alt="${alt}" data-source="${escapeHtml(source)}">`
 }
 
+// The page puts a button into the corner. It is outside of the code, so that it
+// stays there when long lines are scrolled.
+for (const kind of ['fence', 'code_block'] as const) {
+  const usual = md.renderer.rules[kind]!
+  md.renderer.rules[kind] = (...args) => `<div class="code-block">${usual(...args)}<span class="copy-code"></span></div>\n`
+}
+
 md.core.ruler.push('headings and boxes', ({ tokens }) => {
   const used = new Map<string, number>()
   tokens.forEach((token, i) => {
