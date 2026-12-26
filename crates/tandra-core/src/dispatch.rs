@@ -12,9 +12,13 @@ use crate::db::now;
 use crate::task::{find_task, text_enum};
 use crate::{Agent, Error, Result, Status, Store};
 
-/// Dispatches of one project that are neither finished nor cancelled. The limit
-/// stops agents that keep dispatching to each other.
-const MAX_UNFINISHED: i64 = 20;
+/// Active dispatches of one project. The limit stops agents that keep
+/// dispatching to each other.
+const MAX_ACTIVE: i64 = 20;
+
+/// Matches the rows that are active: the statuses of the `dispatches_active`
+/// index, which allows one of them for each task.
+const IS_ACTIVE: &str = "status IN ('pending', 'queued', 'running', 'waiting')";
 
 text_enum!(DispatchStatus, "dispatch status", {
     Pending = "pending",
@@ -89,19 +93,14 @@ impl Store {
         let tx = self.write_tx()?;
         let task = find_task(&tx, project_id, new.task_id)?;
         if task.status != Status::Todo {
-            let advice = match task.status {
-                Status::Done => "create a new task for further work",
-                _ => "call add_handoff first, which sets it to todo",
-            };
             return Err(Error::Invalid(format!(
-                "task {} is {}; {advice}",
+                "task {} is {}; call add_handoff with `to` first, which sets it to todo",
                 task.id,
                 task.status.as_str()
             )));
         }
         let active: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM dispatches WHERE task_id = ?1
-             AND status IN ('pending', 'queued', 'running', 'waiting'))",
+            &format!("SELECT EXISTS (SELECT 1 FROM dispatches WHERE task_id = ?1 AND {IS_ACTIVE})"),
             [task.id],
             |r| r.get(0),
         )?;
@@ -111,15 +110,14 @@ impl Store {
                 task.id
             )));
         }
-        let unfinished: i64 = tx.query_row(
-            "SELECT count(*) FROM dispatches
-             WHERE project_id = ?1 AND status NOT IN ('finished', 'cancelled')",
+        let active_in_project: i64 = tx.query_row(
+            &format!("SELECT count(*) FROM dispatches WHERE project_id = ?1 AND {IS_ACTIVE}"),
             [project_id],
             |r| r.get(0),
         )?;
-        if unfinished >= MAX_UNFINISHED {
+        if active_in_project >= MAX_ACTIVE {
             return Err(Error::Invalid(format!(
-                "this project already has {MAX_UNFINISHED} unfinished dispatches; \
+                "this project already has {MAX_ACTIVE} active dispatches; \
                  wait for one to end, or ask the user to cancel one"
             )));
         }

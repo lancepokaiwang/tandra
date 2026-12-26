@@ -143,7 +143,10 @@ fn only_todo_tasks() {
     for state in [Status::InProgress, Status::Waiting, Status::Done] {
         let t = task(&s, p);
         s.update_task(p, t, TaskPatch { status: Some(state), ..Default::default() }).unwrap();
-        assert_invalid(dispatch(&s, p, t, &[]));
+        let Err(Error::Invalid(message)) = dispatch(&s, p, t, &[]) else {
+            panic!("{state:?} was dispatched");
+        };
+        assert!(message.contains("call add_handoff with `to`"), "{message}");
         assert_eq!(latest(&s, p, t), None);
     }
 }
@@ -183,11 +186,20 @@ fn at_most_twenty() {
     assert_invalid(dispatch(&s, p, next, &[]));
     dispatch(&s, other, task(&s, other), &[]).unwrap();
 
-    // A failed one can still be retried, so it has not ended.
-    raw.execute("UPDATE dispatches SET status = 'failed' WHERE id = ?1", [sent[0].id]).unwrap();
+    // Every status of an active dispatch counts.
+    for (row, state) in sent.iter().zip(["queued", "running", "waiting"]) {
+        raw.execute("UPDATE dispatches SET status = ?1 WHERE id = ?2", (state, row.id)).unwrap();
+    }
     assert_invalid(dispatch(&s, p, next, &[]));
-    s.cancel_dispatch(p, sent[0].id).unwrap();
+
+    // Rows that are no longer active do not.
+    s.cancel_dispatch(p, sent[3].id).unwrap();
     dispatch(&s, p, next, &[]).unwrap();
+    for (row, state) in sent[4..].iter().zip(["failed", "interrupted", "finished"]) {
+        raw.execute("UPDATE dispatches SET status = ?1 WHERE id = ?2", (state, row.id)).unwrap();
+        dispatch(&s, p, task(&s, p), &[]).unwrap();
+    }
+    assert_invalid(dispatch(&s, p, task(&s, p), &[]));
 }
 
 #[test]
