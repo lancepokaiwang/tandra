@@ -9,6 +9,7 @@ import {
   openChat,
   type Setting,
   type Subscription,
+  type Task,
 } from './api'
 
 export type Item = ({ kind: 'text' } & ChatText) | ({ kind: 'tool' } & ChatTool)
@@ -31,9 +32,21 @@ export type ChatState = {
   since: number | null
   /** The user has stopped the last turn. */
   stopped: boolean
-  /** The last message is not from the user, but from Tandra. */
-  prompted: boolean
+  /** Who has written the last message. */
+  author: Author
+  /** A task that this chat should have taken over, but the tool never got it. */
+  undelivered: string | null
+  /** New handoffs of which nobody knows whether this chat has written them. */
+  offer: Offer | null
 }
+
+/**
+ * `start` is what Tandra tells an agent that takes over a task, and `tandra`
+ * what it asks of an agent in between.
+ */
+export type Author = 'user' | 'start' | 'tandra'
+
+export type Offer = { to: Subscription; tasks: Task[] }
 
 /** Another agent or a command that goes on beside the conversation. */
 export type Helper = {
@@ -62,7 +75,9 @@ export const START: ChatState = {
   helpers: [],
   since: null,
   stopped: false,
-  prompted: false,
+  author: 'user',
+  undelivered: null,
+  offer: null,
 }
 
 const UNKNOWN: Helper = {
@@ -84,6 +99,15 @@ export const running = (state: ChatState) => state.helpers.filter((helper) => he
 
 /** Begins the ids of messages from the user in this window. */
 const SENT = 'sent-'
+
+/** Takes a message back that the tool never got, so that it can be sent again. */
+function withdraw(state: ChatState, id: string): ChatState {
+  const last = state.items.at(-1)
+  if (last?.kind !== 'text' || last.id !== id) return state
+  state.items.pop()
+  if (state.author === 'user') return { ...state, draft: [last.text, state.draft].filter(Boolean).join('\n') }
+  return state.author === 'start' ? { ...state, undelivered: last.text } : state
+}
 
 /** All that has happened at once, which can be a whole conversation. */
 export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
@@ -109,9 +133,8 @@ export function reduce(before: ChatState, events: ChatEvent[]): ChatState {
   const takeBack = () => {
     const last = items.at(-1)
     if (last?.kind !== 'text' || !last.id.startsWith(SENT)) return
-    items.pop()
     places.delete(last.id)
-    if (!state.prompted) state.draft = [last.text, state.draft].filter(Boolean).join('\n')
+    Object.assign(state, withdraw(state, last.id))
   }
   const helper = (id: string, change: (old: Helper) => Helper) => {
     const old = state.helpers.find((helper) => helper.id === id)
@@ -255,11 +278,12 @@ export class Chats {
     if (!entry) return
     this.close(key)
     this.open(key, entry.tool, entry.state.conversation)
-    this.write(key, entry.state.draft)
+    const { draft, undelivered, offer } = entry.state
+    this.change(key, (state) => ({ ...state, draft, undelivered, offer }))
   }
 
-  /** With `prompted`, the text is from Tandra, and what the user writes stays. */
-  send(key: string, text: string, prompted = false) {
+  /** What the user writes stays if the text is from Tandra. */
+  send(key: string, text: string, author: Author = 'user') {
     const entry = this.all.get(key)
     if (!entry) return
     const id = `${SENT}${++this.sent}`
@@ -267,13 +291,37 @@ export class Chats {
       ...state,
       busy: true,
       since: Date.now(),
-      draft: prompted ? state.draft : '',
+      draft: author === 'user' ? '' : state.draft,
       stopped: false,
-      prompted,
+      author,
+      undelivered: author === 'start' ? null : state.undelivered,
+      offer: null,
       error: undefined,
       items: [...state.items, { kind: 'text', id, role: 'user', text }],
     }))
-    entry.chat.send(text).catch((error) => this.fail(key, entry.chat, error))
+    entry.chat.send(text).catch((error) => {
+      if (this.all.get(key)?.chat !== entry.chat) return
+      this.change(key, (state) => withdraw({ ...state, items: [...state.items] }, id))
+      this.fail(key, entry.chat, error)
+    })
+  }
+
+  /** Sends what the tool did not get when it should have taken over a task. */
+  deliver(key: string) {
+    const text = this.state(key)?.undelivered
+    if (text) this.send(key, text, 'start')
+  }
+
+  /** Lets the user say which handoff is meant. */
+  offer(key: string, offer: Offer) {
+    this.change(key, (state) => ({ ...state, offer }))
+  }
+
+  /** Gives the offer to the first one who asks, so that nothing starts twice. */
+  takeOffer(key: string): Offer | null {
+    const offer = this.state(key)?.offer ?? null
+    if (offer) this.change(key, (state) => ({ ...state, offer: null }))
+    return offer
   }
 
   write(key: string, draft: string) {
@@ -342,7 +390,7 @@ export class Chats {
       [...this.all].map(([chat, { tool, state }]): Local => ({
         tool,
         id: state.conversation,
-        state: state.asks.length > 0 ? 'waiting' : isWorking(state) ? 'busy' : 'idle',
+        state: state.asks.length > 0 || state.offer ? 'waiting' : isWorking(state) ? 'busy' : 'idle',
         chat,
       })),
     )

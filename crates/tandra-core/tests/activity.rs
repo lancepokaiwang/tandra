@@ -15,7 +15,14 @@ fn activity_joins_all_projects_newest_first() {
     store.update_task(one, task, patch).unwrap();
     pause();
     let (from, to) = (Agent::ClaudeCode, Some(Agent::Codex));
-    let handoff = NewHandoff { task_id: task, from, to, done: "api".into(), next: "page".into() };
+    let handoff = NewHandoff {
+        task_id: task,
+        from,
+        to,
+        done: "api".into(),
+        next: "page".into(),
+        request: None,
+    };
     store.add_handoff(one, handoff).unwrap();
     pause();
     store.add_decision(two, "use sqlite", "one file").unwrap();

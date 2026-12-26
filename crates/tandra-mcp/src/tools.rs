@@ -70,6 +70,9 @@ struct AddHandoffParams {
     done: String,
     /// What comes next, with enough detail to continue without asking.
     next: String,
+    /// The request code, if the message that asked for this handoff names one.
+    /// Copy it exactly. Otherwise leave it out.
+    request: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -130,8 +133,14 @@ impl Tandra {
         description = "Record what is done and what comes next on a task, so another agent can continue. Always call this before you stop."
     )]
     fn add_handoff(&self, Parameters(p): Parameters<AddHandoffParams>) -> ToolResult {
-        let handoff =
-            NewHandoff { task_id: p.task_id, from: p.from, to: p.to, done: p.done, next: p.next };
+        let handoff = NewHandoff {
+            task_id: p.task_id,
+            from: p.from,
+            to: p.to,
+            done: p.done,
+            next: p.next,
+            request: p.request,
+        };
         self.run(&p.project_path, |store, project| store.add_handoff(project.id, handoff))
     }
 
