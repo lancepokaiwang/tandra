@@ -34,6 +34,14 @@ pub fn start_heartbeat(app: AppHandle) {
 }
 
 impl App {
+    /// `held` names the dispatches whose chats the page has. Any other run of
+    /// this window is lost, and would occupy its agent for as long as we beat.
+    fn claim(&self, held: &[i64]) -> Result<Option<Claimed>> {
+        let store = self.store()?;
+        store.interrupt_runner(&self.runner, held)?;
+        Ok(store.claim_dispatch(&self.runner)?)
+    }
+
     fn heartbeat(&self) {
         // A failure only skips this turn: the next one tries again.
         let Ok(store) = self.store() else { return };
@@ -46,14 +54,14 @@ impl App {
     pub fn interrupt_dispatches(&self) {
         // If this fails, they end when their beats are missed.
         if let Ok(store) = self.store() {
-            let _ = store.interrupt_runner(&self.runner);
+            let _ = store.interrupt_runner(&self.runner, &[]);
         }
     }
 }
 
 #[tauri::command(async)]
-pub fn dispatch_claim(app: State<App>) -> Result<Option<Claimed>> {
-    Ok(app.store()?.claim_dispatch(&app.runner)?)
+pub fn dispatch_claim(app: State<App>, held: Vec<i64>) -> Result<Option<Claimed>> {
+    app.claim(&held)
 }
 
 /// `attempt` is the `attempts` of the claim.
@@ -129,6 +137,22 @@ mod tests {
         let app = app(&dir);
         let project_id = claim(&app);
         app.close_all();
+        assert_eq!(status(&app, project_id), DispatchStatus::Interrupted);
+    }
+
+    #[test]
+    fn a_claim_that_nobody_holds_ends_at_the_next_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(&dir);
+        let project_id = claim(&app);
+        let id = {
+            let store = app.store().unwrap();
+            let tasks = store.list_tasks_with_handoff(project_id, true).unwrap();
+            tasks[0].latest_dispatch.as_ref().unwrap().id
+        };
+        assert_eq!(app.claim(&[id]).unwrap(), None);
+        assert_eq!(status(&app, project_id), DispatchStatus::Running);
+        assert_eq!(app.claim(&[]).unwrap(), None);
         assert_eq!(status(&app, project_id), DispatchStatus::Interrupted);
     }
 

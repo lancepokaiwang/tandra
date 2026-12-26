@@ -502,22 +502,24 @@ impl Store {
         self.interrupt(
             "seen_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?1)",
             &format!("{:+} seconds", -seconds),
+            &[],
         )
     }
 
-    /// Ends every running dispatch of one runner, which has lost its chats.
-    /// Returns how many.
-    pub fn interrupt_runner(&self, runner: &str) -> Result<usize> {
-        self.interrupt("runner = ?1", runner)
+    /// Ends the running dispatches of one runner whose chats it has lost: all
+    /// but those in `except`. Returns how many.
+    pub fn interrupt_runner(&self, runner: &str, except: &[i64]) -> Result<usize> {
+        self.interrupt("runner = ?1", runner, except)
     }
 
     /// Those that have their result become finished, the others interrupted.
-    fn interrupt(&self, which: &str, value: &str) -> Result<usize> {
+    fn interrupt(&self, which: &str, value: &str, except: &[i64]) -> Result<usize> {
         let tx = self.write_tx()?;
-        let lost: Vec<Dispatch> = tx
+        let mut lost: Vec<Dispatch> = tx
             .prepare(&format!("SELECT * FROM dispatches WHERE {IS_RUNNING} AND {which}"))?
             .query_map([value], Dispatch::from_row)?
             .collect::<rusqlite::Result<_>>()?;
+        lost.retain(|d| !except.contains(&d.id));
         for dispatch in &lost {
             end_run(&tx, dispatch, DispatchStatus::Interrupted, &dispatch.reason)?;
         }

@@ -178,8 +178,14 @@ export async function addProject(): Promise<Project | null> {
   return path === null ? null : invoke<Project>('add_project', { path })
 }
 
-/** Takes on the oldest dispatch that can start now. */
-export const claimDispatch = () => invoke<Claimed | null>('dispatch_claim')
+/**
+ * Takes on the oldest dispatch that can start now. `held` are the ids of the
+ * dispatches whose chats this page has: the backend interrupts its other runs.
+ * Ask one claim after the other and wait for each answer, or a dispatch that is
+ * claimed but not yet in `held` is interrupted.
+ */
+export const claimDispatch = (held: number[]) =>
+  invoke<Claimed | null>('dispatch_claim', { held })
 
 /** `attempt` is the `attempts` of the claim. Null if that run is no longer ours. */
 export const reportDispatch = (id: number, attempt: number, progress: Progress) =>

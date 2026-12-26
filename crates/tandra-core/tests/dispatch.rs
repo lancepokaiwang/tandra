@@ -655,7 +655,7 @@ fn retry_starts_again() {
     assert_eq!((second.id, second.attempts, second.reason), (d.id, 2, None));
 
     set_task(&s, p, t, Status::Waiting);
-    s.interrupt_runner("a").unwrap();
+    s.interrupt_runner("a", &[]).unwrap();
     assert_eq!(status(&s, p, t), DispatchStatus::Interrupted);
     assert_eq!(s.retry_dispatch(p, d.id).unwrap().status, DispatchStatus::Queued);
     assert_eq!(task_state(&s, p, t).0, Status::Todo);
@@ -739,7 +739,7 @@ fn end_run(s: &Store, id: i64, end: End) {
             report(s, id, failure());
         }
         End::Stale => assert_eq!(s.interrupt_stale(-1).unwrap(), 1),
-        End::OwnRunner => assert_eq!(s.interrupt_runner("a").unwrap(), 1),
+        End::OwnRunner => assert_eq!(s.interrupt_runner("a", &[]).unwrap(), 1),
     }
 }
 
@@ -786,7 +786,7 @@ fn interrupting_counts_every_run_that_it_ends() {
     claimed(&s);
     claimed(&s);
     set_task(&s, p, done, Status::Done);
-    assert_eq!(s.interrupt_runner("a").unwrap(), 2);
+    assert_eq!(s.interrupt_runner("a", &[]).unwrap(), 2);
     assert_eq!(status(&s, p, done), DispatchStatus::Queued);
     assert_eq!(status(&s, p, open), DispatchStatus::Interrupted);
 }
@@ -873,8 +873,25 @@ fn only_own_runs_are_interrupted() {
     assert_eq!(status(&s, p, a), DispatchStatus::Interrupted);
     assert_eq!(status(&s, p, b), DispatchStatus::Running);
 
-    assert_eq!(s.interrupt_runner("a").unwrap(), 0);
-    assert_eq!(s.interrupt_runner("b").unwrap(), 1);
+    assert_eq!(s.interrupt_runner("a", &[]).unwrap(), 0);
+    assert_eq!(s.interrupt_runner("b", &[]).unwrap(), 1);
+}
+
+#[test]
+fn a_runner_keeps_the_runs_that_it_names() {
+    let (s, p) = store_with_project();
+    let (kept, lost, other) = (task(&s, p), task(&s, p), task(&s, p));
+    let first = queued(&s, p, kept, Agent::Codex, &[]);
+    queued(&s, p, lost, Agent::Antigravity, &[]);
+    queued(&s, p, other, Agent::ClaudeCode, &[]);
+    s.claim_dispatch("a").unwrap().unwrap();
+    s.claim_dispatch("a").unwrap().unwrap();
+    s.claim_dispatch("b").unwrap().unwrap();
+
+    assert_eq!(s.interrupt_runner("a", &[first.id]).unwrap(), 1);
+    assert_eq!(status(&s, p, kept), DispatchStatus::Running);
+    assert_eq!(status(&s, p, lost), DispatchStatus::Interrupted);
+    assert_eq!(status(&s, p, other), DispatchStatus::Running);
 }
 
 #[test]
@@ -911,7 +928,7 @@ fn the_user_can_accept_any_run_of_a_done_task() {
             Failed => {
                 report(&s, work.id, failure());
             }
-            Interrupted => assert_eq!(s.interrupt_runner("a").unwrap(), 1),
+            Interrupted => assert_eq!(s.interrupt_runner("a", &[]).unwrap(), 1),
             Cancelled => {
                 report(&s, work.id, failure());
                 s.cancel_dispatch(p, work.id).unwrap();
