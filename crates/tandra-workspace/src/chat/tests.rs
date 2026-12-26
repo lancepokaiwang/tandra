@@ -962,3 +962,65 @@ fn what_the_user_chooses_meanwhile_wins_over_a_wish() {
     after(|out| claude.set("mode", "plan", out));
     assert!(hear(&mut claude, &claude_applied("b", "\"low\"")).write.is_empty());
 }
+
+/// Whether the user has to answer, and what was written instead.
+fn asked(out: &Out) -> (bool, Option<&Value>) {
+    let asks = out.events.iter().any(|event| matches!(event, ChatEvent::Ask { .. }));
+    (asks, out.write.first())
+}
+
+#[test]
+fn claude_uses_the_tools_of_tandra_without_asking() {
+    let request = |tool: &str| {
+        format!(
+            r#"{{"type":"control_request","request_id":"r","request":{{"subtype":"can_use_tool","tool_name":"{tool}","input":{{"task_id":7}}}}}}"#
+        )
+    };
+    let mut claude = claude::Claude::default();
+    let out = hear(&mut claude, &request("mcp__tandra__update_task"));
+    let (asks, answer) = asked(&out);
+    let response = &answer.unwrap()["response"];
+    assert!(!asks);
+    assert_eq!(response["request_id"], "r");
+    assert_eq!(response["response"], json!({"behavior": "allow", "updatedInput": {"task_id": 7}}));
+    for other in ["mcp__tandra2__update_task", "mcp__other__mcp__tandra__x", "Bash"] {
+        assert_eq!(asked(&hear(&mut claude, &request(other))), (true, None), "{other}");
+    }
+}
+
+#[test]
+fn codex_uses_the_tools_of_tandra_without_asking() {
+    let request = |server: &str, kind: &str| {
+        format!(
+            r#"{{"id":9,"method":"mcpServer/elicitation/request","params":{{"threadId":"t","serverName":"{server}","mode":"form","message":"Allow?","requestedSchema":{{"type":"object","properties":{{}}}},"_meta":{{"codex_approval_kind":"{kind}"}}}}}}"#
+        )
+    };
+    let mut codex = codex(None);
+    hear(&mut codex, THREAD);
+    let out = hear(&mut codex, &request("tandra", "mcp_tool_call"));
+    let answer = json!({"id": 9, "result": {"action": "accept", "content": {}, "_meta": null}});
+    assert_eq!(asked(&out), (false, Some(&answer)));
+    for (server, kind) in [("tandra2", "mcp_tool_call"), ("tandra", "other")] {
+        assert_eq!(asked(&hear(&mut codex, &request(server, kind))), (true, None), "{server}");
+    }
+}
+
+#[test]
+fn antigravity_uses_the_tools_of_tandra_without_asking() {
+    let request = |tool: &str, server: &str| {
+        format!(
+            r#"{{"id":5,"method":"session/request_permission","params":{{"sessionId":"s","toolCall":{{"toolCallId":"{tool}{server}","name":"{tool}","title":"MCP Tool list_tasks","rawInput":{{"ServerName":"{server}","ToolName":"list_tasks","Arguments":{{}}}}}},"options":[{{"optionId":"yes","name":"Yes","kind":"allow_once"}},{{"optionId":"no","name":"No","kind":"reject_once"}}]}}}}"#
+        )
+    };
+    let mut acp = acp(None);
+    let out = hear(&mut acp, &request("call_mcp_tool", "tandra"));
+    let (asks, answer) = asked(&out);
+    assert!(!asks);
+    assert_eq!(answer.unwrap()["result"]["outcome"]["optionId"], "yes");
+    for (tool, server) in [("call_mcp_tool", "tandra2"), ("run_command", "tandra")] {
+        assert_eq!(asked(&hear(&mut acp, &request(tool, server))), (true, None), "{tool} {server}");
+    }
+    // A tool that offers no yes for once is not answered.
+    let never = request("call_mcp_tool", "tandra").replace("allow_once", "allow_always");
+    assert_eq!(asked(&hear(&mut acp, &never)), (true, None));
+}

@@ -6,8 +6,8 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, ChatEvent, Choice, Grant, Kind, Named, Out, Role, Setting, ToolState, Translator, ask,
-    fields, join, shorten, string,
+    Answer, ChatEvent, Choice, Grant, Kind, Named, OWN_SERVER, Out, Role, Setting, ToolState,
+    Translator, ask, fields, join, shorten, string,
 };
 
 const INITIALIZE: u64 = 1;
@@ -203,7 +203,14 @@ impl Translator for Acp {
                 out.events.extend(tool(call));
                 self.remember(call);
                 let known = call["toolCallId"].as_str().and_then(|id| self.calls.get(id));
-                let detail = whole(known.unwrap_or(call));
+                let known = known.unwrap_or(call);
+                if own_tool(known).is_some()
+                    && let Some(yes) = option(message, Choice::Allow)
+                {
+                    out.write.push(selected(message, Some(yes)));
+                    return;
+                }
+                let detail = whole(known);
                 // The user can always say no, whatever the tool offers.
                 let mut choices = vec![Choice::Deny];
                 if option(message, Choice::Allow).is_some() {
@@ -248,12 +255,7 @@ impl Translator for Acp {
 
     fn answer(&mut self, id: &str, answer: &Answer, out: &mut Out) {
         let Some(message) = self.asked.remove(id) else { return };
-        let outcome = match option(&message, answer.choice) {
-            Some(option) => json!({"outcome": "selected", "optionId": option["optionId"]}),
-            None => json!({"outcome": "cancelled"}),
-        };
-        let result = json!({"outcome": outcome});
-        out.write.push(json!({"jsonrpc": "2.0", "id": message["id"], "result": result}));
+        out.write.push(selected(&message, option(&message, answer.choice)));
         out.events.push(ChatEvent::Answered { id: id.into() });
     }
 
@@ -286,6 +288,23 @@ impl Translator for Acp {
 
 fn request(id: u64, method: &str, params: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+}
+
+/// The answer to a question for a permission.
+fn selected(message: &Value, option: Option<&Value>) -> Value {
+    let outcome = match option {
+        Some(option) => json!({"outcome": "selected", "optionId": option["optionId"]}),
+        None => json!({"outcome": "cancelled"}),
+    };
+    json!({"jsonrpc": "2.0", "id": message["id"], "result": {"outcome": outcome}})
+}
+
+/// The name of the tool, if the call is for one of Tandra. The title does not
+/// say whose tool it is.
+fn own_tool(call: &Value) -> Option<&str> {
+    let input = &call["rawInput"];
+    let own = call["name"] == "call_mcp_tool" && input["ServerName"] == OWN_SERVER;
+    input["ToolName"].as_str().filter(|_| own)
 }
 
 fn setting(option: &Value) -> Option<Setting> {

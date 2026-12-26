@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::{
-    Answer, ChatEvent, Choice, Grant, HelperKind, Kind, Named, Out, PastHelper, Question, Role,
-    Setting, ToolState, Translator, ask, fields, join, news, output, plain, proposals, shorten,
-    string,
+    Answer, ChatEvent, Choice, Grant, HelperKind, Kind, Named, OWN_SERVER, Out, PastHelper,
+    Question, Role, Setting, ToolState, Translator, ask, fields, join, news, output, plain,
+    proposals, shorten, string,
 };
 
 #[derive(Default)]
@@ -316,6 +316,13 @@ impl Claude {
             return;
         }
         let name = string(&request["tool_name"]).unwrap_or_default();
+        if own_tool(&name).is_some() {
+            out.write.push(answered(
+                &id,
+                json!({"behavior": "allow", "updatedInput": request["input"]}),
+            ));
+            return;
+        }
         let questions = if name == "AskUserQuestion" { questions(request) } else { Vec::new() };
         let choices = vec![Choice::Allow, Choice::AllowAlways, Choice::Deny];
         let mut event = if questions.is_empty() {
@@ -448,8 +455,7 @@ impl Translator for Claude {
                 response
             }
         };
-        let response = json!({"subtype": "success", "request_id": id, "response": response});
-        out.write.push(json!({"type": "control_response", "response": response}));
+        out.write.push(answered(id, response));
         out.events.push(ChatEvent::Answered { id: id.into() });
     }
 
@@ -534,6 +540,16 @@ fn grants(request: &Value) -> Vec<Grant> {
         }
     }
     grants
+}
+
+fn answered(id: &str, response: Value) -> Value {
+    let response = json!({"subtype": "success", "request_id": id, "response": response});
+    json!({"type": "control_response", "response": response})
+}
+
+/// The name that a tool of Tandra has there.
+fn own_tool(name: &str) -> Option<&str> {
+    name.strip_prefix("mcp__")?.strip_prefix(OWN_SERVER)?.strip_prefix("__")
 }
 
 fn suggestions(request: &Value) -> Option<&Value> {

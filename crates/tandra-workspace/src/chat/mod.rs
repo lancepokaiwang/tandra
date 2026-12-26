@@ -231,6 +231,10 @@ fn proposals(options: &Value) -> Vec<Proposal> {
     options.filter_map(proposal).collect()
 }
 
+/// The name of our own server, whose tools need no permission. It has to come
+/// from the tool that asks, and never from a text that an agent can write.
+const OWN_SERVER: &str = "tandra";
+
 /// A question for a permission. What cannot be described cannot be allowed.
 fn ask(
     id: String,

@@ -38,7 +38,7 @@ Tandra 任務 #18。基準：`origin/main` 的 `9c0172a`。使用者已於 2026-
 | --- | --- |
 | Claude Code | 工具名稱以 `mcp__tandra__` 開頭 |
 | Codex | MCP 工具核准的 `serverName` 是 `tandra` |
-| Antigravity | 實作時先記錄真實的詢問。沒有可信的伺服器欄位就照常詢問，只靠下面的規則 |
+| Antigravity | 呼叫的 `name` 是 `call_mcp_tool`，而且 `rawInput.ServerName` 是 `tandra`（agy 1.6.4 的真實紀錄） |
 
 **終端機**：`tandra setup` 寫入允許規則，沿用現有的預覽、備份與「已是最新就不改」。
 

@@ -7,8 +7,9 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, ChatEvent, Choice, Grant, HelperKind, Kind, Named, Out, Question, Role, Setting,
-    ToolState, Translator, ask, fields, join, news, output, plain, proposals, shorten, string,
+    Answer, ChatEvent, Choice, Grant, HelperKind, Kind, Named, OWN_SERVER, Out, Question, Role,
+    Setting, ToolState, Translator, ask, fields, join, news, output, plain, proposals, shorten,
+    string,
 };
 
 const INITIALIZE: u64 = 1;
@@ -230,6 +231,13 @@ impl Codex {
                     questions: questions.collect(),
                     helper: None,
                 }
+            }
+            "mcpServer/elicitation/request"
+                if params["serverName"] == OWN_SERVER
+                    && params["_meta"]["codex_approval_kind"] == "mcp_tool_call" =>
+            {
+                out.write.push(json!({"id": message["id"], "result": accepted()}));
+                return;
             }
             "mcpServer/elicitation/request" => {
                 let text = string(&params["message"]).unwrap_or_default();
@@ -483,9 +491,7 @@ impl Translator for Codex {
                     .collect();
                 json!({"answers": answers})
             }
-            "mcpServer/elicitation/request" if yes => {
-                json!({"action": "accept", "content": {}, "_meta": null})
-            }
+            "mcpServer/elicitation/request" if yes => accepted(),
             "mcpServer/elicitation/request" => {
                 json!({"action": "decline", "content": null, "_meta": null})
             }
@@ -572,6 +578,10 @@ impl Translator for Codex {
             "params": {"threadId": thread, "turnId": turn},
         }));
     }
+}
+
+fn accepted() -> Value {
+    json!({"action": "accept", "content": {}, "_meta": null})
 }
 
 fn mode(thread: &Value) -> &'static str {
