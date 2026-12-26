@@ -149,11 +149,12 @@ test('a folder that disappears keeps the draft, and all goes on when it is back'
   const draft = (await screen.findByRole('textbox', { name: '訊息' })) as HTMLTextAreaElement
   await userEvent.type(draft, 'half')
 
-  answers.projects = at(false)
+  // The list of files notices it first, with an error of its own.
+  answers.projects = () => new Promise((done) => setTimeout(() => done(at(false)()), 100))
   answers.project_changes = gone
   answers.project_dir = gone
   await click('重新整理')
-  expect((await screen.findByRole('alert')).textContent).toContain('C:\\one')
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('C:\\one'))
   await userEvent.type(draft, ' done{Enter}')
   expect(draft.value).toBe('half done')
   expect((screen.getByRole('button', { name: '送出' }) as HTMLButtonElement).disabled).toBe(true)
@@ -164,7 +165,7 @@ test('a folder that disappears keeps the draft, and all goes on when it is back'
   answers.project_dir = dir
   await click('重試')
   expect(await screen.findByText('only-in-1.md')).toBeTruthy()
-  expect(screen.queryByRole('alert')).toBeNull()
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
   expect(screen.getByRole('textbox', { name: '訊息' })).toBe(draft)
   await userEvent.type(draft, '{Enter}')
   await waitFor(() => expect(calls.filter(([c]) => c === 'chat_send')).toHaveLength(1))
@@ -1011,7 +1012,7 @@ test('closing the last terminal keeps the focus there when the folder is missing
   await userEvent.click(region.getByRole('button', { name: '終端機' }))
   answers.projects = () => [{ id: 1, name: 'one', path: 'C:\\one', exists: false }]
   fireEvent.focus(window)
-  await screen.findByText(/C:\\one/)
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('C:\\one'))
   region.getByRole('button', { name: '關閉 終端機' }).focus()
   await userEvent.keyboard('{Enter}')
   expect(focused()).not.toBe(document.body)
