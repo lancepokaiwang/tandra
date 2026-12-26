@@ -171,6 +171,79 @@ test('a folder that disappears keeps the draft, and all goes on when it is back'
   await waitFor(() => expect(calls.filter(([c]) => c === 'chat_send')).toHaveLength(1))
 })
 
+test('open files and changes are neither read nor opened elsewhere while the folder is missing', async () => {
+  const at = (exists: boolean) => () => [{ id: 1, name: 'one', path: 'C:\\one', exists }]
+  const changes = () => ({
+    branch: 'main',
+    changes: [{ path: 'b/new.txt', old_path: null, kind: 'modified' }],
+  })
+  const gone = () => {
+    throw { code: 'not_found', detail: 'not found' }
+  }
+  const page = { kind: 'text', text: '[more](more.md)\n\n![shot](shot.png)\n', truncated: false }
+  const diff = { text: '@@ -1 +1 @@\n-before\n+after\n', truncated: false }
+  answers.project_file = () => page
+  answers.project_diff = () => diff
+  const back = () => {
+    answers.projects = at(true)
+    answers.project_changes = changes
+  }
+  const OUTSIDE = ['project_file', 'project_diff', 'project_in_vscode', 'project_reveal']
+  const used = () => calls.filter(([c]) => OUTSIDE.includes(c)).map(([c, args]) => `${c} ${args.path}`)
+  const tab = (name: RegExp) => screen.getByRole('tab', { name })
+  /** What the menu offers for the project outside of Tandra. */
+  const offered = async (target: Element) => {
+    fireEvent.contextMenu(target)
+    expect(await screen.findByRole('menuitem', { name: '複製路徑' })).toBeTruthy()
+    const outside = screen.queryAllByRole('menuitem', { name: /用 VS Code 開啟|顯示$/ })
+    await userEvent.keyboard('{Escape}')
+    return outside.length
+  }
+  back()
+  render(<App />)
+  await openProject('one')
+  await userEvent.dblClick(await screen.findByRole('button', { name: 'only-in-1.md' }))
+  await click('預覽')
+  const link = await screen.findByRole('link', { name: 'more' })
+  await click(/^變更/)
+  await userEvent.dblClick(await screen.findByRole('button', { name: /new\.txt/ }))
+  expect(await screen.findByText('after')).toBeTruthy()
+  expect(await offered(tab(/new\.txt/))).toBe(2)
+
+  answers.projects = at(false)
+  // The files would still answer, so that only the number of reads counts.
+  answers.project_changes = gone
+  await click('重新整理')
+  await screen.findByRole('button', { name: '重試' })
+  const before = used().length
+  const look = async () => {
+    window.dispatchEvent(new Event('focus'))
+    await act(() => new Promise((done) => setTimeout(done, 50)))
+  }
+  await look()
+  for (const name of [/new\.txt/, /only-in-1\.md/]) {
+    await userEvent.click(tab(name))
+    await look()
+    expect(await offered(tab(name))).toBe(0)
+    expect(await offered(screen.getByRole('tabpanel'))).toBe(0)
+  }
+  // A new tab, and a tab that moves to the other side, have nothing to show yet.
+  await userEvent.click(link)
+  await screen.findByRole('tab', { name: /more\.md/ })
+  await click('在另一側開啟')
+  await look()
+  expect(used().slice(before)).toEqual([])
+
+  back()
+  await click('重試')
+  await waitFor(() => expect(screen.queryByRole('button', { name: '重試' })).toBeNull())
+  await waitFor(() => expect(used().slice(before)).toContain('project_file more.md'))
+  await userEvent.click(tab(/new\.txt/))
+  await waitFor(() => expect(used().slice(before)).toContain('project_diff b/new.txt'))
+  expect(await screen.findByText('after')).toBeTruthy()
+  expect(await offered(tab(/new\.txt/))).toBe(2)
+})
+
 test('a small window narrows the file list, and the saved width comes back later', async () => {
   localStorage.setItem('tandra.settings', JSON.stringify({ browseWidth: 480 }))
   let wide = 566
