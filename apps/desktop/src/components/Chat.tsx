@@ -8,7 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { type Answer, type Ask, copyText, type Project, type Subscription, type Task } from '../api'
+import { type Answer, type Ask, type Project, type Subscription, type Task } from '../api'
 import { split } from '../attachments'
 import { type Chats, type Helper, type Item, isWorking, type Offer, START } from '../chats'
 import { describeError, useTexts } from '../i18n'
@@ -16,6 +16,7 @@ import { groupSteps } from '../steps'
 import { Attachments } from './Attachments'
 import { Composer } from './Composer'
 import { Activity, HelperBar } from './Helpers'
+import { CopyButton } from './CopyButton'
 import { Icon } from './Icon'
 import { useMenu } from './Menu'
 import { MarkdownPage } from './Preview'
@@ -397,25 +398,7 @@ function StepGroup({ steps, draw }: { steps: Item[]; draw: (item: Item) => React
 
 function CopyMessage({ text }: { text: string }) {
   const t = useTexts()
-  const [done, setDone] = useState(false)
-  useEffect(() => {
-    if (!done) return
-    const timer = setTimeout(() => setDone(false), 1600)
-    return () => clearTimeout(timer)
-  }, [done])
-  return (
-    <button
-      className="ghost copy-message"
-      aria-label={t.copyMessage}
-      title={done ? t.copied : t.copyMessage}
-      onClick={() => copyText(text).then(() => setDone(true), () => {})}
-    >
-      <Icon name={done ? 'check' : 'copy'} size={13} />
-      <span className="unseen" role="status">
-        {done && t.copied}
-      </span>
-    </button>
-  )
+  return <CopyButton className="copy-message" label={t.copyMessage} text={() => text} />
 }
 
 /** Lines that begin with a sign are colored, like in a diff. */
