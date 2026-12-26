@@ -2272,6 +2272,30 @@ test('a load that is asked for now is not skipped, and an older answer does not 
   expect(view.result.current.value).toBe('new')
 })
 
+test('a pause drops the load that is under way, and its end loads at once', async () => {
+  const answer: { done: (value: string) => void; fail: (error: string) => void }[] = []
+  const load = () => new Promise<string>((done, fail) => answer.push({ done, fail }))
+  const view = renderHook((paused) => useLoaded('key', 0, load, 0, paused), { initialProps: false })
+  await act(async () => answer[0]!.done('first'))
+  view.rerender(true)
+  view.rerender(false)
+  expect(answer).toHaveLength(2)
+  // The folder goes away during this load, which then fails.
+  view.rerender(true)
+  await act(async () => answer[1]!.fail('gone'))
+  expect(view.result.current).toMatchObject({ value: 'first' })
+  view.rerender(false)
+  expect(answer).toHaveLength(3)
+  // Away and back again, before there was an answer.
+  view.rerender(true)
+  view.rerender(false)
+  expect(answer).toHaveLength(4)
+  await act(async () => answer[2]!.done('old'))
+  expect(view.result.current.value).toBe('first')
+  await act(async () => answer[3]!.done('new'))
+  expect(view.result.current.value).toBe('new')
+})
+
 test('a double click on a handover button starts one agent', async () => {
   await openDispatched(dispatched())
   answers.dispatch_cancel = () => dispatched({ status: 'cancelled' })
