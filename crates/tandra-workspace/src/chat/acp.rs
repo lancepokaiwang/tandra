@@ -250,9 +250,14 @@ impl Translator for Acp {
                 None => {
                     if let Some(error) = string(&message["error"]["message"]) {
                         out.events.push(ChatEvent::Problem { error });
+                    }
+                    let options = &message["result"]["configOptions"];
+                    if options.is_array() {
+                        self.settings(options, out);
+                    } else {
+                        // The first message may wait for them.
                         out.events.push(ChatEvent::Settings { settings: self.settings.clone() });
                     }
-                    self.settings(&message["result"]["configOptions"], out);
                 }
             },
             (None, None) => {}

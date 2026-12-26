@@ -33,6 +33,8 @@ pub struct Claude {
     mode: Option<String>,
     /// It has told its settings, or has refused to.
     told: bool,
+    /// The last request for them.
+    telling: Option<String>,
     /// What runs beside the conversation, as it was announced.
     tasks: HashMap<String, Value>,
     /// Those that Claude Code has listed as going on in the background.
@@ -247,6 +249,9 @@ impl Claude {
     fn control(&mut self, request: Value, out: &mut Out) {
         self.last_id += 1;
         let id = format!("tandra-{}", self.last_id);
+        if request["subtype"] == "initialize" || request["subtype"] == "get_settings" {
+            self.telling = Some(id.clone());
+        }
         out.write.push(json!({"type": "control_request", "request_id": id, "request": request}));
     }
 
@@ -270,6 +275,10 @@ impl Claude {
             let same = self.chosen().filter(is).or_else(|| self.models.iter().find(is));
             self.model = same.and_then(|m| string(&m["value"])).or(model.map(Into::into));
             self.effort = string(&answer["applied"]["effort"]);
+            self.told = true;
+            out.events.push(self.settings());
+        } else if self.telling.is_some() && self.telling == string(&response["request_id"]) {
+            // Nothing more will come, and the first message may wait for it.
             self.told = true;
             out.events.push(self.settings());
         }

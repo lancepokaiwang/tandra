@@ -917,6 +917,41 @@ fn a_tool_that_refuses_to_say_its_settings_still_gets_the_message() {
 }
 
 #[test]
+fn an_answer_of_claude_without_settings_does_not_hold_the_message() {
+    let empty = |id: u8| {
+        format!(
+            r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"tandra-{id}","response":{{}}}}}}"#
+        )
+    };
+    let begin = || {
+        let mut claude = wishing(claude::Claude::default(), &[(Kind::Mode, "auto")]);
+        after(|out| claude.start(out));
+        after(|out| claude.send("hi", out));
+        claude
+    };
+    // Without models.
+    assert_eq!(requests(&hear(&mut begin(), &empty(1))), ["user"]);
+    // With models, but without what is chosen. Another answer says nothing about it.
+    let mut claude = begin();
+    hear(&mut claude, CLAUDE_MODELS);
+    assert!(hear(&mut claude, &empty(1)).write.is_empty());
+    assert_eq!(requests(&hear(&mut claude, &empty(2))), ["user"]);
+}
+
+#[test]
+fn an_answer_of_antigravity_without_settings_does_not_hold_the_message() {
+    let mut acp = wishing(acp(None), &[(Kind::Model, "n")]);
+    after(|out| acp.send("hi", out));
+    let session = r#"{"id":2,"result":{"sessionId":"s","configOptions":[{"id":"model","category":"model","type":"select","name":"Model","currentValue":"m","options":[{"value":"m","name":"M"},{"value":"n","name":"N"}]}]}}"#;
+    let out = hear(&mut acp, session);
+    assert_eq!(out.write.len(), 1);
+    assert_eq!(out.write[0]["method"], "session/set_config_option");
+    let out = hear(&mut acp, r#"{"id":"set","result":{}}"#);
+    assert_eq!(out.write.len(), 1);
+    assert_eq!(out.write[0]["method"], "session/prompt");
+}
+
+#[test]
 fn codex_waits_for_its_models_before_it_applies_wishes() {
     let answers = [
         r#"{"id":"models","result":{"data":[{"model":"m"},{"model":"n"}]}}"#,
