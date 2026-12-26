@@ -15,6 +15,9 @@ let answers: Record<string, (args: Args) => unknown>
 
 const entry = (path: string, is_dir = false) => ({ name: path.split('/').at(-1), path, is_dir })
 
+/** The project itself, unless there is a path. */
+const repository = (changes: unknown[], branch = 'main', path = '') => ({ path, branch, changes })
+
 beforeEach(() => {
   vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['zh-TW'])
   calls = []
@@ -49,7 +52,11 @@ beforeEach(() => {
     subscription_usage: () => [],
     update_auto: () => null,
     update_status: () => ({ version: '0.1.0', supported: false, ready: null }),
-    project_changes: () => ({ branch: 'main', changes: [] }),
+    project_changes: () => [repository([])],
+    project_files: () => [],
+    openers: () => ['vscode'],
+    account: () => 'signed_in',
+    notify: () => null,
     project_pulls: () => null,
     dispatch_claim: () => null,
     dispatch_link: () => null,
@@ -120,7 +127,6 @@ test('projects with the same name show where they are, also to screen readers', 
   expect(second.querySelector('.number')!.textContent).toBe('2')
   expect(list.getByRole('button', { name: 'api' }).querySelector('.number')).toBeNull()
   // The names stay for screen readers when only icons are shown.
-  await click('收合側欄')
   await userEvent.click(list.getByRole('button', { name: 'web server/web' }))
   expect(await screen.findByText('only-in-2.md')).toBeTruthy()
 })
@@ -175,10 +181,7 @@ test('a folder that disappears keeps the draft, and all goes on when it is back'
 
 test('open files and changes are neither read nor opened elsewhere while the folder is missing', async () => {
   const at = (exists: boolean) => () => [{ id: 1, name: 'one', path: 'C:\\one', exists }]
-  const changes = () => ({
-    branch: 'main',
-    changes: [{ path: 'b/new.txt', old_path: null, kind: 'modified' }],
-  })
+  const changes = () => [repository([{ path: 'b/new.txt', old_path: null, kind: 'modified' }])]
   const gone = () => {
     throw { code: 'not_found', detail: 'not found' }
   }
@@ -296,10 +299,7 @@ test('backend errors are shown in the chosen language', async () => {
 })
 
 test('a changed file shows its diff', async () => {
-  answers.project_changes = () => ({
-    branch: 'main',
-    changes: [{ path: 'b/new.txt', old_path: 'old.txt', kind: 'renamed' }],
-  })
+  answers.project_changes = () => [repository([{ path: 'b/new.txt', old_path: 'old.txt', kind: 'renamed' }])]
   answers.project_diff = () => ({ text: '@@ -1 +1 @@\n-before\n+after\n', truncated: false })
   render(<App />)
   await openProject('one')
@@ -308,7 +308,7 @@ test('a changed file shows its diff', async () => {
   expect(await screen.findByText('after')).toBeTruthy()
   expect(calls).toContainEqual([
     'project_diff',
-    { projectId: 1, path: 'b/new.txt', oldPath: 'old.txt' },
+    { projectId: 1, repo: '', path: 'b/new.txt', oldPath: 'old.txt' },
   ])
 })
 
@@ -328,6 +328,7 @@ test('a chosen folder becomes a project', async () => {
   answers.add_project = () => ({ id: 4, name: 'four', path: 'C:\\four', exists: true })
   render(<App />)
   await click('新增專案')
+  await userEvent.click(await screen.findByRole('menuitem', { name: '加入現有資料夾…' }))
   expect(await screen.findByText('only-in-4.md')).toBeTruthy()
   expect(calls).toContainEqual(['add_project', { path: 'C:\\four' }])
 })
@@ -349,6 +350,7 @@ test('an old project list does not remove a project that was just added', async 
   answers['plugin:dialog|open'] = () => 'C:\\four'
   answers.add_project = () => ({ id: 4, name: 'four', path: 'C:\\four', exists: true })
   await click('新增專案')
+  await userEvent.click(await screen.findByRole('menuitem', { name: '加入現有資料夾…' }))
   await screen.findByText('only-in-4.md')
   answerOld()
   await new Promise((r) => setTimeout(r, 20))
@@ -369,10 +371,7 @@ test('an error of the project list goes away when it works again', async () => {
 })
 
 test('a nested repository says why it has no diff', async () => {
-  answers.project_changes = () => ({
-    branch: 'main',
-    changes: [{ path: 'trees/foo', old_path: null, kind: 'repository' }],
-  })
+  answers.project_changes = () => [repository([{ path: 'trees/foo', old_path: null, kind: 'repository' }])]
   render(<App />)
   await openProject('one')
   await click(/^變更/)
@@ -384,12 +383,12 @@ test('a nested repository says why it has no diff', async () => {
 test('one path with two changes leaves no row behind', async () => {
   const row = (kind: string) => ({ path: 'f.txt', old_path: null, kind })
   const other = { path: 'a.md', old_path: null, kind: 'added' }
-  answers.project_changes = () => ({ branch: 'main', changes: [other, row('deleted'), row('untracked')] })
+  answers.project_changes = () => [repository([other, row('deleted'), row('untracked')])]
   render(<App />)
   await openProject('one')
   await click(/^變更/)
   expect((await screen.findAllByRole('button', { name: /f\.txt/ })).length).toBe(2)
-  answers.project_changes = () => ({ branch: 'main', changes: [row('untracked')] })
+  answers.project_changes = () => [repository([row('untracked')])]
   window.dispatchEvent(new Event('focus'))
   await waitFor(() => expect(screen.getAllByRole('button', { name: /f\.txt/ }).length).toBe(1))
 })
@@ -477,10 +476,7 @@ test('the menu works with the keyboard', async () => {
 })
 
 test('a deleted file can only be copied as a path', async () => {
-  answers.project_changes = () => ({
-    branch: 'main',
-    changes: [{ path: 'gone.txt', old_path: null, kind: 'deleted' }],
-  })
+  answers.project_changes = () => [repository([{ path: 'gone.txt', old_path: null, kind: 'deleted' }])]
   render(<App />)
   await openProject('one')
   await click(/^變更/)
@@ -539,8 +535,8 @@ test('the overview comes first and shows the tasks of every project', async () =
 test('the overview shows the git state of each project and opens it', async () => {
   answers.project_changes = ({ projectId }) =>
     projectId === 1
-      ? { branch: 'feature/x', changes: [{ path: 'a', old_path: null, kind: 'added' }] }
-      : null
+      ? [repository([{ path: 'a', old_path: null, kind: 'added' }], 'feature/x')]
+      : []
   render(<App />)
   const cards = within(await screen.findByRole('region', { name: '專案' }))
   const one = await cards.findByRole('button', { name: /one/ })
@@ -641,10 +637,10 @@ test('both sides fold away and stay that way', async () => {
   const file = await screen.findByText('only-in-1.md')
   await click('收合檔案清單')
   expect(file.closest('[inert]')).toBeTruthy()
-  await click('收合側欄')
+  await click('固定展開側欄')
   first.unmount()
   render(<App />)
-  expect(await screen.findByRole('button', { name: '展開側欄' })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: '讓側欄自動收合' })).toBeTruthy()
   // The names stay for screen readers when only the icons are visible.
   await openProject('one')
   await click('展開檔案清單')
@@ -1098,7 +1094,7 @@ test('the list of a project does not have the icon of the sidebar', async () => 
   render(<App />)
   await openProject('one')
   const icon = (name: string) => screen.getByRole('button', { name }).querySelector('.icon')!.innerHTML
-  expect(icon('收合檔案清單')).not.toBe(icon('收合側欄'))
+  expect(icon('收合檔案清單')).not.toBe(icon('固定展開側欄'))
 })
 
 test('two files can be seen side by side', async () => {
@@ -1694,13 +1690,14 @@ test('the overview and the sidebar show which agent waits for the user', async (
     { tool: 'claude', error: null, conversations: [{ tool: 'claude', id: 'c1', title: 'Login page', at: 1, origin: 'vscode', resumable: true }] },
   ]
   render(<App />)
+  await click(/^通知/)
   const panel = within(await screen.findByRole('region', { name: 'AI 狀態' }))
   const row = await panel.findByRole('button', { name: /Login page/ })
   expect(row.textContent).toContain('等你回覆')
   expect(panel.getByRole('button', { name: /two/ }).textContent).toContain('執行中')
   const nav = within(screen.getByRole('navigation'))
   expect(nav.getByRole('button', { name: /^one/ }).textContent).toContain('等你回覆')
-  expect(nav.getByRole('button', { name: /^總覽/ }).textContent).toContain('1')
+  expect(nav.getByRole('button', { name: /^通知/ }).textContent).toContain('1')
   // It leads to the conversations of the project, where the state is seen, too.
   await userEvent.click(row)
   const list = await screen.findByRole('list', { name: '對話' })
@@ -1733,6 +1730,7 @@ test('a question in the text shows wherever the chat is listed, until the user a
   await waitFor(() => expect(nav()).toContain(WAITS))
   expect([await row(), tab()]).toEqual([expect.stringContaining(WAITS), expect.stringContaining(WAITS)])
   await userEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: /^總覽/ }))
+  await click(/^通知/)
   const panel = within(await screen.findByRole('region', { name: 'AI 狀態' }))
   await userEvent.click(await panel.findByRole('button', { name: new RegExp(WAITS) }))
   // Looking at it is not an answer.

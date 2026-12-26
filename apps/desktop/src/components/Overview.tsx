@@ -2,11 +2,15 @@ import type { Now } from '../agents'
 import { type Activity, type Project, readChanges, type Task } from '../api'
 import { useLoaded } from '../hooks'
 import { describeError, timeAgo, type Texts, useTexts } from '../i18n'
-import { AgentsPanel } from './Agents'
+import { DEFAULT_WIDGETS, useSettings, type Widget } from '../settings'
 import { Avatar, Icon, type IconName } from './Icon'
-import { useMenu, usePathItems } from './Menu'
+import { useMenu } from './Menu'
+import { OPENS_NOTICES } from './Notices'
+import { useProjectActions } from './ProjectActions'
 import { type AllPulls, PullsPanel } from './Pulls'
+import { useTaskActions } from './TaskActions'
 import { type Usage, UsagePanel } from './Usage'
+import { Widgets } from './Widgets'
 
 export function Overview(props: {
   projects: Project[]
@@ -14,93 +18,131 @@ export function Overview(props: {
   live: Record<number, number>
   refresh: number
   agents: Now[]
-  onAgent: (agent: Now) => void
+  /** Shows what the agents do. */
+  onNotices: () => void
   activity: Activity[] | undefined
   usage: Usage
   pulls: AllPulls
   onSelect: (id: number) => void
   onTask: (project: number, task: number) => void
+  onWidgets: (widgets: Widget[]) => void
 }) {
   const t = useTexts()
+  const { widgets } = useSettings()
   const tasks = props.tasks.value ?? []
-  const lane = (status: Task['status']) => tasks.filter((task) => task.status === status)
-  const lanes = [
-    { status: 'waiting', title: t.waitingForYou, empty: t.nothingWaiting },
-    { status: 'in_progress', title: t.inProgress, empty: t.nothingRunning },
-    { status: 'todo', title: t.todo, empty: t.nothingTodo },
-  ] as const
+  const lane = (status: 'waiting' | 'in_progress' | 'todo', title: string, empty: string) => {
+    const mine = tasks.filter((task) => task.status === status)
+    return {
+      title,
+      view: (
+        <section className={`lane ${status}`} aria-label={title}>
+          <h3>
+            {title}
+            <span className="count">{mine.length}</span>
+          </h3>
+          <ul>
+            {mine.map((task) => (
+              <li key={task.id}>
+                <TaskCard
+                  task={task}
+                  project={props.projects.find((p) => p.id === task.project_id)}
+                  onTask={props.onTask}
+                />
+              </li>
+            ))}
+          </ul>
+          {props.tasks.value && mine.length === 0 && <p className="empty">{empty}</p>}
+        </section>
+      ),
+    }
+  }
+  const states = (['waiting', 'busy'] as const).flatMap((state) => {
+    const count = props.agents.filter((agent) => agent.state === state).length
+    return count > 0 ? [{ state, count }] : []
+  })
   return (
     <section className="overview">
       <header>
-        <h2>{t.overview}</h2>
-        {props.tasks.value && <p>{t.summary(props.projects.length, lane('waiting').length)}</p>}
+        <div>
+          <h2>{t.overview}</h2>
+          {props.tasks.value && (
+            <p>{t.summary(props.projects.length, tasks.filter((task) => task.status === 'waiting').length)}</p>
+          )}
+        </div>
+        {states.length > 0 && (
+          <button className="agents-chip" aria-label={t.agentsNow} {...OPENS_NOTICES} onClick={props.onNotices}>
+            {states.map(({ state, count }) => (
+              <span key={state} className={`agent-state ${state}`}>
+                {t.agentsSummary(count, t.agentStates[state])}
+              </span>
+            ))}
+          </button>
+        )}
+        {JSON.stringify(widgets) !== JSON.stringify(DEFAULT_WIDGETS) && (
+          <button onClick={() => props.onWidgets(DEFAULT_WIDGETS)}>
+            <Icon name="refresh" size={14} />
+            {t.resetWidgets}
+          </button>
+        )}
       </header>
       {props.tasks.error !== undefined && (
         <p role="alert" className="error">
           {describeError(props.tasks.error, t)}
         </p>
       )}
-      <AgentsPanel
-        agents={props.agents}
-        projects={props.projects}
-        refresh={props.refresh}
-        onOpen={props.onAgent}
+      <Widgets
+        widgets={widgets}
+        onChange={props.onWidgets}
+        content={{
+          waiting: lane('waiting', t.waitingForYou, t.nothingWaiting),
+          in_progress: lane('in_progress', t.inProgress, t.nothingRunning),
+          todo: lane('todo', t.todo, t.nothingTodo),
+          // Without a project on GitHub, there is nothing to say about it.
+          ...(props.projects.some((project) => props.pulls.answers[project.id]?.value) && {
+            pulls: { title: t.openPulls, view: <PullsPanel pulls={props.pulls} projects={props.projects} /> },
+          }),
+          usage: { title: t.usage, view: <UsagePanel usage={props.usage} /> },
+          projects: {
+            title: t.projects,
+            view: (
+              <section aria-label={t.projects}>
+                <h3>{t.projects}</h3>
+                <ul className="cards">
+                  {props.projects.map((p) => (
+                    <li key={p.id}>
+                      <ProjectCard
+                        project={p}
+                        live={props.live[p.id] ?? 0}
+                        refresh={props.refresh}
+                        onSelect={props.onSelect}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ),
+          },
+          activity: {
+            title: t.recentActivity,
+            view: (
+              <section aria-label={t.recentActivity}>
+                <h3>{t.recentActivity}</h3>
+                {props.activity?.length === 0 && <p className="empty">{t.noActivity}</p>}
+                <ol className="activity">
+                  {props.activity?.map((item, i) => (
+                    <ActivityRow
+                      key={`${item.at} ${item.kind} ${item.task_id} ${i}`}
+                      item={item}
+                      project={props.projects.find((p) => p.id === item.project_id)}
+                      onTask={props.onTask}
+                    />
+                  ))}
+                </ol>
+              </section>
+            ),
+          },
+        }}
       />
-      <div className="lanes">
-        {lanes.map(({ status, title, empty }) => (
-          <section key={status} className={`lane ${status}`} aria-label={title}>
-            <h3>
-              {title}
-              <span className="count">{lane(status).length}</span>
-            </h3>
-            <ul>
-              {lane(status).map((task) => (
-                <li key={task.id}>
-                  <TaskCard
-                    task={task}
-                    project={props.projects.find((p) => p.id === task.project_id)}
-                    onTask={props.onTask}
-                  />
-                </li>
-              ))}
-            </ul>
-            {props.tasks.value && lane(status).length === 0 && <p className="empty">{empty}</p>}
-          </section>
-        ))}
-      </div>
-      <PullsPanel pulls={props.pulls} projects={props.projects} />
-      <UsagePanel usage={props.usage} />
-      <div className="columns">
-      <section aria-label={t.projects}>
-        <h3>{t.projects}</h3>
-        <ul className="cards">
-          {props.projects.map((p) => (
-            <li key={p.id}>
-              <ProjectCard
-                project={p}
-                live={props.live[p.id] ?? 0}
-                refresh={props.refresh}
-                onSelect={props.onSelect}
-              />
-            </li>
-          ))}
-        </ul>
-      </section>
-      <section aria-label={t.recentActivity}>
-        <h3>{t.recentActivity}</h3>
-        {props.activity?.length === 0 && <p className="empty">{t.noActivity}</p>}
-        <ol className="activity">
-          {props.activity?.map((item, i) => (
-            <ActivityRow
-              key={`${item.at} ${item.kind} ${item.task_id} ${i}`}
-              item={item}
-              project={props.projects.find((p) => p.id === item.project_id)}
-              onTask={props.onTask}
-            />
-          ))}
-        </ol>
-      </section>
-      </div>
     </section>
   )
 }
@@ -156,6 +198,8 @@ function TaskCard(props: {
   onTask: (project: number, task: number) => void
 }) {
   const t = useTexts()
+  const openMenu = useMenu()
+  const actions = useTaskActions()
   const { task, project } = props
   const handoff = task.latest_handoff
   return (
@@ -163,6 +207,7 @@ function TaskCard(props: {
       className="task"
       disabled={!project?.exists}
       onClick={() => props.onTask(task.project_id, task.id)}
+      onContextMenu={(e) => openMenu(e, actions.items(task))}
     >
       <strong>{task.title}</strong>
       {handoff?.next && (
@@ -194,18 +239,20 @@ function ProjectCard(props: {
 }) {
   const t = useTexts()
   const openMenu = useMenu()
-  const pathItems = usePathItems()
+  const projectItems = useProjectActions()
   const { project } = props
   // A missing folder has no git state, and asking would only give an error.
   const { value: git, error } = useLoaded(`${project.id} ${project.exists}`, props.refresh, async () =>
     project.exists ? readChanges(project.id) : null,
   )
+  const root = git?.find((repo) => repo.path === '')
+  const changes = git?.reduce((sum, repo) => sum + repo.changes.length, 0) ?? 0
   return (
     <button
       className="card"
       disabled={!project.exists}
       onClick={() => props.onSelect(project.id)}
-      onContextMenu={(e) => openMenu(e, pathItems(project))}
+      onContextMenu={(e) => openMenu(e, projectItems(project))}
     >
       <Avatar name={project.name} />
       <strong>{project.name}</strong>
@@ -219,16 +266,14 @@ function ProjectCard(props: {
             {t.gitFailed}
           </span>
         )}
-        {project.exists && git === null && <span>{t.notGit}</span>}
-        {git && (
+        {project.exists && git?.length === 0 && <span>{t.notGit}</span>}
+        {git && git.length > 0 && (
           <>
             <span className="branch">
               <Icon name="branch" size={13} />
-              {git.branch ?? t.noBranch}
+              {root ? (root.branch ?? t.noBranch) : git.map((repo) => repo.path).join(', ')}
             </span>
-            <span className={git.changes.length ? 'warn' : ''}>
-              {git.changes.length ? t.changeCount(git.changes.length) : t.clean}
-            </span>
+            <span className={changes ? 'warn' : ''}>{changes ? t.changeCount(changes) : t.clean}</span>
           </>
         )}
         {props.live > 0 && <span className="live">{t.live(props.live)}</span>}

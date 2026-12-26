@@ -1,18 +1,38 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ended, type Local, merge, type Now } from './agents'
-import { addProject, listAgents, listActivity, listOpenTasks, listProjects, type Project, restartToUpdate } from './api'
+import { beginProject, ended, type Local, merge, type Now } from './agents'
+import {
+  addProject,
+  createProject,
+  listActivity,
+  listAgents,
+  listOpenTasks,
+  listProjects,
+  notify,
+  type Project,
+  removeProject,
+  renameProject,
+  restartToUpdate,
+  type Subscription,
+} from './api'
+import { type NewProject, NewProjectDialog } from './components/Dialogs'
 import { MenuProvider } from './components/Menu'
+import { Notices } from './components/Notices'
 import { Overview } from './components/Overview'
+import { ProjectActionsProvider } from './components/ProjectActions'
 import { type Place, ProjectList } from './components/ProjectList'
 import { ProjectView } from './components/ProjectView'
 import { usePulls } from './components/Pulls'
 import { Report } from './components/Report'
 import { SettingsDialog } from './components/SettingsDialog'
+import { TaskActionsProvider } from './components/TaskActions'
 import { useUsage } from './components/Usage'
 import { useDispatches } from './dispatch'
+import { forgetDrafts } from './drafts'
 import { useLoaded, useRefresh } from './hooks'
 import { describeError, detectLanguage, texts, TextsContext } from './i18n'
+import { MOST, newsOf, type Notice } from './notices'
 import { SettingsContext, useSettingsStore } from './settings'
+import { chime } from './sound'
 import { useUpdates } from './updates'
 
 /** The overview asks git about every project, so it does that less often. */
@@ -34,7 +54,10 @@ export function App() {
   // An answer counts only if nothing newer has happened since the question.
   const version = useRef(0)
   const [refresh] = useRefresh(true, OVERVIEW_MS)
-  const tasks = useLoaded('tasks', refresh, listOpenTasks)
+  /** Counts the changes of tasks that the user has made by hand. */
+  const [edits, setEdits] = useState(0)
+  const [deleted, setDeleted] = useState<number[]>([])
+  const tasks = useLoaded('tasks', refresh, listOpenTasks, edits)
   const activity = useLoaded('activity', refresh, listActivity)
   const usage = useUsage(selected === null && !!projects?.length, refresh)
   const shown = projects?.filter((p) => p.exists && (selected === null || p.id === selected)) ?? []
@@ -73,7 +96,9 @@ export function App() {
   // Their projects are opened in the back, and stay open for the chats.
   useEffect(() => setVisited((ids) => [...new Set([...ids, ...runs.map((run) => run.project_id)])]), [runs])
   /** The task that was clicked in the overview. A new object for each click. */
-  const [target, setTarget] = useState<{ project: number; task: number } | { project: number; agent: Now }>()
+  const [target, setTarget] = useState<
+    { project: number } & ({ task: number } | { agent: Now } | { begin: { tool: Subscription; message: string } })
+  >()
 
   const language =
     settings.language === 'system' ? detectLanguage(navigator.languages) : settings.language
@@ -81,6 +106,46 @@ export function App() {
   useEffect(() => {
     document.documentElement.lang = language
   }, [language])
+
+  const [notices, setNotices] = useState<Notice[]>([])
+  const [noticesOpen, setNoticesOpen] = useState(false)
+  const lastNotice = useRef(0)
+  /** Undefined until the first list of agents is there. What was before is no news. */
+  const known = useRef<{ local: Record<number, Local[]>; agents: Now[] }>(undefined)
+  useEffect(() => {
+    if (!sessions.value) return
+    const now = { local, agents }
+    const news = known.current ? newsOf(known.current, now) : []
+    known.current = now
+    if (news.length === 0) return
+    const focused = document.hasFocus()
+    const at = new Date().toISOString()
+    const fresh = news.map((one) => {
+      // The user looks at the project, and sees it there.
+      const read = focused && one.project_id === selected
+      return { ...one, id: ++lastNotice.current, at, read }
+    })
+    setNotices((all) => [...fresh.toReversed(), ...all].slice(0, MOST))
+    const unseen = fresh.filter((one) => !one.read)
+    if (unseen.length === 0) return
+    // One sound for all, and the one that needs the user counts most.
+    if (settings.sound) chime((unseen.find((one) => one.kind === 'waiting') ?? unseen[0]!).kind)
+    if (!settings.notify || focused) return
+    for (const { kind, tool, title, project_id } of unseen) {
+      const name = projects?.find((p) => p.id === project_id)?.name
+      // The notice in the window is still there if the system shows none.
+      notify(t.noticeKinds[kind](t.programs[tool]), [title, name].filter(Boolean).join('\n')).catch(() => {})
+    }
+  }, [local, agents, sessions.value])
+  const showNotices = (open: boolean) => {
+    setNoticesOpen(open)
+    // They are marked as new while the user reads them.
+    if (!open) setNotices((all) => all.map((one) => (one.read ? one : { ...one, read: true })))
+  }
+  /** What waits for the user counts until it is answered. */
+  const unseen =
+    agents.filter((agent) => agent.state === 'waiting').length +
+    notices.filter((one) => !one.read && one.kind !== 'waiting').length
 
   const select = (id: Place) => {
     setActionError(undefined)
@@ -104,17 +169,39 @@ export function App() {
     load()
   }, [load, refresh])
 
+  const enter = (project: Project) => {
+    version.current++
+    setProjects((list = []) => [...list.filter((p) => p.id !== project.id), project])
+    select(project.id)
+  }
   const add = async () => {
-    setActionError(undefined)
-    try {
-      const project = await addProject()
-      if (!project) return
-      version.current++
-      setProjects((list = []) => [...list.filter((p) => p.id !== project.id), project])
-      select(project.id)
-    } catch (e) {
-      setActionError(e)
-    }
+    const project = await addProject()
+    if (project) enter(project)
+  }
+  const [creating, setCreating] = useState(false)
+  const create = async ({ parent, name, purpose, git, agent }: NewProject) => {
+    const project = await createProject(parent, name, purpose, git)
+    enter(project)
+    if (!agent) return
+    const message = beginProject(name, purpose, t.languageName)
+    setTarget({ project: project.id, begin: { tool: agent, message } })
+  }
+  const rename = async (project: Project, name: string) => {
+    await renameProject(project.id, name)
+    version.current++
+    setProjects((list) => list?.map((old) => (old.id === project.id ? { ...old, name } : old)))
+  }
+  const remove = async ({ id }: Project) => {
+    await removeProject(id)
+    version.current++
+    // Its view ends its chats and terminals when it is gone.
+    setProjects((list) => list?.filter((old) => old.id !== id))
+    setVisited((ids) => ids.filter((one) => one !== id))
+    setNotices((all) => all.filter((one) => one.project_id !== id))
+    setLive(({ [id]: _, ...rest }) => rest)
+    setLocal(({ [id]: _, ...rest }) => rest)
+    if (selected === id) setSelected(null)
+    forgetDrafts(id)
   }
 
   const update = () => {
@@ -136,88 +223,127 @@ export function App() {
     <TextsContext value={t}>
       <SettingsContext value={settings}>
         <MenuProvider onError={setActionError}>
-          <div className={settings.sidebar ? 'app' : 'app narrow'}>
-            <ProjectList
-              projects={projects ?? []}
-              selected={selected}
-              waiting={
-                (tasks.value?.filter((task) => task.status === 'waiting').length ?? 0) +
-                agents.filter((agent) => agent.state === 'waiting').length
-              }
-              agents={agents}
-              news={news}
-              live={live}
-              onSelect={select}
-              onAdd={add}
-              onSettings={() => setSettingsOpen(true)}
-              update={updates.status?.ready ?? null}
-              onUpdate={update}
-              expanded={settings.sidebar}
-              onExpand={(sidebar) => changeSettings({ sidebar })}
-            />
-            <main>
-              {[listError, actionError].map(
-                (error, i) =>
-                  error !== undefined && (
-                    <p key={i} role="alert" className="error banner">
-                      {describeError(error, t)}
-                    </p>
-                  ),
-              )}
-              {projects?.length === 0 && <p className="hint">{t.noProjects}</p>}
-              {projects && projects.length > 0 && selected === null && (
-                <Overview
-                  projects={projects}
-                  tasks={tasks}
-                  live={live}
-                  refresh={refresh}
+          <TaskActionsProvider
+            onChange={(gone) => {
+              setEdits((n) => n + 1)
+              if (gone !== undefined) setDeleted((all) => [...all, gone])
+            }}
+          >
+            <ProjectActionsProvider live={live} onRename={rename} onRemove={remove}>
+              <div className={settings.sidebarPinned ? 'app' : 'app narrow'}>
+                <ProjectList
+                  projects={projects ?? []}
+                  selected={selected}
+                  waiting={tasks.value?.filter((task) => task.status === 'waiting').length ?? 0}
                   agents={agents}
-                  onAgent={openAgent}
-                  activity={activity.value}
-                  usage={usage}
-                  pulls={pulls}
+                  news={news}
+                  live={live}
                   onSelect={select}
-                  onTask={openTask}
+                  onAddExisting={add}
+                  onCreate={() => setCreating(true)}
+                  unseen={unseen}
+                  onNotices={() => showNotices(!noticesOpen)}
+                  onSettings={() => setSettingsOpen(true)}
+                  update={updates.status?.ready ?? null}
+                  onUpdate={update}
+                  pinned={settings.sidebarPinned}
+                  onPin={(sidebarPinned) => changeSettings({ sidebarPinned })}
+                />
+                {noticesOpen && (
+                  <Notices
+                    agents={agents}
+                    projects={projects ?? []}
+                    refresh={refresh}
+                    notices={notices}
+                    onAgent={(agent) => {
+                      showNotices(false)
+                      openAgent(agent)
+                    }}
+                    onNotice={({ tool, session, project_id, chat }) => {
+                      showNotices(false)
+                      openAgent({ tool, id: session, project_id, chat, state: 'idle', since: null })
+                    }}
+                    onClear={() => setNotices([])}
+                    onClose={() => showNotices(false)}
+                  />
+                )}
+                <main>
+                  {[listError, actionError].map(
+                    (error, i) =>
+                      error !== undefined && (
+                        <p key={i} role="alert" className="error banner">
+                          {describeError(error, t)}
+                        </p>
+                      ),
+                  )}
+                  {projects?.length === 0 && <p className="hint">{t.noProjects}</p>}
+                  {projects && projects.length > 0 && selected === null && (
+                    <Overview
+                      projects={projects}
+                      tasks={tasks}
+                      live={live}
+                      refresh={refresh}
+                      agents={agents}
+                      onNotices={() => showNotices(!noticesOpen)}
+                      onWidgets={(widgets) => changeSettings({ widgets })}
+                      activity={activity.value}
+                      usage={usage}
+                      pulls={pulls}
+                      onSelect={select}
+                      onTask={openTask}
+                    />
+                  )}
+                  {projects && selected === 'report' && <Report projects={projects} />}
+                  {projects
+                    ?.filter((p) => visited.includes(p.id))
+                    .map((p) => (
+                      <ProjectView
+                        key={p.id}
+                        project={p}
+                        active={p.id === selected}
+                        target={target?.project === p.id ? target : undefined}
+                        edits={edits}
+                        deleted={deleted}
+                        browse={settings.browse}
+                        onSettings={changeSettings}
+                        agents={agents}
+                        pulls={pulls}
+                        runs={runs.filter((run) => run.project_id === p.id)}
+                        runner={runner}
+                        onLive={countLive}
+                        onLocal={tellLocal}
+                        onError={setActionError}
+                        onCheck={load}
+                        onProject={(saved) => {
+                          // A list that is being read may not have it yet.
+                          version.current++
+                          setProjects((list) => list?.map((old) => (old.id === saved.id ? saved : old)))
+                        }}
+                      />
+                    ))}
+                </main>
+              </div>
+              {settingsOpen && (
+                <SettingsDialog
+                  settings={settings}
+                  onChange={changeSettings}
+                  updates={updates}
+                  onClose={() => setSettingsOpen(false)}
                 />
               )}
-              {projects && selected === 'report' && <Report projects={projects} />}
-              {projects
-                ?.filter((p) => visited.includes(p.id))
-                .map((p) => (
-                  <ProjectView
-                    key={p.id}
-                    project={p}
-                    active={p.id === selected}
-                    target={target?.project === p.id ? target : undefined}
-                    browse={settings.browse}
-                    onSettings={changeSettings}
-                    agents={agents}
-                    pulls={pulls}
-                    runs={runs.filter((run) => run.project_id === p.id)}
-                    runner={runner}
-                    onLive={countLive}
-                    onLocal={tellLocal}
-                    onError={setActionError}
-                    onCheck={load}
-                    onProject={(saved) => {
-                      // A list that is being read may not have it yet.
-                      version.current++
-                      setProjects((list) => list?.map((old) => (old.id === saved.id ? saved : old)))
-                    }}
-                  />
-                ))}
-            </main>
-          </div>
-          {settingsOpen && (
-            <SettingsDialog
-              settings={settings}
-              onChange={changeSettings}
-              updates={updates}
-              onClose={() => setSettingsOpen(false)}
-            />
-          )}
+              {creating && (
+                <NewProjectDialog
+                  parent={parentOf(projects?.at(-1)?.path ?? '')}
+                  onCreate={create}
+                  onClose={() => setCreating(false)}
+                />
+              )}
+            </ProjectActionsProvider>
+          </TaskActionsProvider>
         </MenuProvider>
       </SettingsContext>
     </TextsContext>
   )
 }
+
+const parentOf = (path: string) => path.replace(/[\\/][^\\/]*[\\/]?$/, '')

@@ -3,7 +3,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { type ITheme, Terminal as Xterm } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useId, useRef, useState } from 'react'
-import { type Conversation, copyText, openTerminal, pasteText, type Program } from '../api'
+import { type Conversation, copyText, openTerminal, pasteText, type Program, type Terminal } from '../api'
 import { useSlider } from '../hooks'
 import { describeError, useTexts } from '../i18n'
 import { type Palette, useDark, useSettings } from '../settings'
@@ -20,6 +20,9 @@ export function Terminals(props: {
   /** Without the folder of the project, nothing new can start. */
   missing: boolean
   active: boolean
+  /** Closed, there is only a bar, and the programs go on. */
+  open: boolean
+  onToggle: (open: boolean) => void
   /** A conversation to go on with, chosen outside of this panel. */
   resume: { conversation: Conversation } | undefined
   /** Gets the number of programs that run now. */
@@ -29,7 +32,7 @@ export function Terminals(props: {
   /** Gets the programs that need an answer. */
   onBlocked: (programs: Local[]) => void
 }) {
-  const { projectId, active, onLive } = props
+  const { projectId, active, onLive, open, onToggle } = props
   const t = useTexts()
   const slider = useSlider<HTMLDivElement>()
   const openMenu = useMenu()
@@ -53,6 +56,7 @@ export function Terminals(props: {
     const key = nextKey.current++
     setTabs((all) => [...all, { key, program, resume, ended: false }])
     setCurrent(key)
+    onToggle(true)
   }
   /** The button that had the focus may be gone. */
   const closed = useRef(false)
@@ -90,9 +94,11 @@ export function Terminals(props: {
     if (!resume) return
     const { tool, id } = resume.conversation
     // Two programs in the same conversation would get in each other's way.
-    const open = tabs.find((tab) => tab.program === tool && tab.resume === id && !tab.ended)
-    if (open) setCurrent(open.key)
-    else start(tool, id)
+    const same = tabs.find((tab) => tab.program === tool && tab.resume === id && !tab.ended)
+    if (same) {
+      setCurrent(same.key)
+      onToggle(true)
+    } else start(tool, id)
     // Only a new request counts, not a change of the tabs.
   }, [resume])
 
@@ -110,8 +116,8 @@ export function Terminals(props: {
   }, [onBlocked, tabs])
   const { onConversations } = props
   useEffect(() => {
-    const open = tabs.filter((tab) => tab.resume && !tab.ended)
-    onConversations(open.map((tab) => `${tab.program} ${tab.resume}`))
+    const going = tabs.filter((tab) => tab.resume && !tab.ended)
+    onConversations(going.map((tab) => `${tab.program} ${tab.resume}`))
   }, [onConversations, tabs])
 
   const more = (
@@ -132,15 +138,54 @@ export function Terminals(props: {
         )
       }
     >
-      {tabs.length === 0 && t.toolsInTerminal}
+      {open && tabs.length === 0 && t.toolsInTerminal}
       <Icon name="down" size={13} />
     </button>
   )
 
+  const toggle = (
+    <button
+      className="ghost toggle"
+      aria-label={open ? t.closeTerminals : t.openTerminals}
+      title={open ? t.closeTerminals : t.openTerminals}
+      aria-expanded={open}
+      onClick={() => onToggle(!open)}
+    >
+      <Icon name="chevron" size={14} />
+    </button>
+  )
+  const shell = (
+    <button className="shell" title={t.programs.shell} disabled={props.missing} onClick={() => start('shell')}>
+      <Icon name="plus" size={12} />
+      <span className="name">{t.programs.shell}</span>
+    </button>
+  )
+
   return (
-    <div className="terminals panel" role="region" aria-label={t.terminals} ref={panel} onKeyDown={leaveOrEnter}>
-      {tabs.length === 0 ? (
+    <div
+      className={open ? 'terminals panel' : 'terminals panel shut'}
+      role="region"
+      aria-label={t.terminals}
+      ref={panel}
+      onKeyDown={leaveOrEnter}
+    >
+      {!open ? (
+        <div className="terminal-bar">
+          {toggle}
+          {/* The button beside it says the same to a screen reader. */}
+          <span className="title" aria-hidden="true" onClick={() => onToggle(true)}>
+            <Icon name="shell" size={14} />
+            {t.terminals}
+            {running > 0 && <span className="live">{t.runningCount(running)}</span>}
+          </span>
+          <div className="start" role="group" aria-label={t.startTool}>
+            {shell}
+            {more}
+          </div>
+        </div>
+      ) : tabs.length === 0 ? (
         <div className="launch" tabIndex={-1}>
+          {toggle}
           <p>{t.noTerminals}</p>
           <div className="launchers">
             <button className="launcher shell" disabled={props.missing} onClick={() => start('shell')}>
@@ -154,6 +199,7 @@ export function Terminals(props: {
         </div>
       ) : (
         <div className="terminal-bar">
+          {toggle}
           <div className="tabs slide" ref={slider}>
             {tabs.map((tab) => (
               <span
@@ -185,10 +231,7 @@ export function Terminals(props: {
             {t.terminalKeys}
           </small>
           <div className="start" role="group" aria-label={t.startTool}>
-            <button className="shell" title={t.programs.shell} disabled={props.missing} onClick={() => start('shell')}>
-              <Icon name="plus" size={12} />
-              <span className="name">{t.programs.shell}</span>
-            </button>
+            {shell}
             {more}
           </div>
         </div>
@@ -196,10 +239,8 @@ export function Terminals(props: {
       {tabs.map((tab) => (
         <Screen
           key={tab.key}
-          projectId={projectId}
-          program={tab.program}
-          resume={tab.resume}
-          visible={active && tab.key === current}
+          start={(...rest) => openTerminal(projectId, tab.program, tab.resume, ...rest)}
+          visible={active && open && tab.key === current}
           entered={entered}
           hint={hint}
           onEnd={() => end(tab.key)}
@@ -210,18 +251,21 @@ export function Terminals(props: {
   )
 }
 
-function Screen(props: {
-  projectId: number
-  program: Program
-  resume: string | undefined
+type Size = { cols: number; rows: number }
+
+export function Screen(props: {
+  /** Starts the program, once. */
+  start: (size: Size, onOutput: (bytes: Uint8Array) => void, onExit: (code: number | null) => void) => Terminal
   visible: boolean
+  /** Without a menu, which would be behind a dialog. The right button copies or pastes then. */
+  plain?: boolean
   /** Changes when the user wants to go into the one that is visible. */
   entered: number
   /** The id of the text that says how to get out. */
-  hint: string
+  hint?: string
   onEnd: () => void
   /** The program needs an answer, or not any more. */
-  onBlock: (blocked: boolean) => void
+  onBlock?: (blocked: boolean) => void
 }) {
   const t = useTexts()
   const element = useRef<HTMLDivElement>(null)
@@ -247,17 +291,16 @@ function Screen(props: {
     xterm.loadAddon(fit)
     xterm.open(holder)
     xterm.attachCustomKeyEventHandler((e) => !isClipboardKey(e, xterm.hasSelection()) && !isWayOut(e))
-    xterm.textarea?.setAttribute('aria-describedby', props.hint)
-    xterm.textarea?.setAttribute('aria-keyshortcuts', 'Control+Shift+ArrowUp')
+    if (props.hint) {
+      xterm.textarea?.setAttribute('aria-describedby', props.hint)
+      xterm.textarea?.setAttribute('aria-keyshortcuts', 'Control+Shift+ArrowUp')
+    }
     fit.fit()
     xterm.focus()
     screen.current = xterm
 
     let closed = false
-    const terminal = openTerminal(
-      props.projectId,
-      props.program,
-      props.resume,
+    const terminal = props.start(
       { cols: xterm.cols, rows: xterm.rows },
       (bytes) => {
         if (!closed) xterm.write(bytes)
@@ -278,7 +321,7 @@ function Screen(props: {
     // Codex says like this what it does: `state=blocked:app=codex:kind=permission`.
     xterm.parser.registerOscHandler(7501, (data) => {
       const state = /^state=(\w+)/.exec(data)?.[1]
-      if (state && !closed) latest.current.onBlock(state === 'blocked')
+      if (state && !closed) latest.current.onBlock?.(state === 'blocked')
       return true
     })
     xterm.onResize(({ cols, rows }) => terminal.resize(cols, rows))
@@ -306,7 +349,7 @@ function Screen(props: {
       xterm.dispose()
     }
     // The other values change a running terminal below, without a new one.
-  }, [props.projectId, props.program, props.resume])
+  }, [])
 
   useEffect(() => {
     const { options } = screen.current!
@@ -327,6 +370,11 @@ function Screen(props: {
     }
     // Reading fails if the clipboard is empty or holds a picture.
     const paste = async () => xterm.paste(await pasteText().catch(() => ''))
+    if (props.plain) {
+      e.preventDefault()
+      act(xterm.hasSelection() ? copy : paste)()
+      return
+    }
     openMenu(e, [
       { label: t.copy, icon: 'copy', disabled: !xterm.hasSelection(), run: act(copy) },
       { label: t.paste, icon: 'paste', run: act(paste) },

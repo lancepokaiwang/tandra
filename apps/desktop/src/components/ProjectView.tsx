@@ -17,8 +17,9 @@ import {
   type Claimed,
   type Conversation,
   deleteConversation,
+  fullPath,
   listTasks,
-  openInVscode,
+  openIn,
   type Project,
   readChanges,
   retryDispatch,
@@ -27,9 +28,11 @@ import {
   type Task,
 } from '../api'
 import { Chats } from '../chats'
+import { Drafts } from '../drafts'
 import type { Runner } from '../dispatch'
 import { useLoaded, useRefresh, useSlider } from '../hooks'
 import { useTexts } from '../i18n'
+import { openerIcon, openerName, useOpeners } from '../openers'
 import { EMPTY, forget, keep, keyOf, open, openBehind, type Panes, show as front, type Shown } from '../panes'
 import { BROWSE_WIDTH, PREVIEW_MIN, type Settings, useSettings } from '../settings'
 import { Changes } from './Changes'
@@ -58,7 +61,11 @@ export function ProjectView(props: {
   project: Project
   active: boolean
   /** A task or an agent to show, chosen outside of this view. */
-  target: { task: number } | { agent: Now } | undefined
+  target: { task: number } | { agent: Now } | { begin: { tool: Subscription; message: string } } | undefined
+  /** Counts the changes of tasks that the user has made by hand. */
+  edits: number
+  /** The tasks that the user has deleted. */
+  deleted: number[]
   /** Of all projects. */
   agents: Now[]
   pulls: AllPulls
@@ -82,7 +89,18 @@ export function ProjectView(props: {
   there.current = exists
   const t = useTexts()
   const [tab, setTab] = useState<'files' | 'changes' | 'tasks' | 'conversations' | 'pulls'>('files')
-  const [shownIn, setPanes] = useState<Panes>(EMPTY)
+  const [drafts] = useState(() => new Drafts(project.id))
+  // What was not saved is open again after a restart.
+  const [shownIn, setPanes] = useState<Panes>(() =>
+    drafts.dirty().reduce((all, path) => openBehind(all, { type: 'file', path }), EMPTY),
+  )
+  useEffect(() => {
+    window.addEventListener('pagehide', drafts.keep)
+    return () => {
+      window.removeEventListener('pagehide', drafts.keep)
+      drafts.stop()
+    }
+  }, [drafts])
   const { groups, focus } = shownIn
   const pulls = props.pulls.answers[project.id]
   const openPulls = pulls?.value?.pulls.length ?? 0
@@ -288,6 +306,8 @@ export function ProjectView(props: {
   if (exists) files.current = refresh
   const status = useLoaded(`${project.id}`, files.current, () => readChanges(project.id))
   const git = status.value
+  const root = git?.find((repo) => repo.path === '')
+  const changeCount = git?.reduce((sum, repo) => sum + repo.changes.length, 0) ?? 0
   // The list of projects is read less often, so this notices it first.
   useEffect(() => {
     if (status.error !== undefined && there.current) onCheck()
@@ -297,11 +317,22 @@ export function ProjectView(props: {
     if (!exists) return () => refreshNow()
     setChecked(false)
   }, [exists, refreshNow])
-  const tasks = useLoaded(`${project.id}`, refresh, () => listTasks(project.id), changed)
+  const tasks = useLoaded(`${project.id}`, refresh, () => listTasks(project.id), changed + props.edits)
   const openTasks = tasks.value?.filter((task) => task.status !== 'done').length ?? 0
 
+  const { deleted } = props
   useEffect(() => {
-    if (!target) return
+    for (const id of deleted) setPanes((p) => forget(p, { type: 'task', id }))
+  }, [deleted])
+  /** The one that was shown last. The effect can run again without a new one. */
+  const reached = useRef<typeof target>(undefined)
+  useEffect(() => {
+    if (!target || reached.current === target) return
+    reached.current = target
+    if ('begin' in target) {
+      newChat(target.begin.tool, target.begin.message)
+      return
+    }
     if ('agent' in target) {
       setTab('conversations')
       const { chat } = target.agent
@@ -319,10 +350,14 @@ export function ProjectView(props: {
   const openMenu = useMenu()
   const pathItems = usePathItems()
 
-  const vscode = () => {
+  const openers = useOpeners()
+  const opener = openers.includes(settings.opener) ? settings.opener : 'vscode'
+  const openProject = () => {
     onError(undefined)
-    openInVscode(project.id).catch(onError)
+    openIn(opener, project.id).catch(onError)
   }
+
+  const [terminalsOpen, setTerminalsOpen] = useState(false)
 
   const work = useRef<HTMLDivElement>(null)
   /** What there is on the screen. 0 until it is known. */
@@ -333,7 +368,7 @@ export function ProjectView(props: {
     const measure = () => {
       // A hidden project has no size, and keeps the one it had.
       if (area.offsetWidth === 0) return
-      const next = { width: area.offsetWidth, terminals: terminals.offsetHeight }
+      const next = { width: area.offsetWidth, terminals: terminals.classList.contains('shut') ? 0 : terminals.offsetHeight }
       setRoom((old) => (old.width === next.width && old.terminals === next.terminals ? old : next))
     }
     measure()
@@ -411,7 +446,7 @@ export function ProjectView(props: {
       className="project-view"
       hidden={!active}
       style={{
-        gridTemplateRows: `auto ${exists ? '' : 'auto '}minmax(${WORK_MIN}px, 1fr) ${SPLITTER}px minmax(${TERMINALS_MIN}px, ${height}px)`,
+        gridTemplateRows: `auto ${exists ? '' : 'auto '}minmax(${WORK_MIN}px, 1fr) ${SPLITTER}px ${terminalsOpen ? `minmax(${TERMINALS_MIN}px, ${height}px)` : 'auto'}`,
       }}
     >
       <header>
@@ -424,25 +459,28 @@ export function ProjectView(props: {
           <Icon name="browse" />
         </button>
         <h2>{project.name}</h2>
-        {git && (
+        {root && (
           <span className="branch">
             <Icon name="branch" size={13} />
-            {git.branch ?? t.noBranch}
+            {root.branch ?? t.noBranch}
           </span>
         )}
         <span className="path" title={project.path}>
           {project.path}
         </span>
         <div className="open-in">
-          <button disabled={!exists} onClick={vscode}>
-            <Icon name="vscode" />
-            {t.openInVscode}
+          <button disabled={!exists} onClick={openProject}>
+            <Icon name={openerIcon(opener)} />
+            {t.openWith(openerName(opener, t))}
           </button>
           <button
             aria-label={t.openOther}
             title={t.openOther}
             aria-haspopup="menu"
-            onClick={(e) => openMenu(e, pathItems(project))}
+            onClick={(e) =>
+              // The next time it is on the button.
+              openMenu(e, pathItems(project, '', true, false, (used) => props.onSettings({ opener: used })))
+            }
           >
             <Icon name="down" size={13} />
           </button>
@@ -493,9 +531,9 @@ export function ProjectView(props: {
               onClick={() => setTab('changes')}
             >
               {t.changes}
-              {git && git.changes.length > 0 && (
-                <span className="count" key={git.changes.length}>
-                  {git.changes.length}
+              {changeCount > 0 && (
+                <span className="count" key={changeCount}>
+                  {changeCount}
                 </span>
               )}
             </button>
@@ -557,7 +595,7 @@ export function ProjectView(props: {
             <Changes
               project={project}
               status={status}
-              selected={shown?.type === 'change' ? shown.change.path : undefined}
+              selected={shown?.type === 'change' ? fullPath(shown.change) : undefined}
               onOpen={(change) => show({ type: 'change', change })}
             />
           </div>
@@ -633,6 +671,7 @@ export function ProjectView(props: {
           runs={runs}
           chatOf={runner.chatOf}
           chats={chats}
+          drafts={drafts}
           onChat={(tool) => newChat(tool)}
           onHandOver={(task, to) => {
             onError(undefined)
@@ -649,12 +688,19 @@ export function ProjectView(props: {
         aria-orientation="horizontal"
         aria-label={t.resizeTerminals}
         aria-valuenow={shownHeight}
-        tabIndex={0}
+        tabIndex={terminalsOpen ? 0 : -1}
+        style={terminalsOpen ? undefined : { visibility: 'hidden' }}
         onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
         onPointerMove={drag}
         onKeyDown={arrows}
       />
-      <Terminals projectId={project.id} missing={!exists} active={active} resume={resume} onLive={setRunning} onConversations={setInTerminals} onBlocked={tellBlocked} />
+      <Terminals
+        projectId={project.id}
+        missing={!exists}
+        active={active}
+        open={terminalsOpen}
+        onToggle={setTerminalsOpen}
+        resume={resume} onLive={setRunning} onConversations={setInTerminals} onBlocked={tellBlocked} />
       {doomed && (
         <DeleteDialog
           conversation={doomed}

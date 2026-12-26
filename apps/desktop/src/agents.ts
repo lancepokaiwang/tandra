@@ -9,6 +9,10 @@ export type Local = {
   state: Session['state'] | 'blocked'
   /** Names the chat. */
   chat?: string
+  /** What the user has asked for first. */
+  title?: string
+  /** How the last turn has ended, if not by itself. */
+  end?: 'failed' | 'stopped'
 }
 
 export type Now = Omit<Session, 'id' | 'since'> & {
@@ -113,6 +117,20 @@ export function startRun(run: Claimed, language: string): string {
 
 This is attempt ${run.attempts}. An earlier run ended before it was finished and may have left unfinished changes in the files. Look for them before you begin.`
 }
+
+/** What the first agent of an empty project is told. */
+export const beginProject = (name: string, purpose: string, language: string) =>
+  `This is a new and empty project with the name ${JSON.stringify(name)}. This is what I want to do with it:
+
+${purpose.trim() || '(I have not written anything yet. Ask me.)'}
+
+1. Ask me what is still open and matters for the first decisions, all at once and not more than five questions. Propose an answer for each.
+2. Once I have answered, write a short plan into README.md: the goal, what belongs to the first version and what does not, and the tools with the reason for them.
+3. Create one task for each step of the first version with create_task of the tandra MCP server. Pass this folder as project_path.
+
+Do not write any code before I have agreed to the plan.
+
+Answer in ${language}.`
 
 /** What the current agent is told before. The handoff is found again by the code. */
 export const writeHandoff = (from: Subscription, to: Subscription, request: string, language: string) =>

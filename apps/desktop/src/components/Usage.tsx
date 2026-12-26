@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { type Limit, readUsage, type Subscription } from '../api'
-import { describeError, resetTime, timeAgo, useTexts } from '../i18n'
+import { clockTime, describeError, resetTime, timeAgo, useTexts } from '../i18n'
 import { Icon } from './Icon'
 
 const SUBSCRIPTIONS: Subscription[] = ['claude', 'codex', 'antigravity']
@@ -59,7 +59,7 @@ function Subscribed(props: { name: string; answer: Answer | undefined; onAsk: ()
   const note = answer?.loading
     ? t.usageLoading
     : answer?.at
-      ? t.usageAt(timeAgo(answer.at, t))
+      ? t.usageAt(timeAgo(answer.at, t), clockTime(answer.at, t))
       : ''
   return (
     <div role="group" aria-label={name} className="subscription">

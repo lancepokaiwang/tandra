@@ -3,6 +3,8 @@ import type { Subscription, Task } from '../api'
 import { describeError, timeAgo, useTexts } from '../i18n'
 import { type DispatchAct, DispatchView, dispatchLabel, isActive } from './Dispatch'
 import { Icon } from './Icon'
+import { useMenu } from './Menu'
+import { useTaskActions } from './TaskActions'
 
 /** What needs the user comes first, and what is finished comes last. */
 const ORDER: Task['status'][] = ['waiting', 'in_progress', 'todo', 'done']
@@ -13,6 +15,8 @@ export function Tasks(props: {
   onOpen: (id: number) => void
 }) {
   const t = useTexts()
+  const openMenu = useMenu()
+  const actions = useTaskActions()
   const { value, error } = props.tasks
   if (error !== undefined) {
     return (
@@ -36,6 +40,7 @@ export function Tasks(props: {
                 title={task.title}
                 aria-current={task.id === props.selected ? 'true' : undefined}
                 onClick={() => props.onOpen(task.id)}
+                onContextMenu={(e) => openMenu(e, actions.items(task))}
               >
                 <span className="dot" />
                 <span className="name">{task.title}</span>
@@ -66,6 +71,7 @@ export function TaskView(props: {
 }) {
   const { task } = props
   const t = useTexts()
+  const actions = useTaskActions()
   const hintId = useId()
   // A second agent would get in the way of the one that runs the dispatch.
   const busy = !!task.latest_dispatch && isActive(task.latest_dispatch)
@@ -79,6 +85,14 @@ export function TaskView(props: {
         <span>
           {t.updated} {timeAgo(task.updated_at, t)}
         </span>
+        <button onClick={() => actions.edit(task)}>
+          <Icon name="edit" size={13} />
+          {t.editTask}
+        </button>
+        <button onClick={() => actions.remove(task)}>
+          <Icon name="clear" size={13} />
+          {t.deleteItem}
+        </button>
       </p>
       {task.status !== 'done' && (
         <div className="hand-over" role="group" aria-label={t.handOverTo} aria-describedby={busy || props.missing ? hintId : undefined}>

@@ -1,4 +1,5 @@
 import type { Local } from './agents'
+import { compose, nameOf, split } from './attachments'
 import {
   type Answer,
   type Ask,
@@ -33,6 +34,12 @@ export type ChatState = {
   settings: Setting[]
   /** What the user has written but not sent. */
   draft: string
+  /** The full paths of the files that go with the draft. */
+  files: string[]
+  /** What goes out by itself, one after each turn. */
+  queue: Queued[]
+  /** The one that must not wait. The turn is being stopped for it. */
+  pushed: number | null
   helpers: Helper[]
   /** When the turn has begun. */
   since: number | null
@@ -57,6 +64,8 @@ export type ChatState = {
  * work outside of the dispatch, which has its own retry.
  */
 export type Author = 'user' | 'start' | 'run' | 'tandra'
+
+export type Queued = { id: number; text: string }
 
 export type Offer = { to: Subscription; tasks: Task[] }
 
@@ -85,6 +94,9 @@ export const START: ChatState = {
   conversation: null,
   settings: [],
   draft: '',
+  files: [],
+  queue: [],
+  pushed: null,
   helpers: [],
   since: null,
   stopped: false,
@@ -114,6 +126,17 @@ export const isWorking = (state: ChatState) => state.busy || running(state).leng
 export const needsUser = (state: ChatState) =>
   state.asks.length > 0 || state.offer !== null || (!state.closed && (state.asking || state.stuck))
 
+/** Whether something is in the queue that does not go out by itself now. */
+export const isHeld = (state: ChatState) => !state.busy && state.queue.length > 0
+
+/** What the user has asked for first, as a name for the chat. */
+export function titleOf(state: ChatState | undefined): string | undefined {
+  const said = state?.items.find((item) => item.kind === 'text' && item.role === 'user')
+  if (said?.kind !== 'text') return
+  const { text, files } = split(said.text)
+  return (text.trim() || files.map(nameOf).join(', ')).slice(0, 80)
+}
+
 /** What the agent has said last, unless the user has written since. */
 function lastWords(items: Item[]): string {
   const last = items.findLast((item) => item.kind === 'text' && item.role !== 'thought')
@@ -130,7 +153,14 @@ function withdraw(state: ChatState, id: string): ChatState {
   const last = state.items.at(-1)
   if (last?.kind !== 'text' || last.id !== id) return state
   state.items.pop()
-  if (state.author === 'user') return { ...state, draft: [last.text, state.draft].filter(Boolean).join('\n') }
+  if (state.author === 'user') {
+    const { text, files } = split(last.text)
+    return {
+      ...state,
+      draft: [text, state.draft].filter(Boolean).join('\n'),
+      files: [...new Set([...files, ...state.files])],
+    }
+  }
   return state.author === 'start' ? { ...state, undelivered: last.text } : state
 }
 
@@ -302,6 +332,9 @@ export class Chats {
   private leaving = new Map<string, Set<Chat>>()
   private listeners = new Set<() => void>()
   private sent = 0
+  private queued = 0
+  /** While something changes in several steps, nobody hears of those in between. */
+  private quiet = false
 
   constructor(
     private projectId: number,
@@ -325,7 +358,10 @@ export class Chats {
     const wishes = resume === null ? wishesOf(this.memory.chosen(tool)) : []
     const chat = openChat(this.projectId, tool, resume, wishes, (events) => {
       if (!this.isOpen(key, chat)) return
-      this.change(key, (state) => reduce(state, events))
+      this.together(() => {
+        this.change(key, (state) => reduce(state, events))
+        this.goOn(key)
+      })
       this.note(key, events)
     })
     this.all.set(key, { tool, chat, state: { ...START, conversation: resume } })
@@ -350,12 +386,77 @@ export class Chats {
     if (!entry) return
     this.close(key)
     this.open(key, entry.tool, entry.state.conversation)
-    const { draft, undelivered, offer } = entry.state
-    this.change(key, (state) => ({ ...state, draft, undelivered, offer }))
+    const { draft, files, queue, undelivered, offer } = entry.state
+    // The queue waits for a word of the user.
+    const stopped = queue.length > 0
+    this.change(key, (state) => ({ ...state, draft, files, queue, stopped, undelivered, offer }))
   }
 
-  /** What the user writes stays if the text is from Tandra. */
-  send(key: string, text: string, author: Author = 'user') {
+  /** Sends what the user has written, or lets it wait for the end of the turn. */
+  submit(key: string) {
+    const state = this.state(key)
+    if (!state || state.closed) return
+    const text = compose(state.draft, state.files)
+    if (!text.trim()) return
+    if (!state.busy) return this.send(key, text)
+    const id = ++this.queued
+    this.change(key, (state) => ({ ...state, draft: '', files: [], queue: [...state.queue, { id, text }] }))
+  }
+
+  /** Takes one out of the queue. With `edit` it comes back to the draft. */
+  unqueue(key: string, id: number, edit = false) {
+    this.change(key, (state) => {
+      const one = state.queue.find((one) => one.id === id)
+      if (!one || state.pushed === id) return state
+      const { text, files } = split(one.text)
+      return {
+        ...state,
+        queue: state.queue.filter((other) => other !== one),
+        ...(edit && {
+          draft: [state.draft, text].filter(Boolean).join('\n'),
+          files: [...new Set([...state.files, ...files])],
+        }),
+      }
+    })
+  }
+
+  /** Stops the turn, and goes on with this one from the queue. */
+  push(key: string, id: number) {
+    const entry = this.all.get(key)
+    if (!entry || entry.state.closed || entry.state.pushed !== null) return
+    this.together(() => {
+      this.change(key, (state) => ({ ...state, pushed: id }))
+      this.goOn(key)
+    })
+    // It is not `stopped`: a run of a dispatch would end with that.
+    if (this.state(key)?.pushed !== id) return
+    entry.chat.interrupt().catch((error) => {
+      // The turn goes on, and so does the queue after it.
+      if (this.isOpen(key, entry.chat)) this.change(key, (state) => ({ ...state, pushed: null, error }))
+    })
+  }
+
+  /** Sends the next one from the queue once the agent rests. */
+  private goOn(key: string) {
+    const state = this.state(key)
+    if (!state || state.busy || state.closed || state.queue.length === 0) return
+    const { pushed, queue } = state
+    if (pushed === null && (state.stopped || state.failure !== undefined || !state.ready)) return
+    const next = queue.find((one) => one.id === pushed) ?? queue[0]!
+    this.change(key, (state) => ({ ...state, pushed: null, queue: queue.filter((one) => one !== next) }))
+    this.send(key, next.text, 'user', true)
+  }
+
+  attach(key: string, paths: string[]) {
+    this.change(key, (state) => ({ ...state, files: [...new Set([...state.files, ...paths])] }))
+  }
+
+  detach(key: string, path: string) {
+    this.change(key, (state) => ({ ...state, files: state.files.filter((file) => file !== path) }))
+  }
+
+  /** What the user writes stays if the text is from Tandra or from the queue. */
+  send(key: string, text: string, author: Author = 'user', queued = false) {
     const entry = this.all.get(key)
     if (!entry || entry.ended) return
     const id = `${SENT}${++this.sent}`
@@ -363,7 +464,7 @@ export class Chats {
       ...state,
       busy: true,
       since: Date.now(),
-      draft: author === 'user' ? '' : state.draft,
+      ...(author === 'user' && !queued && { draft: '', files: [] }),
       stopped: false,
       author,
       undelivered: author === 'start' ? null : state.undelivered,
@@ -507,6 +608,8 @@ export class Chats {
         id: state.conversation,
         state: needsUser(state) ? 'waiting' : isWorking(state) ? 'busy' : 'idle',
         chat,
+        title: titleOf(state),
+        end: state.failure !== undefined ? 'failed' : state.stopped ? 'stopped' : undefined,
       })),
     )
 
@@ -563,7 +666,18 @@ export class Chats {
     this.tell()
   }
 
+  private together(work: () => void) {
+    this.quiet = true
+    try {
+      work()
+    } finally {
+      this.quiet = false
+    }
+    this.tell()
+  }
+
   private tell() {
+    if (this.quiet) return
     for (const listener of [...this.listeners]) listener()
   }
 }

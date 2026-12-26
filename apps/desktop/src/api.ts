@@ -1,5 +1,6 @@
 /** The only file that talks to the backend. */
 import { Channel, invoke } from '@tauri-apps/api/core'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { open } from '@tauri-apps/plugin-dialog'
@@ -15,7 +16,8 @@ export type Project = {
 }
 export type Entry = { name: string; path: string; is_dir: boolean }
 export type Preview =
-  | { kind: 'text'; text: string; truncated: boolean }
+  /** `editable` says whether it can be saved again without losing anything. */
+  | { kind: 'text'; text: string; truncated: boolean; editable?: boolean }
   | { kind: 'image'; data_url: string }
   | { kind: 'binary'; size: number }
   | { kind: 'too_large'; size: number }
@@ -28,8 +30,18 @@ export type ChangeKind =
   | 'conflicted'
   /** A repository of its own inside the project. */
   | 'repository'
-export type FileChange = { path: string; old_path: string | null; kind: ChangeKind }
-export type GitStatus = { branch: string | null; changes: FileChange[] }
+/** `repo` is the repository that the file belongs to, if it is not the project itself. */
+export type FileChange = { path: string; old_path: string | null; kind: ChangeKind; repo?: string }
+/** From the folder of the project. */
+export const fullPath = ({ repo, path }: FileChange) => (repo ? `${repo}/${path}` : path)
+export type Repository = {
+  /** Inside the project, and empty for the project itself. */
+  path: string
+  branch: string | null
+  changes: FileChange[]
+  /** Why it could not be read. */
+  error?: string | null
+}
 export type Diff = { text: string; truncated: boolean }
 export type Program = 'claude' | 'codex' | 'antigravity' | 'shell'
 export type Agent = 'claude-code' | 'codex' | 'antigravity'
@@ -172,6 +184,60 @@ export const listActivity = () => invoke<Activity[]>('recent_activity')
 export const readUsage = (program: Subscription) =>
   invoke<Limit[]>('subscription_usage', { program })
 
+export type Account = 'not_installed' | 'signed_out' | 'signed_in' | 'unknown'
+/** Asks the tool whether the user is signed in, which takes some seconds. */
+export const readAccount = (program: Subscription) => invoke<Account>('account', { program })
+
+/** A message of the system, outside of the window. */
+export const notify = (title: string, body: string) => invoke<void>('notify', { title, body })
+
+export const chooseFolder = () => open({ directory: true })
+
+/** Files to send with a message. Gives none if the user changes their mind. */
+export const chooseFiles = async (): Promise<string[]> => (await open({ multiple: true })) ?? []
+
+/** Keeps a picture that has no file yet, and gives the path of its new one. */
+export const keepPicture = async (png: Blob) =>
+  invoke<string>('keep_picture', new Uint8Array(await png.arrayBuffer()))
+
+/** Tells where files are dropped, in pixels of the page. Gives the end of it. */
+export function onFilesDropped(tell: (paths: string[], x: number, y: number) => void): () => void {
+  let stop = () => {}
+  let over = false
+  // Outside of the app, there is nothing that could be dropped.
+  Promise.resolve()
+    .then(() =>
+      getCurrentWebview().onDragDropEvent(({ payload }) => {
+        if (payload.type !== 'drop') return
+        const { x, y } = payload.position
+        tell(payload.paths, x / devicePixelRatio, y / devicePixelRatio)
+      }),
+    )
+    .then((end) => (over ? end() : (stop = end)))
+    .catch(() => {})
+  return () => {
+    over = true
+    stop()
+  }
+}
+
+/** Makes the folder of a new project in `parent`. */
+export const createProject = (parent: string, name: string, purpose: string, git: boolean) =>
+  invoke<Project>('create_project', { parent, name, purpose, git })
+
+export const renameProject = (projectId: number, name: string) =>
+  invoke<void>('rename_project', { projectId, name })
+
+/** Forgets the project and its records. The folder stays. */
+export const removeProject = (projectId: number) => invoke<void>('remove_project', { projectId })
+
+export type TaskChange = Partial<Pick<Task, 'title' | 'description' | 'status'>> & { assignee?: Agent }
+export const updateTask = ({ project_id, id }: Task, change: TaskChange) =>
+  invoke<void>('update_task', { projectId: project_id, taskId: id, ...change })
+
+export const deleteTask = ({ project_id, id }: Task) =>
+  invoke<void>('delete_task', { projectId: project_id, taskId: id })
+
 /** Lets the user choose a folder. Gives `null` if they change their mind. */
 export async function addProject(): Promise<Project | null> {
   const path = await open({ directory: true })
@@ -226,8 +292,34 @@ export const listDir = (projectId: number, path: string) =>
 export const readFile = (projectId: number, path: string) =>
   invoke<Preview>('project_file', { projectId, path })
 
-export const readChanges = (projectId: number) =>
-  invoke<GitStatus | null>('project_changes', { projectId })
+/** The names of all files, except for those that git ignores. */
+export const listFiles = (projectId: number) => invoke<string[]>('project_files', { projectId })
+
+/** Fails with `changed` if the file is not as it was `before`. */
+export const saveFile = (projectId: number, path: string, text: string, before: string) =>
+  invoke<void>('save_file', { projectId, path, text, before })
+
+/** A picture anywhere on this computer. */
+export const readPicture = (path: string) => invoke<Preview>('picture', { path })
+
+/** Opens a document or a picture outside of the project, or shows where the file is. */
+export const openOutside = (path: string) => invoke<void>('open_outside', { path })
+
+/** The project and all repositories in it. Empty if there is no git. */
+export async function readChanges(projectId: number): Promise<Repository[]> {
+  const all = await invoke<Repository[]>('project_changes', { projectId })
+  return all.map((repo) =>
+    repo.path === '' ? repo : { ...repo, changes: repo.changes.map((change) => ({ ...change, repo: repo.path })) },
+  )
+}
+
+/** A picture as it was in the last commit. */
+export const readOldPicture = (projectId: number, change: FileChange) =>
+  invoke<Preview | null>('project_old_picture', {
+    projectId,
+    repo: change.repo ?? '',
+    path: change.old_path ?? change.path,
+  })
 
 export type Pull = {
   number: number
@@ -251,11 +343,22 @@ export type Pulls = {
 export const readPulls = (projectId: number) => invoke<Pulls | null>('project_pulls', { projectId })
 
 export const readDiff = (projectId: number, change: FileChange) =>
-  invoke<Diff>('project_diff', { projectId, path: change.path, oldPath: change.old_path })
+  invoke<Diff>('project_diff', {
+    projectId,
+    repo: change.repo ?? '',
+    path: change.path,
+    oldPath: change.old_path,
+  })
 
 /** An empty path means the project itself. */
 export const openInVscode = (projectId: number, path = '') =>
   invoke<void>('project_in_vscode', { projectId, path })
+
+/** Other programs that can open a project or a file. The names are in `openers.ts`. */
+export type Opener = string
+export const listOpeners = () => invoke<Opener[]>('openers')
+export const openIn = (opener: Opener, projectId: number, path = '') =>
+  opener === 'vscode' ? openInVscode(projectId, path) : invoke<void>('project_open_in', { projectId, opener, path })
 
 export const showInFileManager = (projectId: number, path = '') =>
   invoke<void>('project_reveal', { projectId, path })
@@ -419,11 +522,29 @@ export function openTerminal(
   onOutput: (bytes: Uint8Array) => void,
   onExit: (code: number | null) => void,
 ): Terminal {
+  return runTerminal('terminal_open', { projectId, program, resume, ...size }, onOutput, onExit)
+}
+
+/** Lets the user sign in to a tool, or out of it, in the way of that tool. */
+export const openAccount = (
+  program: Subscription,
+  signIn: boolean,
+  size: { cols: number; rows: number },
+  onOutput: (bytes: Uint8Array) => void,
+  onExit: (code: number | null) => void,
+) => runTerminal('terminal_account', { program, signIn, ...size }, onOutput, onExit)
+
+function runTerminal(
+  command: string,
+  args: object,
+  onOutput: (bytes: Uint8Array) => void,
+  onExit: (code: number | null) => void,
+): Terminal {
   const events = new Channel<ArrayBuffer | { exit: number | null }>((event) => {
     if (event instanceof ArrayBuffer) onOutput(new Uint8Array(event))
     else onExit(event.exit)
   })
-  const opened = invoke<number>('terminal_open', { projectId, program, resume, ...size, events })
+  const opened = invoke<number>(command, { ...args, events })
   // Each call waits for the one before, so that keys arrive in order. A
   // terminal that has just ended refuses calls, and that needs no message.
   let last: Promise<unknown> = opened.catch(() => {})

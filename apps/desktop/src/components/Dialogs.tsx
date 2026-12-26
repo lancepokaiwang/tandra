@@ -1,0 +1,320 @@
+import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { type Agent, chooseFolder, type Project, type Subscription, type Task, type TaskChange } from '../api'
+import { describeError, useTexts } from '../i18n'
+import { Icon } from './Icon'
+
+type Close = () => void
+
+/** One that asks for something does not close by a click next to it, which could lose what was written. */
+export function Dialog(props: { title: string; form?: boolean; onClose: Close; children: (close: Close) => ReactNode }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const id = useId()
+  // The browser gives the focus back only when the dialog itself closes.
+  const close = () => dialog.current?.close()
+  useEffect(() => dialog.current?.showModal(), [])
+  return (
+    <dialog
+      ref={dialog}
+      className={props.form ? 'settings confirm asking' : 'settings confirm'}
+      aria-labelledby={id}
+      onClose={props.onClose}
+      onClick={(e) => !props.form && e.target === e.currentTarget && close()}
+    >
+      <div className="settings-body">
+        <h2 id={id}>{props.title}</h2>
+        {props.children(close)}
+      </div>
+    </dialog>
+  )
+}
+
+/** Runs something that can fail, and closes only if it did not. */
+function useAttempt() {
+  const [error, setError] = useState<unknown>()
+  const [busy, setBusy] = useState(false)
+  const attempt = async (act: () => unknown, close: Close) => {
+    setBusy(true)
+    setError(undefined)
+    try {
+      await act()
+      close()
+    } catch (e) {
+      setError(e)
+      setBusy(false)
+    }
+  }
+  const t = useTexts()
+  const problem = error !== undefined && (
+    <p role="alert" className="error">
+      {describeError(error, t)}
+    </p>
+  )
+  return { attempt, busy, problem }
+}
+
+/** Asks before something is gone. */
+export function ConfirmDialog(props: {
+  title: string
+  what?: ReactNode
+  texts: string[]
+  act: string
+  onAct: () => unknown
+  onClose: Close
+}) {
+  const t = useTexts()
+  const { attempt, busy, problem } = useAttempt()
+  return (
+    <Dialog title={props.title} onClose={props.onClose}>
+      {(close) => (
+        <div>
+          {props.what && <p className="what-goes">{props.what}</p>}
+          {props.texts.map((text) => (
+            <p key={text}>{text}</p>
+          ))}
+          {problem}
+          <footer>
+            <button autoFocus onClick={close}>
+              {t.cancel}
+            </button>
+            <button className="danger" disabled={busy} onClick={() => attempt(props.onAct, close)}>
+              {props.act}
+            </button>
+          </footer>
+        </div>
+      )}
+    </Dialog>
+  )
+}
+
+/** Fields with one button to send them. */
+function Form(props: {
+  close: Close
+  act: string
+  ready: boolean
+  onSubmit: () => unknown
+  children: ReactNode
+}) {
+  const t = useTexts()
+  const { attempt, busy, problem } = useAttempt()
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    if (props.ready && !busy) attempt(props.onSubmit, props.close)
+  }
+  return (
+    <form onSubmit={submit}>
+      {props.children}
+      {problem}
+      <footer>
+        <button type="button" onClick={props.close}>
+          {t.cancel}
+        </button>
+        <button className="primary" type="submit" disabled={!props.ready || busy}>
+          {props.act}
+        </button>
+      </footer>
+    </form>
+  )
+}
+
+export function RenameDialog(props: { project: Project; onRename: (name: string) => unknown; onClose: Close }) {
+  const t = useTexts()
+  const [name, setName] = useState(props.project.name)
+  return (
+    <Dialog form title={t.renameProject} onClose={props.onClose}>
+      {(close) => (
+        <Form close={close} act={t.save} ready={!!name.trim()} onSubmit={() => props.onRename(name.trim())}>
+          <label className="field">
+            {t.projectName}
+            <input autoFocus value={name} onFocus={(e) => e.target.select()} onChange={(e) => setName(e.target.value)} />
+            <small>{t.renameHint}</small>
+          </label>
+        </Form>
+      )}
+    </Dialog>
+  )
+}
+
+const AGENTS: Agent[] = ['claude-code', 'codex', 'antigravity']
+export const STATUSES: Task['status'][] = ['todo', 'in_progress', 'waiting', 'done']
+
+export function TaskDialog(props: { task: Task; onSave: (change: TaskChange) => unknown; onClose: Close }) {
+  const t = useTexts()
+  const { task } = props
+  const [title, setTitle] = useState(task.title)
+  const [description, setDescription] = useState(task.description)
+  const [status, setStatus] = useState(task.status)
+  const [assignee, setAssignee] = useState(task.assignee)
+  // Only what the user has changed, because an agent may have changed the rest.
+  const change = (): TaskChange => ({
+    ...(title.trim() !== task.title && { title: title.trim() }),
+    ...(description !== task.description && { description }),
+    ...(status !== task.status && { status }),
+    ...(assignee && assignee !== task.assignee && { assignee }),
+  })
+  return (
+    <Dialog form title={t.editTaskTitle} onClose={props.onClose}>
+      {(close) => (
+        <Form close={close} act={t.save} ready={!!title.trim()} onSubmit={() => props.onSave(change())}>
+          <label className="field">
+            {t.taskTitle}
+            <input autoFocus value={title} onChange={(e) => setTitle(e.target.value)} />
+          </label>
+          <label className="field">
+            {t.taskText}
+            <textarea rows={8} value={description} onChange={(e) => setDescription(e.target.value)} />
+          </label>
+          <div className="fields">
+            <label className="field">
+              {t.taskStatus}
+              <select value={status} onChange={(e) => setStatus(e.target.value as Task['status'])}>
+                {STATUSES.map((one) => (
+                  <option key={one} value={one}>
+                    {t.statuses[one]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              {t.taskAgent}
+              <select value={assignee ?? ''} onChange={(e) => setAssignee(e.target.value as Agent)}>
+                {task.assignee === null && <option value="">{t.unassigned}</option>}
+                {AGENTS.map((one) => (
+                  <option key={one} value={one}>
+                    {t.agents[one]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        </Form>
+      )}
+    </Dialog>
+  )
+}
+
+export type NewProject = { parent: string; name: string; purpose: string; git: boolean; agent: Subscription | null }
+
+export function NewProjectDialog(props: {
+  /** Where the last project is. */
+  parent: string
+  onCreate: (project: NewProject) => unknown
+  onClose: Close
+}) {
+  const t = useTexts()
+  const [parent, setParent] = useState(props.parent)
+  const [name, setName] = useState('')
+  const [purpose, setPurpose] = useState('')
+  const [git, setGit] = useState(true)
+  const [agent, setAgent] = useState<Subscription | ''>('claude')
+  const separator = parent.includes('\\') ? '\\' : '/'
+  const path = `${parent.replace(/[\\/]$/, '')}${separator}${name.trim()}`
+  return (
+    <Dialog form title={t.newProject} onClose={props.onClose}>
+      {(close) => (
+        <Form
+          close={close}
+          act={t.create}
+          ready={!!name.trim() && !!parent}
+          onSubmit={() => props.onCreate({ parent, name: name.trim(), purpose: purpose.trim(), git, agent: agent || null })}
+        >
+          <label className="field">
+            {t.projectName}
+            <input autoFocus value={name} onChange={(e) => setName(e.target.value)} />
+          </label>
+          <label className="field">
+            {t.projectPurpose}
+            <textarea rows={4} value={purpose} onChange={(e) => setPurpose(e.target.value)} />
+            <small>{t.projectPurposeHint}</small>
+          </label>
+          <div className="field">
+            <span id="new-project-place">{t.projectPlace}</span>
+            <div className="chosen" role="group" aria-labelledby="new-project-place">
+              <span className="path" title={parent}>
+                {parent}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  chooseFolder().then(
+                    (folder) => folder && setParent(folder),
+                    () => {},
+                  )
+                }
+              >
+                <Icon name="folder" size={14} />
+                {t.choosePlace}
+              </button>
+            </div>
+            {name.trim() && parent && <small>{t.createdAt(path)}</small>}
+          </div>
+          <label className="field">
+            {t.planWith}
+            <select value={agent} onChange={(e) => setAgent(e.target.value as Subscription | '')}>
+              {(['claude', 'codex', 'antigravity'] as const).map((tool) => (
+                <option key={tool} value={tool}>
+                  {t.programs[tool]}
+                </option>
+              ))}
+              <option value="">{t.planAlone}</option>
+            </select>
+            {agent && <small>{t.planHint}</small>}
+          </label>
+          <div className="setting">
+            <span>
+              <label htmlFor="new-project-git">{t.useGit}</label>
+              <small>{t.useGitHint}</small>
+            </span>
+            <input
+              id="new-project-git"
+              className="switch"
+              type="checkbox"
+              checked={git}
+              onChange={(e) => setGit(e.target.checked)}
+            />
+          </div>
+        </Form>
+      )}
+    </Dialog>
+  )
+}
+
+/** Before a tab with changes closes. `onSave` says whether the file is saved. */
+export function UnsavedDialog(props: {
+  name: string
+  onSave: () => Promise<boolean>
+  onLeave: () => void
+  onClose: Close
+}) {
+  const t = useTexts()
+  return (
+    <Dialog title={t.unsavedTitle} onClose={props.onClose}>
+      {(close) => (
+        <div>
+          <p>{t.unsavedText(props.name)}</p>
+          <footer>
+            <button onClick={close}>{t.cancel}</button>
+            <button
+              onClick={() => {
+                props.onLeave()
+                close()
+              }}
+            >
+              {t.dontSave}
+            </button>
+            <button
+              className="primary"
+              autoFocus
+              onClick={async () => {
+                // If it fails, the open file says why.
+                if (await props.onSave()) props.onLeave()
+                close()
+              }}
+            >
+              {t.save}
+            </button>
+          </footer>
+        </div>
+      )}
+    </Dialog>
+  )
+}
