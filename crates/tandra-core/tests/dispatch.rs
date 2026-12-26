@@ -1077,3 +1077,130 @@ fn a_review_outlasts_a_later_dispatch_that_never_ran() {
     assert_eq!(latest(&s, p, work.task_id).unwrap().id, review.id);
     assert_eq!(s.retry_dispatch(p, review.id).unwrap().status, DispatchStatus::Queued);
 }
+
+#[test]
+fn a_review_waits_until_its_task_is_done_again() {
+    let (s, p) = store_with_project();
+    let (work, review) = finished_work(&s, p);
+    for retried in [false, true] {
+        // The user goes on in the chat of the worker.
+        for state in [Status::InProgress, Status::Waiting, Status::Todo] {
+            set_task(&s, p, work.task_id, state);
+            assert_eq!(claim(&s), None, "{state:?}, retried: {retried}");
+            assert_eq!(status(&s, p, work.task_id), DispatchStatus::Queued);
+        }
+        // A later one for the same agent goes first.
+        let later = queued(&s, p, task(&s, p), Agent::ClaudeCode, &[]);
+        assert_eq!(claimed(&s).id, later.id);
+        report(&s, later.id, failure());
+
+        set_task(&s, p, work.task_id, Status::Done);
+        assert_eq!(claimed(&s).id, review.id);
+        if !retried {
+            report(&s, review.id, failure());
+            s.retry_dispatch(p, review.id).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_review_accepts_only_a_done_task_but_can_always_return_it() {
+    for state in [Status::Todo, Status::InProgress, Status::Waiting] {
+        let (s, p) = store_with_project();
+        let (work, _) = finished_work(&s, p);
+        let after = queued(&s, p, task(&s, p), Agent::Antigravity, &[work.task_id]);
+        let review = claimed(&s);
+        set_task(&s, p, work.task_id, state);
+        let Err(Error::Invalid(message)) = s.review_dispatch(p, verdict(&review, true, "")) else {
+            panic!("a task that is {state:?} was accepted");
+        };
+        assert!(message.contains(state.as_str()), "{message}");
+        assert!(message.contains("accept = false"), "{message}");
+        assert_eq!(latest(&s, p, work.task_id).unwrap().accepted, None);
+
+        // Done again, it can be accepted.
+        set_task(&s, p, work.task_id, Status::Done);
+        s.review_dispatch(p, verdict(&review, true, "")).unwrap();
+        assert_eq!(claimed(&s).id, after.id);
+
+        let (work, _) = finished_work(&s, p);
+        report(&s, review.id, Progress::Rested);
+        let review = claimed(&s);
+        set_task(&s, p, work.task_id, state);
+        s.review_dispatch(p, verdict(&review, false, "add a test")).unwrap();
+        assert_eq!(task_state(&s, p, work.task_id), (Status::Todo, Some(Agent::Codex)));
+    }
+}
+
+#[test]
+fn retry_leaves_a_task_alone_that_another_agent_works_on() {
+    let (s, p) = store_with_project();
+    let t = task(&s, p);
+    let d = queued(&s, p, t, Agent::Codex, &[]);
+    claimed(&s);
+    report(&s, d.id, failure());
+    let set = |state, agent| {
+        let patch = TaskPatch { status: Some(state), assignee: Some(agent), ..Default::default() };
+        s.update_task(p, t, patch).unwrap();
+    };
+    for state in [Status::InProgress, Status::Waiting] {
+        set(state, Agent::Antigravity);
+        assert_invalid(s.retry_dispatch(p, d.id));
+        assert_eq!(task_state(&s, p, t), (state, Some(Agent::Antigravity)));
+        assert_eq!(status(&s, p, t), DispatchStatus::Failed);
+    }
+    // What its own agent has begun can be tried again.
+    set(Status::InProgress, Agent::Codex);
+    s.retry_dispatch(p, d.id).unwrap();
+    s.cancel_dispatch(p, d.id).unwrap();
+
+    // The work on the task does not concern its review.
+    let (work, _) = finished_work(&s, p);
+    let review = claimed(&s);
+    report(&s, review.id, failure());
+    let patch = TaskPatch {
+        status: Some(Status::InProgress),
+        assignee: Some(Agent::Antigravity),
+        ..Default::default()
+    };
+    s.update_task(p, work.task_id, patch).unwrap();
+    s.retry_dispatch(p, review.id).unwrap();
+}
+
+/// Fails the first run of a new task `a` that waited for a done task `b`.
+fn failed_with_dependency(s: &Store, p: i64) -> (i64, i64, Dispatch) {
+    let (a, b) = (task(s, p), task(s, p));
+    set_task(s, p, b, Status::Done);
+    let first = queued(s, p, a, Agent::Codex, &[b]);
+    claimed(s);
+    let first = report(s, first.id, failure());
+    set_task(s, p, b, Status::Todo);
+    (a, b, first)
+}
+
+#[test]
+fn a_superseded_run_no_longer_forms_a_cycle() {
+    let (s, p) = store_with_project();
+    let (a, b, _) = failed_with_dependency(&s, p);
+    // It can still be retried, and would wait for b again.
+    assert_invalid(dispatch(&s, p, b, &[a]));
+    let unused = dispatch(&s, p, a, &[]).unwrap();
+    s.cancel_dispatch(p, unused.id).unwrap();
+    assert_invalid(dispatch(&s, p, b, &[a]));
+
+    dispatch(&s, p, a, &[]).unwrap();
+    dispatch(&s, p, b, &[a]).unwrap();
+}
+
+#[test]
+fn retrying_cannot_bring_back_a_cycle() {
+    let (s, p) = store_with_project();
+    let (a, b, first) = failed_with_dependency(&s, p);
+    let second = dispatch(&s, p, a, &[]).unwrap();
+    let other = dispatch(&s, p, b, &[a]).unwrap();
+    // The first run of a counts again, but b waits for a now.
+    s.cancel_dispatch(p, second.id).unwrap();
+    assert_invalid(s.retry_dispatch(p, first.id));
+    s.cancel_dispatch(p, other.id).unwrap();
+    s.retry_dispatch(p, first.id).unwrap();
+}

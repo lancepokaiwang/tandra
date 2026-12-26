@@ -259,9 +259,12 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         let mut claimed = None;
         for next in queued {
-            // The task may have changed since it was dispatched. A review
-            // checks a task that is done, so these rules are only for work.
+            // The task may have changed since it was dispatched.
             let task = find_task(&tx, next.project_id, next.task_id)?;
+            // The user can go on with the work before its review begins.
+            if next.kind == DispatchKind::Review && task.status != Status::Done {
+                continue;
+            }
             if next.kind == DispatchKind::Work {
                 if task.status == Status::Done {
                     // An earlier attempt has run, so this may be its work.
@@ -349,7 +352,8 @@ impl Store {
         Ok(Some(dispatch))
     }
 
-    /// Records the result of a running review. Returning the work hands its
+    /// Records the result of a running review. Only a task that is done can be
+    /// accepted. Returning the work hands its
     /// task back to the agent that did it, but does not dispatch it again.
     pub fn review_dispatch(&self, project_id: i64, review: Review) -> Result<Dispatch> {
         let tx = self.write_tx()?;
@@ -379,7 +383,19 @@ impl Store {
                 row.id
             )));
         }
-        if !review.accept {
+        if review.accept {
+            let task = find_task(&tx, project_id, work.task_id)?;
+            // Nobody has checked what is still going on, and others may wait for it.
+            if task.status != Status::Done {
+                return Err(Error::Invalid(format!(
+                    "task {} is {}, so its work cannot be accepted; leave its status as it is, \
+                     and return the work with accept = false and a `note`, or ask the user to \
+                     finish the task and review it again then",
+                    task.id,
+                    task.status.as_str()
+                )));
+            }
+        } else {
             if review.note.trim().is_empty() {
                 return Err(Error::Invalid("say in `note` what to change".into()));
             }
@@ -441,7 +457,7 @@ impl Store {
     }
 
     /// Queues a failed or interrupted dispatch again. The task of work goes
-    /// back to `todo`.
+    /// back to `todo`, unless another agent works on it.
     pub fn retry_dispatch(&self, project_id: i64, id: i64) -> Result<Dispatch> {
         let tx = self.write_tx()?;
         let old = find_dispatch(&tx, project_id, id)?;
@@ -468,6 +484,25 @@ impl Store {
         }
         if old.kind == DispatchKind::Work && task.status == Status::Done {
             return Err(Error::Invalid(format!("task {} is already done", task.id)));
+        }
+        if old.kind == DispatchKind::Work
+            && matches!(task.status, Status::InProgress | Status::Waiting)
+            && let Some(other) = task.assignee.filter(|&agent| agent != old.to)
+        {
+            return Err(Error::Invalid(format!(
+                "{} works on task {} now; dispatch {id} can be retried when the task is todo again",
+                other.as_str(),
+                task.id
+            )));
+        }
+        // It did not count while a newer one was there.
+        for &dependency in &old.depends_on {
+            if depends_on_task(&tx, dependency, task.id)? {
+                return Err(Error::Invalid(format!(
+                    "dispatch {id} waits for task {dependency}, which waits for task {} now",
+                    task.id
+                )));
+            }
         }
         require_room(&tx, project_id)?;
         if old.kind == DispatchKind::Work {
@@ -569,19 +604,31 @@ fn dependencies(conn: &Connection, dispatch_id: i64) -> Result<Vec<i64>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Whether `start` is `target`, or depends on it through any dispatch that can
-/// still run. A finished or cancelled one waits for nothing any more.
+/// Whether `start` is `target`, or depends on it through dispatches that can
+/// still run. Only the latest work that counts can do so for each task, and it
+/// waits for nothing any more once it is finished or cancelled.
 fn depends_on_task(conn: &Connection, start: i64, target: i64) -> Result<bool> {
     Ok(conn.query_row(
-        "WITH RECURSIVE reached(task_id) AS (
-             VALUES (?1)
-             UNION
-             SELECT needed.task_id FROM reached
-             JOIN dispatches AS d ON d.task_id = reached.task_id AND d.status NOT IN (?3, ?4)
-             JOIN dispatch_dependencies AS needed ON needed.dispatch_id = d.id
-         )
-         SELECT EXISTS (SELECT 1 FROM reached WHERE task_id = ?2)",
-        params![start, target, DispatchStatus::Cancelled, DispatchStatus::Finished],
+        &format!(
+            "WITH RECURSIVE reached(task_id) AS (
+                 VALUES (?1)
+                 UNION
+                 SELECT needed.task_id FROM reached
+                 JOIN dispatches AS d ON d.status NOT IN (?3, ?4) AND d.id = (
+                     SELECT max(id) FROM dispatches
+                     WHERE task_id = reached.task_id AND kind = ?5 AND {COUNTS}
+                 )
+                 JOIN dispatch_dependencies AS needed ON needed.dispatch_id = d.id
+             )
+             SELECT EXISTS (SELECT 1 FROM reached WHERE task_id = ?2)"
+        ),
+        params![
+            start,
+            target,
+            DispatchStatus::Cancelled,
+            DispatchStatus::Finished,
+            DispatchKind::Work
+        ],
         |r| r.get(0),
     )?)
 }
