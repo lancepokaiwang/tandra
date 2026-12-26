@@ -1332,6 +1332,7 @@ test('a tool that ends says why and can be started again', async () => {
   await newChat()
   await say(READY, { type: 'closed', error: 'no such option' })
   expect((await screen.findByRole('alert')).textContent).toContain('no such option')
+  expect(screen.getByText(/還沒登入/)).toBeTruthy()
   await click('重新連線')
   await waitFor(() => expect(sent('chat_open')).toHaveLength(2))
   expect(sent('chat_open')[1]).toMatchObject({ resume: 'id-1' })
@@ -2644,6 +2645,8 @@ test('stopping ends the tool and fails the run, also after two clicks', async ()
   await userEvent.click(screen.getByRole('tab', { name: /Take over task #7/ }))
   expect(screen.queryByRole('group', { name: '接手任務的指示還沒送出' })).toBeNull()
   expect(screen.getByRole('alert').textContent).toContain('派工已停止')
+  // Nobody has to sign in again for that.
+  expect(screen.queryByText(/還沒登入/)).toBeNull()
   expect(screen.getByRole('button', { name: '重新連線' })).toBeTruthy()
 })
 

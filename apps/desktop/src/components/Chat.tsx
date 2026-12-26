@@ -21,6 +21,10 @@ const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
 /** Older ones are drawn when they are asked for. */
 const STEP = 100
 
+/** Tandra ended the chat with its run. A sign-in would not change that. */
+const endedByDispatch = (error: unknown) =>
+  typeof error === 'object' && error !== null && 'code' in error && String(error.code).startsWith('dispatch_')
+
 export function ChatView(props: {
   project: Project
   chats: Chats
@@ -168,7 +172,7 @@ export function ChatView(props: {
           )}
           {(chat.closed || (chat.error !== undefined && !chat.ready)) && (
             <div className="ended">
-              <p>{t.chatHelp(name)}</p>
+              {!endedByDispatch(chat.error) && <p>{t.chatHelp(name)}</p>}
               <button disabled={missing} onClick={() => chats.reopen(id)}>
                 <Icon name="refresh" size={14} />
                 {t.chatAgain}
