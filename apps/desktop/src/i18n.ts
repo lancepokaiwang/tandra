@@ -342,6 +342,7 @@ const en = {
   terminals: 'Terminals',
   resizeTerminals: 'Height of the terminals',
   resizeBrowse: 'Width of the file list',
+  terminalKeys: 'Ctrl+Shift+↑ leaves the terminal, Ctrl+Shift+↓ goes back',
   noTerminals: 'A terminal starts in the folder of this project.',
   closeTerminal: (name: string) => `Close ${name}`,
   terminalEnded: (code: number | null) =>
@@ -709,6 +710,7 @@ const zhTW: Texts = {
   terminals: '終端機',
   resizeTerminals: '終端機的高度',
   resizeBrowse: '檔案清單的寬度',
+  terminalKeys: 'Ctrl+Shift+↑ 離開終端機，Ctrl+Shift+↓ 返回',
   noTerminals: '終端機會在這個專案的資料夾裡開啟。',
   closeTerminal: (name) => `關閉 ${name}`,
   terminalEnded: (code) => (code === null ? '程式已結束。' : `程式已結束（代碼 ${code}）。`),

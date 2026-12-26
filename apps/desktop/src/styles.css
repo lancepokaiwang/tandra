@@ -1599,6 +1599,10 @@ header h2 {
   align-items: center;
   animation: fade var(--slow) var(--ease);
 }
+/* The bar scrolls, so it would cut off what is outside of a tab. */
+.tab button:focus-visible {
+  outline-offset: -2px;
+}
 .tab .icon:not(.icon-close) {
   color: var(--tool);
 }
@@ -1614,6 +1618,15 @@ header h2 {
   margin-left: -6px;
   padding: 6px;
   border-radius: 6px;
+}
+.way-out {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .start {
   display: flex;

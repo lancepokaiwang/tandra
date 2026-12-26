@@ -891,6 +891,119 @@ test('files open in tabs, and a double click keeps one', async () => {
   expect(screen.getByText('選一個檔案來看，或是開始新對話。')).toBeTruthy()
 })
 
+const focused = () => document.activeElement as HTMLElement
+
+test('the arrow keys go through the tabs, and leave the page alone', async () => {
+  manyFiles()
+  render(<App />)
+  await openProject('one')
+  for (const name of ['a.txt', 'b.txt', 'x.md']) await userEvent.dblClick(await listed(name))
+  side(0).getByRole('tab', { name: 'x.md' }).focus()
+  await userEvent.keyboard('{ArrowRight}')
+  expect(focused()).toBe(side(0).getByRole('tab', { name: 'a.txt', selected: true }))
+  await userEvent.keyboard('{ArrowLeft}{ArrowLeft}')
+  expect(focused()).toBe(side(0).getByRole('tab', { name: 'b.txt', selected: true }))
+  await userEvent.keyboard('{Home}')
+  expect(focused()).toBe(side(0).getByRole('tab', { name: 'a.txt', selected: true }))
+  await userEvent.keyboard('{End}')
+  expect(focused()).toBe(side(0).getByRole('tab', { name: 'x.md', selected: true }))
+  // In a chat they move the cursor.
+  await click('新對話')
+  await userEvent.click(screen.getByRole('menuitem', { name: '與 Codex 的新對話' }))
+  await userEvent.type(await composer(), 'ab{ArrowLeft}c')
+  expect((await composer()).value).toBe('acb')
+  // The tab keeps the focus, also when a chat comes to the front.
+  side(0).getByRole('tab', { name: 'x.md' }).focus()
+  await userEvent.keyboard('{Enter}{ArrowRight}')
+  expect(focused().getAttribute('role')).toBe('tab')
+  expect(focused().getAttribute('aria-selected')).toBe('true')
+})
+
+test('closing a tab with the keyboard puts the focus where the user can go on', async () => {
+  manyFiles()
+  render(<App />)
+  await openProject('one')
+  for (const name of ['a.txt', 'b.txt', 'x.md']) await userEvent.dblClick(await listed(name))
+  const close = async (name: string) => {
+    side(0).getByRole('button', { name: `關閉 ${name}` }).focus()
+    await userEvent.keyboard('{Enter}')
+  }
+  await userEvent.click(side(0).getByRole('tab', { name: 'b.txt' }))
+  // In the middle, then the last, then the only one.
+  await close('b.txt')
+  expect(focused()).toBe(side(0).getByRole('tab', { name: 'x.md', selected: true }))
+  await close('x.md')
+  expect(focused()).toBe(side(0).getByRole('tab', { name: 'a.txt', selected: true }))
+  await close('a.txt')
+  expect(focused().textContent).toContain('選一個檔案來看')
+  expect(focused().tagName).not.toBe('BODY')
+  // A key that is still held down starts nothing.
+  await userEvent.keyboard('{Enter}')
+  expect(sent('chat_open')).toEqual([])
+})
+
+test('closing with the menu or on one of two sides keeps the focus in the editor', async () => {
+  manyFiles()
+  render(<App />)
+  await openProject('one')
+  for (const name of ['a.txt', 'b.txt']) await userEvent.dblClick(await listed(name))
+  side(0).getByRole('tab', { name: 'b.txt' }).focus()
+  await tabMenu('b.txt', '關閉')
+  expect(focused()).toBe(side(0).getByRole('tab', { name: 'a.txt' }))
+  await tabMenu('a.txt', '在另一側開啟')
+  side(1).getByRole('button', { name: '關閉 a.txt' }).focus()
+  await userEvent.keyboard('{Enter}')
+  expect(focused()).toBe(side(0).getByRole('tab', { name: 'a.txt' }))
+})
+
+test('a shell can be left and entered again with the keyboard, and goes on', async () => {
+  answers.terminal_open = () => 7
+  render(<App />)
+  await openProject('one')
+  const region = within(await screen.findByRole('region', { name: '終端機' }))
+  const start = region.getByRole('button', { name: '終端機' })
+  start.focus()
+  await userEvent.keyboard('{Enter}')
+  const input = await waitFor(() => {
+    const input = document.querySelector<HTMLElement>('.xterm-helper-textarea')!
+    expect(focused()).toBe(input)
+    return input
+  })
+  const written = () => sent('terminal_write').map(({ data }) => data)
+  // The way out can be seen, and is read out.
+  const hint = region.getByText(/Ctrl\+Shift\+↑/)
+  expect(input.getAttribute('aria-describedby')).toBe(hint.id)
+  // The program gets Tab, which completes there.
+  fireEvent.keyDown(input, { key: 'Tab', code: 'Tab', keyCode: 9 })
+  await waitFor(() => expect(written()).toEqual(['\t']))
+  expect(focused()).toBe(input)
+
+  const chord = (target: HTMLElement, key: string, keyCode: number) =>
+    fireEvent.keyDown(target, { key, code: key, keyCode, ctrlKey: true, shiftKey: true })
+  chord(input, 'ArrowUp', 38)
+  const tab = region.getByRole('button', { name: '終端機', pressed: true })
+  expect(focused()).toBe(tab)
+  chord(tab, 'ArrowDown', 40)
+  expect(focused()).toBe(input)
+  chord(input, 'ArrowUp', 38)
+  await userEvent.keyboard('{Enter}')
+  expect(focused()).toBe(input)
+  await settle()
+  expect(written()).toEqual(['\t'])
+  expect(sent('terminal_open')).toHaveLength(1)
+  expect(sent('terminal_close')).toHaveLength(0)
+})
+
+test('closing the last terminal leads back to where one is started', async () => {
+  render(<App />)
+  await openProject('one')
+  const region = within(await screen.findByRole('region', { name: '終端機' }))
+  await userEvent.click(region.getByRole('button', { name: '終端機' }))
+  region.getByRole('button', { name: '關閉 終端機' }).focus()
+  await userEvent.keyboard('{Enter}')
+  expect(focused()).toBe(region.getByRole('button', { name: '終端機' }))
+})
+
 test('two files can be seen side by side', async () => {
   manyFiles()
   render(<App />)
