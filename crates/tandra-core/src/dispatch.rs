@@ -24,6 +24,10 @@ const IS_ACTIVE: &str = "status IN ('pending', 'queued', 'running', 'waiting')";
 /// Matches the rows that a runner owns. Each occupies its agent.
 const IS_RUNNING: &str = "status IN ('running', 'waiting')";
 
+/// Matches the work rows that still say something about their task. Only one
+/// that was cancelled before its first run does not.
+const COUNTS: &str = "(status <> 'cancelled' OR attempts > 0)";
+
 text_enum!(DispatchStatus, "dispatch status", {
     Pending = "pending",
     Queued = "queued",
@@ -260,15 +264,22 @@ impl Store {
             let task = find_task(&tx, next.project_id, next.task_id)?;
             if next.kind == DispatchKind::Work {
                 if task.status == Status::Done {
-                    cancel_unstarted(&tx, next.id, "the task was done before it could start")?;
+                    // An earlier attempt has run, so this may be its work.
+                    if next.attempts > 0 {
+                        let at = now(&tx)?;
+                        tx.execute(
+                            "UPDATE dispatches SET status = ?1, updated_at = ?2 WHERE id = ?3",
+                            params![DispatchStatus::Finished, at, next.id],
+                        )?;
+                        queue_review(&tx, &next, &at)?;
+                    } else {
+                        cancel_unstarted(&tx, next.id, "the task was done before it could start")?;
+                    }
                     continue;
                 }
                 if task.status != Status::Todo || !dependencies_met(&tx, next.id)? {
                     continue;
                 }
-            }
-            if is_busy(&tx, next.to)? {
-                continue;
             }
             // Somebody has handed the task over since, and that wins.
             if next.kind == DispatchKind::Work
@@ -276,6 +287,9 @@ impl Store {
             {
                 let reason = format!("the task was handed to {}", other.as_str());
                 cancel_unstarted(&tx, next.id, &reason)?;
+                continue;
+            }
+            if is_busy(&tx, next.to)? {
                 continue;
             }
             tx.execute(
@@ -293,21 +307,26 @@ impl Store {
         Ok(claimed)
     }
 
-    /// Records what happens in the chat of a running dispatch. Repeating a
-    /// report changes nothing.
+    /// Records what happens in the chat of a running dispatch. `attempt` is
+    /// the `attempts` of the claim that opened the chat. Repeating a report
+    /// changes nothing.
     ///
-    /// Returns `None` if this runner no longer owns the dispatch.
+    /// Returns `None` if this runner no longer owns that attempt.
     pub fn report_dispatch(
         &self,
         id: i64,
         runner: &str,
+        attempt: i64,
         progress: Progress,
     ) -> Result<Option<Dispatch>> {
         let tx = self.write_tx()?;
         let Some(old) = tx
             .query_row(
-                &format!("SELECT * FROM dispatches WHERE id = ?1 AND runner = ?2 AND {IS_RUNNING}"),
-                params![id, runner],
+                &format!(
+                    "SELECT * FROM dispatches
+                     WHERE id = ?1 AND runner = ?2 AND attempts = ?3 AND {IS_RUNNING}"
+                ),
+                params![id, runner, attempt],
                 Dispatch::from_row,
             )
             .optional()?
@@ -380,17 +399,36 @@ impl Store {
         Ok(row)
     }
 
-    /// The user accepts finished work that has no result yet, so that a review
-    /// that fails or waits cannot hold up the tasks that depend on it.
+    /// The user accepts the latest run of a task that is done, so that a run or
+    /// a review that went wrong cannot hold up the tasks that depend on it.
     pub fn accept_dispatch(&self, project_id: i64, work_id: i64) -> Result<Dispatch> {
         use DispatchStatus::{Cancelled, Failed, Finished, Interrupted, Pending, Queued};
         let tx = self.write_tx()?;
         let work = find_dispatch(&tx, project_id, work_id)?;
-        if work.kind != DispatchKind::Work || work.status != Finished || work.accepted.is_some() {
+        let task = find_task(&tx, project_id, work.task_id)?;
+        let latest: Option<i64> = tx.query_row(
+            &format!(
+                "SELECT max(id) FROM dispatches WHERE task_id = ?1 AND kind = ?2 AND {COUNTS}"
+            ),
+            params![task.id, DispatchKind::Work],
+            |r| r.get(0),
+        )?;
+        let active = matches!(
+            work.status,
+            Pending | Queued | DispatchStatus::Running | DispatchStatus::Waiting
+        );
+        if task.status != Status::Done
+            || latest != Some(work.id)
+            || work.attempts == 0
+            || active
+            || work.accepted == Some(true)
+        {
             return Err(Error::Invalid(format!(
-                "dispatch {work_id} is not finished work that waits for a result"
+                "dispatch {work_id} cannot be accepted; only the latest run of a done task \
+                 that is not accepted yet can"
             )));
         }
+        tx.execute("UPDATE dispatches SET status = ?1 WHERE id = ?2", params![Finished, work.id])?;
         set_accepted(&tx, work.id, true)?;
         // A review that is running goes on until its turn ends.
         tx.execute(
@@ -567,24 +605,29 @@ fn set_state(
         params![status, reason, at, old.id],
     )?;
     if status == DispatchStatus::Finished && old.kind == DispatchKind::Work {
-        // The permission for the work covers its review.
-        conn.execute(
-            "INSERT INTO dispatches
-             (project_id, task_id, kind, work_id, from_agent, to_agent, status,
-              created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
-            params![
-                old.project_id,
-                old.task_id,
-                DispatchKind::Review,
-                old.id,
-                old.to,
-                old.from,
-                DispatchStatus::Queued,
-                at
-            ],
-        )?;
+        queue_review(conn, old, &at)?;
     }
+    Ok(())
+}
+
+/// Asks the dispatcher to check finished work. The permission for the work
+/// covers this.
+fn queue_review(conn: &Connection, work: &Dispatch, at: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO dispatches
+         (project_id, task_id, kind, work_id, from_agent, to_agent, status, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+        params![
+            work.project_id,
+            work.task_id,
+            DispatchKind::Review,
+            work.id,
+            work.to,
+            work.from,
+            DispatchStatus::Queued,
+            at
+        ],
+    )?;
     Ok(())
 }
 
@@ -648,20 +691,22 @@ fn is_busy(conn: &Connection, agent: Agent) -> Result<bool> {
 }
 
 /// Whether every task that the dispatch depends on is done, and its latest work
-/// that was not cancelled, if it was ever dispatched, is accepted.
+/// that counts, if there is any, is accepted.
 fn dependencies_met(conn: &Connection, dispatch_id: i64) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT NOT EXISTS (
-             SELECT 1 FROM dispatch_dependencies AS needed
-             JOIN tasks ON tasks.id = needed.task_id
-             WHERE needed.dispatch_id = ?1 AND (tasks.status <> ?2 OR 0 = (
-                 SELECT coalesce(accepted, 0) FROM dispatches
-                 WHERE project_id = tasks.project_id AND task_id = tasks.id
-                       AND kind = ?3 AND status <> ?4
-                 ORDER BY id DESC LIMIT 1
-             ))
-         )",
-        params![dispatch_id, Status::Done, DispatchKind::Work, DispatchStatus::Cancelled],
+        &format!(
+            "SELECT NOT EXISTS (
+                 SELECT 1 FROM dispatch_dependencies AS needed
+                 JOIN tasks ON tasks.id = needed.task_id
+                 WHERE needed.dispatch_id = ?1 AND (tasks.status <> ?2 OR 0 = (
+                     SELECT coalesce(accepted, 0) FROM dispatches
+                     WHERE project_id = tasks.project_id AND task_id = tasks.id
+                           AND kind = ?3 AND {COUNTS}
+                     ORDER BY id DESC LIMIT 1
+                 ))
+             )"
+        ),
+        params![dispatch_id, Status::Done, DispatchKind::Work],
         |r| r.get(0),
     )?)
 }
