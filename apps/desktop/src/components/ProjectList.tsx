@@ -4,6 +4,7 @@ import { useSlider } from '../hooks'
 import { useTexts } from '../i18n'
 import { AgentState } from './Agents'
 import { Avatar, Icon } from './Icon'
+import { marks } from '../names'
 import { useMenu, usePathItems } from './Menu'
 
 /** A project, the overview (`null`), or the statistics and the bill. */
@@ -28,6 +29,7 @@ export function ProjectList(props: {
   const slider = useSlider<HTMLDivElement>()
   const openMenu = useMenu()
   const pathItems = usePathItems()
+  const marked = marks(props.projects)
   const toggle = props.expanded ? t.collapseSidebar : t.expandSidebar
   /** The most important one. They are in that order. */
   const stateOf = (id: number) => {
@@ -88,16 +90,16 @@ export function ProjectList(props: {
           {props.projects.map((p) => (
             <li key={p.id} onContextMenu={(e) => openMenu(e, pathItems(p))}>
               <button
-                className="place"
+                className={p.exists ? 'place' : 'place missing'}
                 title={`${p.name}\n${p.path}`}
-                disabled={!p.exists}
                 onClick={() => props.onSelect(p.id)}
                 {...current(p.id)}
               >
-                <Avatar name={p.name} />
+                <Avatar name={p.name} number={marked.get(p.id)?.number} />
                 <span className="name">
                   {p.name}
-                  {!p.exists && <small>{t.missingFolder}</small>}
+                  {marked.has(p.id) && <> <small className="where">{marked.get(p.id)!.where}</small></>}
+                  {!p.exists && <> <small>{t.missingFolder}</small></>}
                 </span>
                 {stateOf(p.id) && <AgentState state={stateOf(p.id)!} />}
                 {!!props.live[p.id] && !stateOf(p.id) && (

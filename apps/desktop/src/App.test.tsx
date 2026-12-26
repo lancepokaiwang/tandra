@@ -98,12 +98,103 @@ test('switching projects keeps each view as it was', async () => {
   expect(opened.closest('[hidden]')).toBeNull()
 })
 
-test('a project whose folder is missing is marked and cannot be opened', async () => {
+test('projects with the same name show where they are, also to screen readers', async () => {
+  answers.projects = () => [
+    { id: 1, name: 'web', path: 'C:\\client\\web', exists: true },
+    { id: 2, name: 'web', path: 'C:\\server\\web', exists: true },
+    { id: 3, name: 'api', path: 'C:\\server\\api', exists: true },
+  ]
   render(<App />)
   const list = within(screen.getByRole('navigation'))
-  const button = (await list.findByText('three')).closest('button')!
-  expect(within(button).getByText('找不到資料夾')).toBeTruthy()
-  expect(button.disabled).toBe(true)
+  const second = await list.findByRole('button', { name: 'web server/web' })
+  expect(list.getByRole('button', { name: 'web client/web' }).querySelector('.number')!.textContent).toBe('1')
+  expect(second.querySelector('.number')!.textContent).toBe('2')
+  expect(list.getByRole('button', { name: 'api' }).querySelector('.number')).toBeNull()
+  // The names stay for screen readers when only icons are shown.
+  await click('收合側欄')
+  await userEvent.click(list.getByRole('button', { name: 'web server/web' }))
+  expect(await screen.findByText('only-in-2.md')).toBeTruthy()
+})
+
+test('a project whose folder is missing shows the path, and nothing can start there', async () => {
+  render(<App />)
+  await openProject('three')
+  expect((await screen.findByRole('alert')).textContent).toContain('C:\\three')
+  for (const name of ['用 VS Code 開啟', '終端機', '在終端機啟動工具', /Claude Code/, /Codex/, /Antigravity/]) {
+    expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true)
+  }
+  await click('重試')
+  expect(await screen.findByText('還是找不到。')).toBeTruthy()
+  expect(calls.some(([c]) => c === 'chat_open' || c === 'terminal_open')).toBe(false)
+})
+
+test('a folder that disappears keeps the draft, and all goes on when it is back', async () => {
+  const at = (exists: boolean) => () => [{ id: 1, name: 'one', path: 'C:\\one', exists }]
+  const [changes, dir] = [answers.project_changes!, answers.project_dir!]
+  const gone = () => {
+    throw { code: 'not_found', detail: 'not found' }
+  }
+  answers.projects = at(true)
+  render(<App />)
+  await openProject('one')
+  await screen.findByText('only-in-1.md')
+  await userEvent.click(await screen.findByRole('button', { name: /Claude Code/ }))
+  const draft = (await screen.findByRole('textbox', { name: '訊息' })) as HTMLTextAreaElement
+  await userEvent.type(draft, 'half')
+
+  answers.projects = at(false)
+  answers.project_changes = gone
+  answers.project_dir = gone
+  await click('重新整理')
+  expect((await screen.findByRole('alert')).textContent).toContain('C:\\one')
+  await userEvent.type(draft, ' done{Enter}')
+  expect(draft.value).toBe('half done')
+  expect((screen.getByRole('button', { name: '送出' }) as HTMLButtonElement).disabled).toBe(true)
+  expect(calls.some(([c]) => c === 'chat_send' || c === 'chat_close')).toBe(false)
+
+  answers.projects = at(true)
+  answers.project_changes = changes
+  answers.project_dir = dir
+  await click('重試')
+  expect(await screen.findByText('only-in-1.md')).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.getByRole('textbox', { name: '訊息' })).toBe(draft)
+  await userEvent.type(draft, '{Enter}')
+  await waitFor(() => expect(calls.filter(([c]) => c === 'chat_send')).toHaveLength(1))
+})
+
+test('a small window narrows the file list, and the saved width comes back later', async () => {
+  localStorage.setItem('tandra.settings', JSON.stringify({ browseWidth: 480 }))
+  let wide = 566
+  const size = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => wide)
+  const saved = () => JSON.parse(localStorage.getItem('tandra.settings')!).browseWidth
+  try {
+    const first = render(<App />)
+    await openProject('one')
+    const edge = () => screen.findByRole('separator', { name: '檔案清單的寬度' })
+    const width = async () => Number((await edge()).getAttribute('aria-valuenow'))
+    expect(await width()).toBe(298)
+    ;(await edge()).focus()
+    // There is no more room, so this is not a choice.
+    await userEvent.keyboard('{ArrowRight}')
+    expect(saved()).toBe(480)
+    first.unmount()
+    wide = 1046
+    const second = render(<App />)
+    await openProject('one')
+    expect(await width()).toBe(480)
+    second.unmount()
+    wide = 566
+    render(<App />)
+    await openProject('one')
+    ;(await edge()).focus()
+    // From the width that is seen, not from the saved one.
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(await width()).toBe(274)
+    expect(saved()).toBe(274)
+  } finally {
+    size.mockRestore()
+  }
 })
 
 test('backend errors are shown in the chosen language', async () => {

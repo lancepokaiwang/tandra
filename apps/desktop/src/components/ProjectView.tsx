@@ -4,6 +4,7 @@ import {
   type PointerEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -23,7 +24,7 @@ import { Chats } from '../chats'
 import { useLoaded, useRefresh, useSlider } from '../hooks'
 import { useTexts } from '../i18n'
 import { EMPTY, forget, keep, keyOf, open, type Panes, show as front, type Shown } from '../panes'
-import { BROWSE_WIDTH, type Settings, useSettings } from '../settings'
+import { BROWSE_WIDTH, PREVIEW_MIN, type Settings, useSettings } from '../settings'
 import { Changes } from './Changes'
 import { Conversations, DeleteDialog } from './Conversations'
 import { Editor } from './Editor'
@@ -33,6 +34,11 @@ import { useMenu, usePathItems } from './Menu'
 import { type AllPulls, PullList } from './Pulls'
 import { Tasks } from './Tasks'
 import { Terminals } from './Terminals'
+
+/** Enough for the start of a chat with each agent, and to hand a task over. */
+const WORK_MIN = 215
+const TERMINALS_MIN = 120
+const SPLITTER = 8
 
 export function ProjectView(props: {
   project: Project
@@ -47,8 +53,14 @@ export function ProjectView(props: {
   onLive: (id: number, count: number) => void
   onLocal: (id: number, now: Local[]) => void
   onError: (error: unknown) => void
+  /** Looks again whether the folders of the projects are there. */
+  onCheck: () => Promise<void>
 }) {
-  const { project, active, target, browse, onLive, onLocal, onError } = props
+  const { project, active, target, browse, onLive, onLocal, onError, onCheck } = props
+  const { exists } = project
+  /** For what goes on while the folder disappears. */
+  const there = useRef(exists)
+  there.current = exists
   const t = useTexts()
   const [tab, setTab] = useState<'files' | 'changes' | 'tasks' | 'conversations' | 'pulls'>('files')
   const [shownIn, setPanes] = useState<Panes>(EMPTY)
@@ -88,7 +100,9 @@ export function ProjectView(props: {
       if (!state || state.closed || state.stopped || state.error !== undefined) return
       const fresh = (await handoffs()).filter((task) => !known.includes(task.latest_handoff!.id))
       const mine = fresh.find((task) => task.latest_handoff!.request === request)
-      if (mine) handOver(mine, to)
+      if (mine && there.current) handOver(mine, to)
+      // It waits there until the folder is back.
+      else if (mine) chats.offer(key, { to, tasks: [mine] })
       // Another chat can have written them, so the user has to know.
       else if (fresh.length > 0) chats.offer(key, { to, tasks: fresh })
       else chats.report(key, t.noHandoff(t.programs[from], t.programs[to]))
@@ -136,8 +150,20 @@ export function ProjectView(props: {
   /** The refresh icon turns once for each click. */
   const [turns, setTurns] = useState(0)
   const [refresh, refreshNow] = useRefresh(active)
-  const status = useLoaded(`${project.id}`, refresh, () => readChanges(project.id))
+  /** Files are not read while the folder is missing. */
+  const files = useRef(refresh)
+  if (exists) files.current = refresh
+  const status = useLoaded(`${project.id}`, files.current, () => readChanges(project.id))
   const git = status.value
+  // The list of projects is read less often, so this notices it first.
+  useEffect(() => {
+    if (status.error !== undefined && there.current) onCheck()
+  }, [onCheck, status.error])
+  const [checked, setChecked] = useState(false)
+  useEffect(() => {
+    if (!exists) return () => refreshNow()
+    setChecked(false)
+  }, [exists, refreshNow])
   const tasks = useLoaded(`${project.id}`, refresh, () => listTasks(project.id))
   const openTasks = tasks.value?.filter((task) => task.status !== 'done').length ?? 0
 
@@ -168,36 +194,65 @@ export function ProjectView(props: {
     openInVscode(project.id).catch(onError)
   }
 
-  const resize = (next: number) =>
-    setHeight(Math.round(Math.max(120, Math.min(next, window.innerHeight - 220))))
+  const work = useRef<HTMLDivElement>(null)
+  /** What there is on the screen. 0 until it is known. */
+  const [room, setRoom] = useState({ width: 0, terminals: 0 })
+  useLayoutEffect(() => {
+    const area = work.current!
+    const terminals = area.parentElement!.querySelector<HTMLElement>(':scope > .terminals')!
+    const measure = () => {
+      // A hidden project has no size, and keeps the one it had.
+      if (area.offsetWidth === 0) return
+      const next = { width: area.offsetWidth, terminals: terminals.offsetHeight }
+      setRoom((old) => (old.width === next.width && old.terminals === next.terminals ? old : next))
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(area)
+    observer.observe(terminals)
+    return () => observer.disconnect()
+  }, [])
+
+  /** A small window can show less than the height that was chosen. */
+  const shownHeight = Math.min(height, room.terminals || height)
+  const resize = (next: number) => {
+    // There is no more room, and the choice counts again in a larger window.
+    if (next > shownHeight && shownHeight < height) return
+    setHeight(Math.round(Math.max(TERMINALS_MIN, Math.min(next, window.innerHeight - 220))))
+  }
   const drag = (e: PointerEvent<HTMLDivElement>) => {
     if (e.currentTarget.hasPointerCapture(e.pointerId)) resize(window.innerHeight - e.clientY - 8)
   }
   const arrows = (e: KeyboardEvent) => {
-    if (e.key === 'ArrowUp') resize(height + 24)
-    if (e.key === 'ArrowDown') resize(height - 24)
+    if (e.key === 'ArrowUp') resize(shownHeight + 24)
+    if (e.key === 'ArrowDown') resize(shownHeight - 24)
   }
 
   const { browseWidth } = useSettings()
   /** The width while the edge is being dragged. It is saved at the end. */
   const [dragged, setDragged] = useState<number>()
-  const width = dragged ?? browseWidth
-  const fit = (next: number) =>
-    Math.round(
-      Math.max(BROWSE_WIDTH.min, Math.min(next, BROWSE_WIDTH.max, window.innerWidth * 0.6)),
-    )
+  const widest = room.width
+    ? Math.max(BROWSE_WIDTH.min, Math.min(BROWSE_WIDTH.max, room.width - SPLITTER - PREVIEW_MIN))
+    : BROWSE_WIDTH.max
+  const fit = (next: number) => Math.round(Math.max(BROWSE_WIDTH.min, Math.min(next, widest)))
+  /** The saved width stays as it is while there is no room for it. */
+  const settled = fit(browseWidth)
+  const width = dragged === undefined ? settled : fit(dragged)
+  const saveWidth = (next: number) => {
+    if (next !== settled) props.onSettings({ browseWidth: next })
+  }
   const dragWidth = (e: PointerEvent<HTMLDivElement>) => {
     if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
     const { left } = e.currentTarget.parentElement!.getBoundingClientRect()
     setDragged(fit(e.clientX - left - 4))
   }
   const dropWidth = () => {
-    if (dragged !== undefined) props.onSettings({ browseWidth: dragged })
+    if (dragged !== undefined) saveWidth(width)
     setDragged(undefined)
   }
   const widthKeys = (e: KeyboardEvent) => {
-    if (e.key === 'ArrowLeft') props.onSettings({ browseWidth: fit(width - 24) })
-    if (e.key === 'ArrowRight') props.onSettings({ browseWidth: fit(width + 24) })
+    if (e.key === 'ArrowLeft') saveWidth(fit(width - 24))
+    if (e.key === 'ArrowRight') saveWidth(fit(width + 24))
   }
 
   /** The conversation that the user may want to delete. */
@@ -225,7 +280,9 @@ export function ProjectView(props: {
     <section
       className="project-view"
       hidden={!active}
-      style={{ gridTemplateRows: `auto minmax(0, 1fr) 8px ${height}px` }}
+      style={{
+        gridTemplateRows: `auto ${exists ? '' : 'auto '}minmax(${WORK_MIN}px, 1fr) ${SPLITTER}px minmax(${TERMINALS_MIN}px, ${height}px)`,
+      }}
     >
       <header>
         <button
@@ -247,7 +304,7 @@ export function ProjectView(props: {
           {project.path}
         </span>
         <div className="open-in">
-          <button onClick={vscode}>
+          <button disabled={!exists} onClick={vscode}>
             <Icon name="vscode" />
             {t.openInVscode}
           </button>
@@ -261,7 +318,25 @@ export function ProjectView(props: {
           </button>
         </div>
       </header>
+      {!exists && (
+        <div className="error banner missing-folder">
+          <p role="alert">
+            {t.folderGone(project.path)} <span>{t.folderGoneHint}</span>
+          </p>
+          <span role="status">{checked && t.stillGone}</span>
+          <button
+            onClick={() => {
+              setChecked(false)
+              onCheck().then(() => setChecked(true))
+            }}
+          >
+            <Icon name="refresh" size={14} />
+            {t.retry}
+          </button>
+        </div>
+      )}
       <div
+        ref={work}
         className={`work ${browse ? '' : 'folded'} ${dragged === undefined ? '' : 'dragged'}`}
         style={{ '--browse': `${width}px` } as CSSProperties}
       >
@@ -340,15 +415,15 @@ export function ProjectView(props: {
               </span>
             </button>
           </div>
-          <div className="scroll" hidden={tab !== 'files'}>
+          <div className="scroll" hidden={tab !== 'files' || !exists}>
             <FileTree
               project={project}
-              refresh={refresh}
+              refresh={files.current}
               selected={shown?.type === 'file' ? shown.path : undefined}
               onOpen={(path) => show({ type: 'file', path })}
             />
           </div>
-          <div className="scroll" hidden={tab !== 'changes'}>
+          <div className="scroll" hidden={tab !== 'changes' || !exists}>
             <Changes
               project={project}
               status={status}
@@ -356,6 +431,7 @@ export function ProjectView(props: {
               onOpen={(change) => show({ type: 'change', change })}
             />
           </div>
+          {!exists && (tab === 'files' || tab === 'changes') && <p className="hint">{t.missingFolder}</p>}
           <div className="scroll" hidden={tab !== 'tasks'}>
             <Tasks
               tasks={tasks}
@@ -370,6 +446,11 @@ export function ProjectView(props: {
             <div className="scroll">
               <Conversations
                 gone={gone}
+                exists={exists}
+                isOpen={(c) =>
+                  inTerminals.includes(`${c.tool} ${c.id}`) ||
+                  groups.some((group) => group.tabs.some((tab) => tab.key === keyOf(itemOf(c))))
+                }
                 agents={props.agents.filter((agent) => agent.project_id === project.id)}
                 projectId={project.id}
                 refresh={refresh}
@@ -398,7 +479,7 @@ export function ProjectView(props: {
           aria-orientation="vertical"
           aria-label={t.resizeBrowse}
           aria-valuemin={BROWSE_WIDTH.min}
-          aria-valuemax={BROWSE_WIDTH.max}
+          aria-valuemax={widest}
           aria-valuenow={width}
           tabIndex={0}
           hidden={!browse}
@@ -426,13 +507,13 @@ export function ProjectView(props: {
         role="separator"
         aria-orientation="horizontal"
         aria-label={t.resizeTerminals}
-        aria-valuenow={height}
+        aria-valuenow={shownHeight}
         tabIndex={0}
         onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
         onPointerMove={drag}
         onKeyDown={arrows}
       />
-      <Terminals projectId={project.id} active={active} resume={resume} onLive={setRunning} onConversations={setInTerminals} onBlocked={tellBlocked} />
+      <Terminals projectId={project.id} missing={!exists} active={active} resume={resume} onLive={setRunning} onConversations={setInTerminals} onBlocked={tellBlocked} />
       {doomed && (
         <DeleteDialog
           conversation={doomed}

@@ -65,13 +65,17 @@ export function fileIcon(path: string): IconName {
   return 'file'
 }
 
-/** The first letter of a project, in a color that stays the same. */
-export function Avatar({ name }: { name: string }) {
+/**
+ * The first letter of a project, in a color that stays the same. A number is
+ * for projects that share their name.
+ */
+export function Avatar({ name, number }: { name: string; number?: number }) {
   let hash = 0
   for (const char of name) hash = (hash * 31 + char.codePointAt(0)!) % 360
   return (
     <span className="avatar" style={{ '--hue': hash } as React.CSSProperties} aria-hidden="true">
       {[...name][0]?.toUpperCase()}
+      {number !== undefined && <span className="number">{number}</span>}
     </span>
   )
 }

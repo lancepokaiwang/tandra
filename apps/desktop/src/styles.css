@@ -354,7 +354,7 @@ main {
   background: none;
   font-weight: 600;
 }
-.place:disabled {
+.place.missing {
   color: var(--muted);
 }
 .place .name {
@@ -368,6 +368,12 @@ main {
   display: block;
   color: var(--amber);
 }
+.place small.where {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 400;
+  color: var(--muted);
+}
 .place-icon {
   display: grid;
   place-items: center;
@@ -375,6 +381,7 @@ main {
   height: 24px;
 }
 .avatar {
+  position: relative;
   flex: none;
   display: grid;
   place-items: center;
@@ -386,8 +393,23 @@ main {
   color: light-dark(hsl(var(--hue) 50% 28%), hsl(var(--hue) 60% 84%));
   background: light-dark(hsl(var(--hue) 50% 87%), hsl(var(--hue) 34% 26%));
 }
+.missing .avatar,
 :disabled .avatar {
   filter: grayscale(1);
+}
+/* Tells projects with the same name apart, also when only icons are shown. */
+.avatar .number {
+  position: absolute;
+  right: -5px;
+  bottom: -4px;
+  min-width: 14px;
+  padding: 0 3px;
+  border-radius: 7px;
+  font-size: 10px;
+  line-height: 14px;
+  text-align: center;
+  color: var(--panel);
+  background: var(--text);
 }
 .badge,
 .count {
@@ -819,6 +841,8 @@ li:nth-child(n + 5) {
   flex: 1;
   min-height: 0;
   display: grid;
+  /* Without this, a long path makes the project wider than the window. */
+  grid-template-columns: minmax(0, 1fr);
   padding: 0 10px 8px 0;
   animation: enter var(--slow) var(--ease);
 }
@@ -850,8 +874,7 @@ header h2 {
 }
 .work {
   display: grid;
-  --shown: min(var(--browse), 60vw);
-  grid-template-columns: var(--shown) 8px minmax(0, 1fr);
+  grid-template-columns: var(--browse) 8px minmax(0, 1fr);
   min-height: 0;
   transition: grid-template-columns var(--slow) var(--ease);
 }
@@ -867,7 +890,7 @@ header h2 {
 }
 .browse {
   /* A fixed width, so that the lines do not wrap while the list folds away. */
-  width: var(--shown);
+  width: var(--browse);
   transition:
     opacity var(--slow),
     translate var(--slow) var(--ease);
@@ -1090,6 +1113,22 @@ header h2 {
 .task-view .facts {
   align-items: center;
   margin: 8px 0 18px;
+}
+/* A low window has to show who can take the task over without scrolling. */
+@media (max-height: 600px) {
+  .task-view {
+    padding: 8px 14px;
+  }
+  .task-view .facts {
+    margin-bottom: 0;
+  }
+  .task-view .hand-over {
+    gap: 6px;
+    margin: 8px 0;
+  }
+  .task-view .hand-over button {
+    padding: 3px 8px;
+  }
 }
 .task-view .kind {
   margin: 0;
@@ -1356,6 +1395,29 @@ header h2 {
   overflow-wrap: anywhere;
   user-select: text;
 }
+.banner.missing-folder {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 8px;
+}
+.missing-folder p {
+  flex: 1;
+}
+.missing-folder p span {
+  color: var(--text);
+}
+.missing-folder button {
+  flex: none;
+}
+/* What needs the folder of the project looks as if it is off. */
+.launcher:disabled,
+.conversations .row:disabled,
+.open-in button:disabled,
+.launch .more:disabled,
+.hand-over button:disabled {
+  opacity: 0.45;
+}
 .banner {
   margin: 10px 10px 0 0;
   border-radius: 10px;
@@ -1462,8 +1524,43 @@ header h2 {
   background: color-mix(in srgb, var(--tool) 14%, transparent);
   transition: translate var(--slow) var(--ease);
 }
-.launcher:hover .tool {
+.launcher:hover:enabled .tool {
   translate: 0 -2px;
+}
+/* Without room for the large buttons, the names matter more than the icons. */
+.starting > .group {
+  container: starting / size;
+  overflow: auto;
+}
+@container starting ((max-height: 420px) and (max-width: 410px)) or (max-height: 220px) {
+  .blank {
+    gap: 8px;
+    padding: 8px;
+    text-align: center;
+  }
+  .blank > .icon {
+    display: none;
+  }
+  .blank .launchers {
+    gap: 6px;
+    margin-top: 0;
+  }
+  .blank .launcher {
+    flex-direction: row;
+    gap: 6px;
+    width: auto;
+    padding: 4px 9px;
+    border-radius: 8px;
+  }
+  .blank .tool {
+    width: auto;
+    height: auto;
+    background: none;
+  }
+  .blank .tool > * {
+    width: 16px;
+    height: 16px;
+  }
 }
 .terminal-bar {
   display: flex;

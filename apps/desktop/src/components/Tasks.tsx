@@ -49,7 +49,12 @@ export function Tasks(props: {
 
 const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
 
-export function TaskView(props: { task: Task; onHandOver: (task: Task, to: Subscription) => void }) {
+export function TaskView(props: {
+  task: Task
+  /** Without the folder of the project, no agent can start. */
+  missing: boolean
+  onHandOver: (task: Task, to: Subscription) => void
+}) {
   const { task } = props
   const t = useTexts()
   const handoff = task.latest_handoff
@@ -67,7 +72,7 @@ export function TaskView(props: { task: Task; onHandOver: (task: Task, to: Subsc
         <div className="hand-over" role="group" aria-label={t.handOverTo} title={t.handOverHint}>
           <span>{t.handOverTo}</span>
           {TOOLS.map((tool) => (
-            <button key={tool} onClick={() => props.onHandOver(task, tool)}>
+            <button key={tool} disabled={props.missing} onClick={() => props.onHandOver(task, tool)}>
               <Icon name={tool} size={14} />
               {t.programs[tool]}
             </button>

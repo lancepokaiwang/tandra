@@ -17,6 +17,8 @@ type Tab = { key: number; program: Program; resume?: string; ended: boolean; blo
 
 export function Terminals(props: {
   projectId: number
+  /** Without the folder of the project, nothing new can start. */
+  missing: boolean
   active: boolean
   /** A conversation to go on with, chosen outside of this panel. */
   resume: { conversation: Conversation } | undefined
@@ -95,6 +97,7 @@ export function Terminals(props: {
       aria-label={t.toolsInTerminal}
       title={t.toolsInTerminal}
       aria-haspopup="menu"
+      disabled={props.missing}
       onClick={(e) =>
         openMenu(
           e,
@@ -117,7 +120,7 @@ export function Terminals(props: {
         <div className="launch">
           <p>{t.noTerminals}</p>
           <div className="launchers">
-            <button className="launcher shell" onClick={() => start('shell')}>
+            <button className="launcher shell" disabled={props.missing} onClick={() => start('shell')}>
               <span className="tool">
                 <Icon name="shell" size={22} />
               </span>
@@ -150,7 +153,7 @@ export function Terminals(props: {
             ))}
           </div>
           <div className="start" role="group" aria-label={t.startTool}>
-            <button className="shell" title={t.programs.shell} onClick={() => start('shell')}>
+            <button className="shell" title={t.programs.shell} disabled={props.missing} onClick={() => start('shell')}>
               <Icon name="plus" size={12} />
               <span className="name">{t.programs.shell}</span>
             </button>

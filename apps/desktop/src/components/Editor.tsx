@@ -48,6 +48,7 @@ export const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
 export function Editor(props: Props) {
   const t = useTexts()
   const { groups, focus } = props.panes
+  const missing = !props.project.exists
   /** The part of the width that the left side gets. */
   const [ratio, setRatio] = useState(0.5)
   const limit = (next: number) => Math.max(0.2, Math.min(next, 0.8))
@@ -62,7 +63,7 @@ export function Editor(props: Props) {
   }
   if (groups.length === 0) {
     return (
-      <div className="preview">
+      <div className="preview starting">
         <div className="group panel">
           <div className="blank">
             <Icon name="file" size={40} />
@@ -73,6 +74,7 @@ export function Editor(props: Props) {
                   key={tool}
                   className={`launcher ${tool}`}
                   aria-label={t.newChatWith(t.programs[tool])}
+                  disabled={missing}
                   onClick={() => props.onChat(tool)}
                 >
                   <span className="tool">
@@ -195,6 +197,7 @@ function Tabs(props: Props & { at: number }) {
         aria-label={t.newChat}
         title={t.newChat}
         aria-haspopup="menu"
+        disabled={!props.project.exists}
         onClick={(e) => {
           const item = (tool: Subscription): MenuItem => ({
             label: t.newChatWith(t.programs[tool]),
@@ -278,7 +281,7 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
       break
     case 'task': {
       const task = tasks?.find((task) => task.id === item.id)
-      view = task && <TaskView task={task} onHandOver={props.onHandOver} />
+      view = task && <TaskView task={task} missing={!project.exists} onHandOver={props.onHandOver} />
       break
     }
     case 'conversation':

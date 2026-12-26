@@ -38,6 +38,8 @@ export function ChatView(props: {
   onChoose: (task?: Task) => void
 }) {
   const { chats, id, tool, resume } = props
+  /** The agent works in the folder. Writing a draft goes on without it. */
+  const missing = !props.project.exists
   const t = useTexts()
   const openMenu = useMenu()
   const chat = useSyncExternalStore(chats.subscribe, () => chats.state(id)) ?? START
@@ -73,7 +75,7 @@ export function ChatView(props: {
   }, [])
 
   const send = () => {
-    if (!text.trim() || chat.busy || chat.closed) return
+    if (!text.trim() || chat.busy || chat.closed || missing) return
     show(null)
     chats.send(id, text)
   }
@@ -143,13 +145,13 @@ export function ChatView(props: {
               onAnswer={(answer) => chats.answer(id, ask.id, answer)}
             />
           ))}
-          {chat.offer && <WhichTask offer={chat.offer} onChoose={props.onChoose} />}
+          {chat.offer && <WhichTask offer={chat.offer} missing={missing} onChoose={props.onChoose} />}
           {chat.undelivered !== null && (
             <div className="ask" role="group" aria-label={t.undelivered}>
               <h4>{t.undelivered}</h4>
               <pre>{chat.undelivered}</pre>
               <footer>
-                <button className="primary" disabled={chat.busy || chat.closed} onClick={() => chats.deliver(id)}>
+                <button className="primary" disabled={chat.busy || chat.closed || missing} onClick={() => chats.deliver(id)}>
                   {t.deliver}
                 </button>
               </footer>
@@ -163,7 +165,7 @@ export function ChatView(props: {
           {(chat.closed || (chat.error !== undefined && !chat.ready)) && (
             <div className="ended">
               <p>{t.chatHelp(name)}</p>
-              <button onClick={() => chats.reopen(id)}>
+              <button disabled={missing} onClick={() => chats.reopen(id)}>
                 <Icon name="refresh" size={14} />
                 {t.chatAgain}
               </button>
@@ -180,7 +182,7 @@ export function ChatView(props: {
           placeholder={t.messageHint(name)}
           value={text}
           disabled={chat.closed}
-          onFocus={() => chats.prepare(id)}
+          onFocus={() => !missing && chats.prepare(id)}
           onChange={(e) => {
             chats.write(id, e.target.value)
             props.onUse()
@@ -196,7 +198,7 @@ export function ChatView(props: {
             className="primary"
             aria-label={t.send}
             title={t.send}
-            disabled={!text.trim() || chat.closed}
+            disabled={!text.trim() || chat.closed || missing}
             onClick={send}
           >
             <Icon name="send" />
@@ -219,7 +221,7 @@ export function ChatView(props: {
         <button
           aria-haspopup="menu"
           title={t.passOnHint}
-          disabled={chat.busy || chat.closed || chat.items.length === 0}
+          disabled={chat.busy || chat.closed || missing || chat.items.length === 0}
           onClick={(e) =>
             openMenu(
               e,
@@ -235,7 +237,8 @@ export function ChatView(props: {
   )
 }
 
-function WhichTask({ offer, onChoose }: { offer: Offer; onChoose: (task?: Task) => void }) {
+function WhichTask(props: { offer: Offer; missing: boolean; onChoose: (task?: Task) => void }) {
+  const { offer, onChoose } = props
   const t = useTexts()
   const title = t.whichTask(t.programs[offer.to])
   return (
@@ -243,7 +246,7 @@ function WhichTask({ offer, onChoose }: { offer: Offer; onChoose: (task?: Task) 
       <h4>{title}</h4>
       <p>{t.whichTaskHint}</p>
       {offer.tasks.map((task) => (
-        <button key={task.id} onClick={() => onChoose(task)}>
+        <button key={task.id} disabled={props.missing} onClick={() => onChoose(task)}>
           #{task.id} {task.title}
           <small>{task.latest_handoff?.next}</small>
         </button>
