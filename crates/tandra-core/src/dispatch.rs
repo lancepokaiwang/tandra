@@ -456,7 +456,10 @@ impl Store {
             return Err(Error::Invalid(format!("task {} is already dispatched", task.id)));
         }
         let newer: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM dispatches WHERE task_id = ?1 AND kind = ?2 AND id > ?3)",
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM dispatches
+                 WHERE task_id = ?1 AND kind = ?2 AND id > ?3 AND {COUNTS})"
+            ),
             params![task.id, DispatchKind::Work, id],
             |r| r.get(0),
         )?;
@@ -523,14 +526,16 @@ impl Store {
     }
 
     /// For each dispatched task of the project, its latest work, or the review
-    /// of that work if there is one.
+    /// of that work if there is one. Work that was cancelled before its first
+    /// run is the latest only if no work of the task counts.
     pub(crate) fn latest_dispatches(&self, project_id: i64) -> Result<HashMap<i64, Dispatch>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT * FROM dispatches WHERE id IN
              (SELECT coalesce((SELECT max(id) FROM dispatches WHERE work_id = work.id), work.id)
-              FROM (SELECT max(id) AS id FROM dispatches
-                    WHERE project_id = ?1 AND kind = ?2 GROUP BY task_id) AS work)",
-        )?;
+              FROM (SELECT coalesce(max(id) FILTER (WHERE {COUNTS}), max(id)) AS id
+                    FROM dispatches
+                    WHERE project_id = ?1 AND kind = ?2 GROUP BY task_id) AS work)"
+        ))?;
         let rows = stmt.query_map(params![project_id, DispatchKind::Work], Dispatch::from_row)?;
         rows.map(|row| {
             let mut dispatch = row?;

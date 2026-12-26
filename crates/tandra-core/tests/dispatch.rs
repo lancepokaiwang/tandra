@@ -677,9 +677,12 @@ fn retry_refuses_what_has_moved_on() {
     assert_invalid(s.retry_dispatch(p, first.id));
     set_task(&s, p, t, Status::Todo);
 
-    // Another active one, then a newer one that has ended.
+    // Another active one, then a newer one that has run and ended.
     let second = dispatch(&s, p, t, &[]).unwrap();
     assert_invalid(s.retry_dispatch(p, first.id));
+    s.allow_dispatch(p, second.id).unwrap();
+    claimed(&s);
+    report(&s, second.id, failure());
     s.cancel_dispatch(p, second.id).unwrap();
     assert_invalid(s.retry_dispatch(p, first.id));
 
@@ -1013,4 +1016,47 @@ fn a_handed_over_one_is_cancelled_while_its_agent_is_busy() {
     assert_eq!(claim(&s), None);
     let cancelled = latest(&s, p, t).unwrap();
     assert_eq!((cancelled.id, cancelled.status), (waiting.id, DispatchStatus::Cancelled));
+}
+
+#[test]
+fn one_cancelled_before_its_run_does_not_hide_an_older_run() {
+    let (s, p) = store_with_project();
+    let t = task(&s, p);
+    let first = queued(&s, p, t, Agent::Codex, &[]);
+    claimed(&s);
+    report(&s, first.id, failure());
+    for _ in 0..2 {
+        let later = dispatch(&s, p, t, &[]).unwrap();
+        assert_eq!(latest(&s, p, t).unwrap().id, later.id);
+        s.cancel_dispatch(p, later.id).unwrap();
+    }
+
+    assert_eq!(latest(&s, p, t).unwrap().id, first.id);
+    assert_eq!(s.retry_dispatch(p, first.id).unwrap().status, DispatchStatus::Queued);
+    assert_eq!(latest(&s, p, t).unwrap().id, first.id);
+}
+
+#[test]
+fn the_newest_one_shows_when_none_has_run() {
+    let (s, p) = store_with_project();
+    let t = task(&s, p);
+    let first = dispatch(&s, p, t, &[]).unwrap();
+    s.cancel_dispatch(p, first.id).unwrap();
+    let second = dispatch(&s, p, t, &[]).unwrap();
+    s.cancel_dispatch(p, second.id).unwrap();
+    assert_eq!(latest(&s, p, t).unwrap().id, second.id);
+}
+
+#[test]
+fn a_review_outlasts_a_later_dispatch_that_never_ran() {
+    let (s, p) = store_with_project();
+    let (work, _) = finished_work(&s, p);
+    let review = claimed(&s);
+    report(&s, review.id, failure());
+    set_task(&s, p, work.task_id, Status::Todo);
+    let later = dispatch(&s, p, work.task_id, &[]).unwrap();
+    s.cancel_dispatch(p, later.id).unwrap();
+
+    assert_eq!(latest(&s, p, work.task_id).unwrap().id, review.id);
+    assert_eq!(s.retry_dispatch(p, review.id).unwrap().status, DispatchStatus::Queued);
 }
