@@ -1,4 +1,4 @@
-import type { Agent, Session, Subscription } from './api'
+import type { Agent, Claimed, Session, Subscription } from './api'
 
 /** What this window knows about its own chats and terminals. */
 export type Local = {
@@ -65,18 +65,47 @@ export const AGENTS: Record<Subscription, Agent> = {
   antigravity: 'antigravity',
 }
 
-/**
- * What the next agent is told. The rest is in the records of Tandra. Another
- * agent may have written the title, so it must not look like instructions.
- */
+export const TOOL_OF: Record<Agent, Subscription> = {
+  'claude-code': 'claude',
+  codex: 'codex',
+  antigravity: 'antigravity',
+}
+
+/** Another agent may have written the title, so it must not look like instructions. */
+const nameOf = (id: number, title: string) =>
+  `task #${id} ${JSON.stringify(title.replace(/\s+/g, ' ').trim().slice(0, 200))}`
+
+/** What the next agent is told. The rest is in the records of Tandra. */
 export const takeOver = (task: { id: number; title: string }, to: Subscription, language: string) =>
-  `Take over task #${task.id} ${JSON.stringify(task.title.replace(/\s+/g, ' ').trim().slice(0, 200))} of this project.
+  `Take over ${nameOf(task.id, task.title)} of this project.
 
 1. Call get_project_context of the tandra MCP server with this folder as project_path, and read the latest handoff of the task.
 2. Set the task to in_progress and assign it to ${AGENTS[to]} with update_task.
 3. Go on with the next step. Ask me if something is not clear.
 
 Answer in ${language}.`
+
+/** What the agent that has dispatched a task is told when the work is done. */
+export const askReview = (run: Claimed, language: string) =>
+  `Review the finished work on ${nameOf(run.task_id, run.title)} of this project. You dispatched it to ${run.from}. This is a review: do not go on with the work, and do not change any files.
+
+1. Call get_project_context and list_tasks of the tandra MCP server with this folder as project_path, and read the description of the task and its latest handoff.
+2. Check the files themselves and run the tests that cover the work. Do not rely on what the handoff says.
+3. Call review_dispatch with dispatch_id ${run.id}, from "${run.to}" and accept true or false. If you return the work, write in note what has to change.
+
+Answer in ${language}.`
+
+/** What an agent is told that starts on a claimed dispatch. */
+export function startRun(run: Claimed, language: string): string {
+  const message =
+    run.kind === 'review'
+      ? askReview(run, language)
+      : takeOver({ id: run.task_id, title: run.title }, TOOL_OF[run.to], language)
+  if (run.attempts === 1) return message
+  return `${message}
+
+This is attempt ${run.attempts}. An earlier run ended before it was finished and may have left unfinished changes in the files. Look for them before you begin.`
+}
 
 /** What the current agent is told before. The handoff is found again by the code. */
 export const writeHandoff = (from: Subscription, to: Subscription, request: string, language: string) =>

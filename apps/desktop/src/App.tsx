@@ -9,6 +9,7 @@ import { usePulls } from './components/Pulls'
 import { Report } from './components/Report'
 import { SettingsDialog } from './components/SettingsDialog'
 import { useUsage } from './components/Usage'
+import { useDispatches } from './dispatch'
 import { useLoaded, useRefresh } from './hooks'
 import { describeError, detectLanguage, texts, TextsContext } from './i18n'
 import { SettingsContext, useSettingsStore } from './settings'
@@ -54,6 +55,9 @@ export function App() {
     window.addEventListener('focus', seen)
     return () => window.removeEventListener('focus', seen)
   }, [selected])
+  const [runs, runner] = useDispatches(projects)
+  // Their projects are opened in the back, and stay open for the chats.
+  useEffect(() => setVisited((ids) => [...new Set([...ids, ...runs.map((run) => run.project_id)])]), [runs])
   /** The task that was clicked in the overview. A new object for each click. */
   const [target, setTarget] = useState<{ project: number; task: number } | { project: number; agent: Now }>()
 
@@ -180,6 +184,8 @@ export function App() {
                     onSettings={changeSettings}
                     agents={agents}
                     pulls={pulls}
+                    runs={runs.filter((run) => run.project_id === p.id)}
+                    runner={runner}
                     onLive={countLive}
                     onLocal={tellLocal}
                     onError={setActionError}

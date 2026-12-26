@@ -8,11 +8,12 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { AGENTS, type Local, type Now, takeOver, writeHandoff } from '../agents'
+import { AGENTS, type Local, type Now, startRun, takeOver, TOOL_OF, writeHandoff } from '../agents'
 import {
   acceptDispatch,
   allowDispatch,
   cancelDispatch,
+  type Claimed,
   type Conversation,
   deleteConversation,
   listTasks,
@@ -25,9 +26,10 @@ import {
   type Task,
 } from '../api'
 import { Chats } from '../chats'
+import type { Runner } from '../dispatch'
 import { useLoaded, useRefresh, useSlider } from '../hooks'
 import { useTexts } from '../i18n'
-import { EMPTY, forget, keep, keyOf, open, type Panes, show as front, type Shown } from '../panes'
+import { EMPTY, forget, keep, keyOf, open, openBehind, type Panes, show as front, type Shown } from '../panes'
 import { BROWSE_WIDTH, type Settings, useSettings } from '../settings'
 import { Changes } from './Changes'
 import { Conversations, DeleteDialog } from './Conversations'
@@ -40,6 +42,12 @@ import { type AllPulls, PullList } from './Pulls'
 import { Tasks } from './Tasks'
 import { Terminals } from './Terminals'
 
+/** Brings a tab to the front, on the side where it is. */
+function toFront(panes: Panes, key: string | undefined): Panes {
+  const at = panes.groups.findIndex((group) => group.tabs.some((tab) => tab.key === key))
+  return key !== undefined && at >= 0 ? front(panes, at, key) : panes
+}
+
 export function ProjectView(props: {
   project: Project
   active: boolean
@@ -48,6 +56,9 @@ export function ProjectView(props: {
   /** Of all projects. */
   agents: Now[]
   pulls: AllPulls
+  /** The dispatches of this project that this window runs. */
+  runs: Claimed[]
+  runner: Runner
   browse: boolean
   onSettings: (change: Partial<Settings>) => void
   onLive: (id: number, count: number) => void
@@ -56,7 +67,7 @@ export function ProjectView(props: {
   /** The project as it has just been saved. */
   onProject: (project: Project) => void
 }) {
-  const { project, active, target, browse, onLive, onLocal, onError } = props
+  const { project, active, target, runs, runner, browse, onLive, onLocal, onError } = props
   const t = useTexts()
   const [tab, setTab] = useState<'files' | 'changes' | 'tasks' | 'conversations' | 'pulls'>('files')
   const [shownIn, setPanes] = useState<Panes>(EMPTY)
@@ -120,8 +131,9 @@ export function ProjectView(props: {
   const acting = useRef(new Set<number>())
   const act = async (task: Task, what: DispatchAct) => {
     const dispatch = task.latest_dispatch
-    // Only the window that runs a dispatch can stop it or open its chat.
-    if (!dispatch || what === 'stop' || what === 'open') return
+    if (!dispatch) return
+    // Closing the tab would have ended the run, so there is one.
+    if (what === 'open') return setPanes((p) => toFront(p, runner.chatOf(dispatch.id)))
     if (acting.current.has(dispatch.id)) return
     acting.current.add(dispatch.id)
     onError(undefined)
@@ -130,6 +142,7 @@ export function ProjectView(props: {
       cancel: cancelDispatch,
       retry: retryDispatch,
       accept: acceptDispatch,
+      stop: () => runner.stop(dispatch.id),
     }[what]
     // It is the work that is accepted, also from its review.
     const id = what === 'accept' ? (dispatch.work_id ?? dispatch.id) : dispatch.id
@@ -214,6 +227,21 @@ export function ProjectView(props: {
     [chats, shownIn],
   )
   useEffect(() => () => chats.keepOnly([]), [chats])
+  // The runner lets each run start only once, however often this is asked.
+  // After `keepOnly`, which would close a chat whose tab is not there yet.
+  useEffect(() => {
+    for (const run of runs) {
+      runner.begin(run, () => {
+        const tool = TOOL_OF[run.to]
+        const item: Shown = { type: 'chat', tool, number: ++lastChat.current, quiet: true }
+        const key = keyOf(item)
+        chats.open(key, tool, null)
+        chats.send(key, startRun(run, t.languageName), 'start')
+        setPanes((p) => openBehind(p, item))
+        return { chats, key }
+      })
+    }
+  }, [runs, runner, chats, t])
   /** The conversation to go on with. A new object for each click. */
   const [resume, setResume] = useState<{ conversation: Conversation }>()
   /** Counts deletions, after which the list is read again. */
@@ -234,10 +262,7 @@ export function ProjectView(props: {
     if ('agent' in target) {
       setTab('conversations')
       const { chat } = target.agent
-      setPanes((p) => {
-        const at = p.groups.findIndex((group) => group.tabs.some((tab) => tab.key === chat))
-        return chat && at >= 0 ? front(p, at, chat) : p
-      })
+      setPanes((p) => toFront(p, chat))
       return
     }
     setTab('tasks')
@@ -503,6 +528,7 @@ export function ProjectView(props: {
           onChange={setPanes}
           refresh={refresh}
           tasks={tasks.value}
+          runs={runs}
           chats={chats}
           onChat={(tool) => newChat(tool)}
           onHandOver={(task, to) => {

@@ -1,8 +1,8 @@
 import { mockIPC } from '@tauri-apps/api/mocks'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, expect, test, vi } from 'vitest'
-import type { Dispatch, Task } from './api'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import type { Dispatch, Progress, Task } from './api'
 import { App } from './App'
 import { type DispatchAct, DispatchView } from './components/Dispatch'
 import { useLoaded } from './hooks'
@@ -49,6 +49,7 @@ beforeEach(() => {
     subscription_usage: () => [],
     project_changes: () => ({ branch: 'main', changes: [] }),
     project_pulls: () => null,
+    dispatch_claim: () => null,
     project_file: () => ({ kind: 'text', text: 'hello\nworld\n', truncated: false }),
   }
   mockIPC((command, args) => {
@@ -1718,8 +1719,9 @@ test('other reasons are shown as they are, and the English page is in English', 
 
 test.each([
   ['done_before_start', '任務在開始前就已經完成。', 'The task was done before it could start.'],
+  ['no_folder', '找不到專案的資料夾。', 'The folder of the project was not found.'],
   ['handed_to:claude-code', '任務已交接給 Claude Code。', 'The task was handed to Claude Code.'],
-])('the reason %s of the core is translated', (reason, chinese, english) => {
+])('the reason %s is translated', (reason, chinese, english) => {
   for (const [language, text] of [['zh-TW', chinese], ['en', english]] as const) {
     const view = showDispatch(taskWith(dispatched({ status: 'cancelled', reason })), { language })
     expect(screen.getByText(text)).toBeTruthy()
@@ -1947,4 +1949,315 @@ test('a choice of a queued task cancels its dispatch first, and can be made agai
   await waitFor(() => expect(sent('chat_open')).toHaveLength(2))
   const order = calls.map(([command]) => command).filter((c) => c === 'dispatch_cancel' || c === 'chat_open')
   expect(order).toEqual(['chat_open', 'dispatch_cancel', 'dispatch_cancel', 'chat_open'])
+})
+
+const ROUND = 5000
+/** Lets the next round begin, after what is still under way. */
+const round = async () => {
+  await settle()
+  act(() => void vi.advanceTimersByTime(ROUND))
+  await settle()
+}
+afterEach(() => void vi.useRealTimers())
+
+const STATUS = { working: 'running', asking: 'waiting', rested: 'waiting', failed: 'failed' }
+const claimed = (more: object = {}) => ({ ...dispatched({ status: 'running', attempts: 1, ...more }), title: 'Fix it' })
+/** The claims get these, one after the other. Gives a function that adds more. */
+const queue = (...claims: object[]) => {
+  // Only the interval, because React and `settle` need the other timers.
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  answers.dispatch_claim = () => claims.shift() ?? null
+  answers.dispatch_report = ({ id, attempt, progress }) =>
+    claimed({ id, attempts: attempt, status: STATUS[(progress as Progress).state] })
+  let chats = 0
+  answers.chat_open = () => ++chats
+  return (more: object) => void claims.push(more)
+}
+/** The reports in their order, for example "working" or "failed: stopped". */
+const reports = () =>
+  sent('dispatch_report').map(({ progress }) => {
+    const said = progress as Progress
+    return said.state === 'failed' ? `failed: ${said.reason}` : said.state
+  })
+const messages = () => sent('chat_send').map(({ text }) => text as string)
+const QUESTION = { type: 'ask', id: 'q', helper: null, title: 'command', detail: 'rm x', choices: ['allow', 'deny'], always: [], questions: [] }
+/** Starts the app with one claimed run. */
+const running = async (more: object = {}) => {
+  const add = queue(claimed(more))
+  render(<App />)
+  await settle()
+  return add
+}
+
+test('nothing is claimed before the projects are known, and then at once', async () => {
+  queue()
+  let load = () => {}
+  const { projects } = answers
+  answers.projects = () => new Promise((resolve) => (load = () => resolve(projects!({}))))
+  render(<App />)
+  await round()
+  expect(sent('dispatch_claim')).toEqual([])
+  await act(async () => load())
+  await settle()
+  expect(sent('dispatch_claim')).toEqual([{ held: [] }])
+  await round()
+  expect(sent('dispatch_claim')).toHaveLength(2)
+})
+
+test('a claimed task starts one chat in a project that was never opened, which stays in the back', async () => {
+  await running({ project_id: 2 })
+  await round()
+  fireEvent.focus(window)
+  await round()
+  expect(sent('chat_open')).toHaveLength(1)
+  expect(sent('chat_open')[0]).toMatchObject({ projectId: 2, tool: 'codex', resume: null })
+  expect(messages()).toHaveLength(1)
+  expect(messages()[0]).toContain('Take over task #7 "Fix it"')
+  expect(messages()[0]).not.toContain('earlier run')
+  expect(screen.getByRole('heading', { name: '總覽' })).toBeTruthy()
+  expect(screen.queryByRole('log')).toBeNull()
+})
+
+test('claims go out one after the other, and name what is held', async () => {
+  queue()
+  const answer: ((claim: object | null) => void)[] = []
+  answers.dispatch_claim = () => new Promise((resolve) => answer.push(resolve))
+  render(<App />)
+  await round()
+  await round()
+  expect(sent('dispatch_claim')).toEqual([{ held: [] }])
+  await act(async () => answer[0]!(claimed()))
+  await settle()
+  await act(async () => answer[1]!(claimed({ id: 50, task_id: 8, to: 'claude-code' })))
+  await settle()
+  expect(sent('dispatch_claim')).toEqual([{ held: [] }, { held: [40] }, { held: [40, 50] }])
+  expect(sent('chat_open')).toHaveLength(2)
+})
+
+test('a chat that starts by itself does not take the tab in front or the focus', async () => {
+  const add = queue()
+  render(<App />)
+  await openProject('one')
+  await click(/only-in-1/)
+  add(claimed())
+  await round()
+  expect(tabNames(0)).toHaveLength(2)
+  expect(screen.getAllByRole('tab')[0]!.getAttribute('aria-selected')).toBe('true')
+})
+
+test('a chat that starts in an empty editor is shown, but does not take the focus', async () => {
+  const add = queue()
+  render(<App />)
+  await openProject('one')
+  const place = document.activeElement
+  add(claimed())
+  await round()
+  expect(screen.getByRole('log')).toBeTruthy()
+  expect(document.activeElement).toBe(place)
+})
+
+test('a review is asked for with the number of the dispatch', async () => {
+  await running({ id: 41, kind: 'review', work_id: 40, from: 'codex', to: 'claude-code' })
+  expect(sent('chat_open')[0]).toMatchObject({ tool: 'claude' })
+  expect(messages()[0]).toContain('review_dispatch')
+  expect(messages()[0]).toContain('dispatch_id 41')
+  expect(messages()[0]).toContain('#7 "Fix it"')
+})
+
+test('a later attempt is told to look for what the earlier one left', async () => {
+  await running({ attempts: 2 })
+  expect(messages()[0]).toContain('Take over task #7')
+  expect(messages()[0]).toContain('unfinished changes')
+  expect(sent('dispatch_report')[0]).toEqual({ id: 40, attempt: 2, progress: { state: 'working' } })
+})
+
+test('a question waits for the user, and every state is reported again in each round', async () => {
+  await running()
+  await say(READY, QUESTION)
+  await settle()
+  expect(reports()).toEqual(['working', 'asking'])
+  expect(sent('chat_answer')).toEqual([])
+  await say({ type: 'answered', id: 'q' })
+  await settle()
+  expect(reports()).toEqual(['working', 'asking', 'working'])
+  await say({ type: 'idle', error: null })
+  await round()
+  expect(reports().slice(3)).toEqual(['rested', 'rested'])
+  // The task became done after the turn.
+  answers.dispatch_report = () => claimed({ status: 'finished' })
+  await round()
+  await round()
+  expect(reports().slice(5)).toEqual(['rested'])
+  expect(sent('dispatch_claim').at(-1)).toEqual({ held: [] })
+  expect(sent('chat_close')).toEqual([])
+})
+
+test('a message of the user in a waiting chat makes the run work again', async () => {
+  await running()
+  await openProject('one')
+  await say(READY, { type: 'idle', error: null })
+  await settle()
+  await userEvent.type(await composer(), 'Go on{Enter}')
+  await settle()
+  expect(reports()).toEqual(['working', 'rested', 'working'])
+})
+
+test('closing the tab fails the run once', async () => {
+  await running()
+  await openProject('one')
+  await say(READY)
+  await click(/^關閉/)
+  await round()
+  expect(reports()).toEqual(['working', 'failed: closed'])
+  expect(sent('chat_close')).toHaveLength(1)
+  expect(sent('dispatch_claim').at(-1)).toEqual({ held: [] })
+})
+
+test('a chat that cannot be opened fails the run once', async () => {
+  const add = queue()
+  answers.chat_open = () => {
+    throw { code: 'not_installed', detail: 'codex is not installed' }
+  }
+  add(claimed())
+  render(<App />)
+  await round()
+  await round()
+  expect(reports().filter((said) => said !== 'working')).toEqual(['failed: codex is not installed'])
+})
+
+test.each([['without its folder', 3], ['that is not in the list', 9]])('a run in a project %s fails', async (_, project_id) => {
+  await running({ project_id })
+  await round()
+  expect(reports()).toEqual(['failed: no_folder'])
+  expect(sent('chat_open')).toEqual([])
+})
+
+test('a run whose project leaves the list fails, so that its agent is free', async () => {
+  await running()
+  answers.projects = () => [{ id: 2, name: 'two', path: 'C:\\two', exists: true }]
+  fireEvent.focus(window)
+  await round()
+  expect(reports()).toEqual(['working', 'failed: closed'])
+})
+
+test('a run that belongs to somebody else stops, says why, and is not reported again', async () => {
+  await running()
+  await openProject('one')
+  answers.dispatch_report = () => null
+  await round()
+  const before = reports().length
+  expect(sent('chat_interrupt')).toEqual([{ id: 1 }])
+  await say({ type: 'idle', error: null })
+  await round()
+  expect((await screen.findByRole('alert')).textContent).toContain('不再執行這筆派工')
+  expect(reports()).toHaveLength(before)
+  expect(sent('dispatch_claim').at(-1)).toEqual({ held: [] })
+})
+
+test('a new attempt stops the chat of the one before, and starts its own', async () => {
+  const add = await running()
+  add(claimed({ attempts: 2 }))
+  await round()
+  // The old turn has not ended yet.
+  expect(sent('chat_open')).toHaveLength(1)
+  await say({ type: 'idle', error: null })
+  await settle()
+  const order = calls.map(([command]) => command).filter((c) => c === 'chat_open' || c === 'chat_interrupt')
+  expect(order).toEqual(['chat_open', 'chat_interrupt', 'chat_open'])
+  expect(sent('chat_interrupt')).toEqual([{ id: 1 }])
+  await round()
+  expect(sent('dispatch_report').at(-1)).toMatchObject({ attempt: 2 })
+  expect(sent('dispatch_claim').at(-1)).toEqual({ held: [40] })
+  expect(messages()).toHaveLength(2)
+})
+
+test('a report that fails is tried again in the next round', async () => {
+  await running()
+  const { dispatch_report } = answers
+  answers.dispatch_report = () => {
+    throw new Error('database is locked')
+  }
+  await say(READY, { type: 'idle', error: null })
+  await settle()
+  expect(reports()).toEqual(['working', 'rested'])
+  expect(sent('chat_interrupt')).toEqual([])
+  answers.dispatch_report = dispatch_report!
+  await round()
+  expect(reports()).toEqual(['working', 'rested', 'rested'])
+  expect(sent('dispatch_claim').at(-1)).toEqual({ held: [40] })
+})
+
+test('the reports of a run go out one after the other, and the last state wins', async () => {
+  queue(claimed())
+  const { dispatch_report } = answers
+  const answer: (() => void)[] = []
+  answers.dispatch_report = (args) => new Promise((resolve) => answer.push(() => resolve(dispatch_report!(args))))
+  render(<App />)
+  await settle()
+  await say(READY, QUESTION)
+  await say({ type: 'answered', id: 'q' }, { type: 'idle', error: null })
+  await round()
+  expect(reports()).toEqual(['working'])
+  await act(async () => answer[0]!())
+  await settle()
+  expect(reports()).toEqual(['working', 'rested'])
+})
+
+test('a run that fails while its agent goes on is stopped', async () => {
+  await running()
+  await say(READY, { type: 'problem', error: 'not allowed' })
+  await settle()
+  expect(reports()).toEqual(['working', 'failed: not allowed'])
+  expect(sent('chat_interrupt')).toEqual([{ id: 1 }])
+})
+
+/** The task tab beside the chat of its run. */
+const openRunning = async (more: object = {}) => {
+  answers.project_tasks = () => [taskWith(claimed())]
+  await running(more)
+  await openProject('one')
+  await click(/^任務/)
+  await userEvent.click(listedRow())
+}
+
+test('stopping interrupts the chat and fails the run, also after two clicks', async () => {
+  await openRunning()
+  await userEvent.dblClick(dispatchPart().getByRole('button', { name: '停止' }))
+  await round()
+  expect(sent('chat_interrupt')).toEqual([{ id: 1 }])
+  expect(reports()).toEqual(['working', 'failed: stopped'])
+  expect(dispatchPart().queryByRole('button', { name: '停止' })).toBeNull()
+})
+
+test('stopping a run that waits only reports it', async () => {
+  await openRunning()
+  await say(READY, { type: 'idle', error: null })
+  await userEvent.click(dispatchPart().getByRole('button', { name: '停止' }))
+  await round()
+  expect(sent('chat_interrupt')).toEqual([])
+  expect(reports()).toEqual(['working', 'rested', 'failed: stopped'])
+})
+
+test('stopping the turn in the chat fails the run, too', async () => {
+  await running()
+  await openProject('one')
+  await say(READY)
+  await click('停止')
+  await round()
+  expect(sent('chat_interrupt')).toEqual([{ id: 1 }])
+  expect(reports()).toEqual(['working', 'failed: stopped'])
+})
+
+test('the chat of a run can be brought to the front', async () => {
+  await openRunning()
+  const log = () => screen.queryByRole('log')
+  expect(log()).toBeNull()
+  await userEvent.click(dispatchPart().getByRole('button', { name: '開啟對話' }))
+  expect(log()).toBeTruthy()
+  expect(sent('chat_open')).toHaveLength(1)
+})
+
+test('a run of another window or of a later attempt cannot be stopped here', async () => {
+  await openRunning({ attempts: 2 })
+  expect(dispatchPart().queryByRole('button', { name: '停止' })).toBeNull()
 })

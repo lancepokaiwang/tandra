@@ -44,9 +44,7 @@ const neverRan = (d: Dispatch) => d.kind === 'work' && d.status === 'cancelled' 
 
 /** The codes are translated. Other reasons are in the words of the tool or the core. */
 function reasonText(reason: string, t: Texts): string {
-  if (reason === 'stopped' || reason === 'closed' || reason === 'done_before_start') {
-    return t.reasons[reason]
-  }
+  if (Object.hasOwn(t.reasons, reason)) return t.reasons[reason as keyof Texts['reasons']]
   const to = reason.startsWith('handed_to:') ? reason.slice('handed_to:'.length) : ''
   return Object.hasOwn(t.agents, to) ? t.handedTo(t.agents[to as Agent]) : reason
 }

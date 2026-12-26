@@ -40,6 +40,7 @@ const en = {
     stopped: 'It was stopped.',
     closed: 'The chat was closed.',
     done_before_start: 'The task was done before it could start.',
+    no_folder: 'The folder of the project was not found.',
   },
   handedTo: (agent: string) => `The task was handed to ${agent}.`,
   dispatchActs: {
@@ -345,6 +346,8 @@ const en = {
     outside: () => 'This path is outside the project folder.',
     not_found: () => 'This file or folder was not found.',
     unknown_project: () => 'This project is no longer registered.',
+    dispatch_lost: () =>
+      'This chat no longer runs the dispatch, which has ended or started again elsewhere. It was stopped so that two agents do not work on the same task.',
     duplicate_project: () => 'This folder is already a project.',
     store: (detail: string) => `The records could not be read or saved: ${detail}`,
     git: (detail: string) => `git reported a problem: ${detail}`,
@@ -405,6 +408,7 @@ const zhTW: Texts = {
     stopped: '已停止。',
     closed: '聊天已關閉。',
     done_before_start: '任務在開始前就已經完成。',
+    no_folder: '找不到專案的資料夾。',
   },
   handedTo: (agent) => `任務已交接給 ${agent}。`,
   dispatchActs: {
@@ -684,6 +688,7 @@ const zhTW: Texts = {
     outside: () => '這個路徑在專案資料夾之外。',
     not_found: () => '找不到這個檔案或資料夾。',
     unknown_project: () => '這個專案已經不在清單裡。',
+    dispatch_lost: () => '這個對話不再執行這筆派工，因為派工已經結束，或已在別處重新開始。為了避免兩個 AI 做同一個任務，這個對話已停止。',
     duplicate_project: () => '這個資料夾已經是專案了。',
     store: (detail) => `無法讀寫紀錄：${detail}`,
     git: (detail) => `git 回報問題：${detail}`,

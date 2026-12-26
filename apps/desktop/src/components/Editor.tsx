@@ -10,6 +10,7 @@ import {
 } from 'react'
 import type { Local } from '../agents'
 import {
+  type Claimed,
   copyText,
   type Project,
   type Subscription,
@@ -33,6 +34,8 @@ type Props = {
   onChange: (change: (panes: Panes) => Panes) => void
   refresh: number
   tasks: Task[] | undefined
+  /** The dispatches that this window runs in the project. */
+  runs: Claimed[]
   chats: Chats
   /** Starts a new chat. */
   onChat: (tool: Subscription) => void
@@ -240,7 +243,7 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
     const copy: MenuItem = { label: t.copy, icon: 'copy', disabled: !text, run: () => copyText(text) }
     openMenu(e, [copy, ...itemsOf(project, item, pathItems)])
   }
-  const chat = (tool: Subscription, resume: string | null) => (
+  const chat = (tool: Subscription, resume: string | null, quiet?: boolean) => (
     <ChatView
       project={project}
       chats={props.chats}
@@ -248,6 +251,7 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
       tool={tool}
       resume={resume}
       visible={visible}
+      quiet={quiet}
       // Next to the chat, which then stays in sight.
       onOpenFile={(path) =>
         props.onChange((p) => panes.openBeside(p, props.tab.key, { type: 'file', path, preview: true }))
@@ -280,8 +284,10 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
       break
     case 'task': {
       const task = tasks?.find((task) => task.id === item.id)
+      const latest = task?.latest_dispatch
+      const here = props.runs.some((run) => run.id === latest?.id && run.attempts === latest.attempts)
       view = task && (
-        <TaskView task={task} tasks={tasks!} onHandOver={props.onHandOver} onAct={props.onAct} />
+        <TaskView task={task} tasks={tasks!} here={here} onHandOver={props.onHandOver} onAct={props.onAct} />
       )
       break
     }
@@ -293,7 +299,7 @@ const Content = (props: Props & { tab: Tab; visible: boolean }) => {
       )
       break
     case 'chat':
-      view = chat(item.tool, null)
+      view = chat(item.tool, null, item.quiet)
   }
   return (
     <div className="content" role="tabpanel" hidden={!visible} onContextMenu={menu}>

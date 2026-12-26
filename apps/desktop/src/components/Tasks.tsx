@@ -55,6 +55,8 @@ const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
 export function TaskView(props: {
   task: Task
   tasks: Task[]
+  /** Whether this window runs its dispatch. */
+  here: boolean
   onHandOver: (task: Task, to: Subscription) => void
   onAct: (task: Task, act: DispatchAct) => void
 }) {
@@ -96,8 +98,7 @@ export function TaskView(props: {
       <DispatchView
         task={task}
         tasks={props.tasks}
-        // No chat of this window runs a dispatch yet.
-        here={false}
+        here={props.here}
         onAct={(act) => props.onAct(task, act)}
       />
       {handoff && (
