@@ -17,6 +17,8 @@ export function FileView(props: {
   projectId: number
   path: string
   refresh: number
+  /** Whether the folder of the project is missing. Then nothing is read. */
+  missing: boolean
   /** Whether to start with the preview, where there is one. */
   preview?: boolean
   /** Opens another file, for links. */
@@ -24,13 +26,18 @@ export function FileView(props: {
 }) {
   const t = useTexts()
   const [rendered, setRendered] = useState(props.preview ?? false)
-  const { value, error } = useLoaded(props.path, props.refresh, () =>
-    readFile(props.projectId, props.path),
+  const { value, error } = useLoaded(
+    props.path,
+    props.refresh,
+    () => readFile(props.projectId, props.path),
+    0,
+    props.missing,
   )
   return (
     <Frame
       title={props.path}
       error={error}
+      waiting={props.missing && !value}
       action={
         value?.kind === 'text' &&
         RENDERED.test(props.path) && (
@@ -50,19 +57,39 @@ export function FileView(props: {
   )
 }
 
-export function DiffView(props: { projectId: number; change: FileChange; refresh: number }) {
+export function DiffView(props: {
+  projectId: number
+  change: FileChange
+  refresh: number
+  missing: boolean
+}) {
   const { path, old_path } = props.change
-  const { value, error } = useLoaded(`${old_path ?? ''}\0${path}`, props.refresh, () =>
-    readDiff(props.projectId, props.change),
+  const { value, error } = useLoaded(
+    `${old_path ?? ''}\0${path}`,
+    props.refresh,
+    () => readDiff(props.projectId, props.change),
+    0,
+    props.missing,
   )
   return (
-    <Frame title={old_path ? `${old_path} → ${path}` : path} error={error}>
+    <Frame
+      title={old_path ? `${old_path} → ${path}` : path}
+      error={error}
+      waiting={props.missing && !value}
+    >
       {value && <DiffContent text={value.text} truncated={value.truncated} />}
     </Frame>
   )
 }
 
-function Frame(props: { title: string; error: unknown; action?: ReactNode; children: ReactNode }) {
+function Frame(props: {
+  title: string
+  error: unknown
+  /** Whether there is nothing to show until the folder is back. */
+  waiting: boolean
+  action?: ReactNode
+  children: ReactNode
+}) {
   const t = useTexts()
   return (
     <>
@@ -71,6 +98,7 @@ function Frame(props: { title: string; error: unknown; action?: ReactNode; child
         <span className="name">{props.title}</span>
         {props.action}
       </h3>
+      {props.waiting && props.error === undefined && <p className="hint">{t.missingFolder}</p>}
       {props.error !== undefined && (
         <p role="alert" className="error">
           {describeError(props.error, t)}
@@ -106,6 +134,7 @@ function FileContent({ preview, name }: { preview: Preview; name: string }) {
 
 function Rendered(props: {
   projectId: number
+  missing: boolean
   path: string
   text: string
   truncated: boolean
@@ -123,7 +152,13 @@ function Rendered(props: {
   return (
     <>
       {props.truncated && <p className="notice">{t.truncated}</p>}
-      <MarkdownPage projectId={projectId} path={path} text={text} onOpen={props.onOpen} />
+      <MarkdownPage
+        projectId={projectId}
+        missing={props.missing}
+        path={path}
+        text={text}
+        onOpen={props.onOpen}
+      />
     </>
   )
 }
@@ -131,6 +166,7 @@ function Rendered(props: {
 /** Markdown with links that open files of the project, or the browser. */
 export function MarkdownPage(props: {
   projectId: number
+  missing: boolean
   /** The file that the text is from. Links in it start there. */
   path: string
   /** The folder of the project, if links may have the full path. */
@@ -138,7 +174,7 @@ export function MarkdownPage(props: {
   text: string
   onOpen: (path: string) => void
 }) {
-  const { projectId, path, root, text } = props
+  const { projectId, missing, path, root, text } = props
   const follow = (e: MouseEvent) => {
     let link = (e.target as Element).closest('a')?.getAttribute('href')
     if (!link) return
@@ -161,16 +197,19 @@ export function MarkdownPage(props: {
       onClick={follow}
       onAuxClick={(e) => e.button === 1 && follow(e)}
     >
-      <Markdown projectId={projectId} path={path} text={text} />
+      <Markdown projectId={projectId} missing={missing} path={path} text={text} />
     </article>
   )
 }
 
-const Markdown = memo((props: { projectId: number; path: string; text: string }) => {
-  const { projectId, path, text } = props
+type MarkdownProps = { projectId: number; missing: boolean; path: string; text: string }
+
+const Markdown = memo((props: MarkdownProps) => {
+  const { projectId, missing, path, text } = props
   const element = useRef<HTMLDivElement>(null)
   const html = useMemo(() => ({ __html: renderMarkdown(text) }), [text])
   useEffect(() => {
+    if (missing) return
     for (const image of element.current!.querySelectorAll<HTMLImageElement>('img[data-source]')) {
       readFile(projectId, resolveLink(path, image.dataset.source!)).then(
         (file) => {
@@ -182,7 +221,7 @@ const Markdown = memo((props: { projectId: number; path: string; text: string })
         () => {},
       )
     }
-  }, [projectId, path, html])
+  }, [projectId, missing, path, html])
   return <div ref={element} dangerouslySetInnerHTML={html} />
 })
 

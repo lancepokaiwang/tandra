@@ -302,7 +302,14 @@ const Message = memo((props: MessageProps) => {
   }
   if (item.role === 'user') return <p className="said">{item.text}</p>
   const page = (
-    <MarkdownPage projectId={project.id} path="" root={project.path} text={text} onOpen={props.onOpenFile} />
+    <MarkdownPage
+      projectId={project.id}
+      missing={!project.exists}
+      path=""
+      root={project.path}
+      text={text}
+      onOpen={props.onOpenFile}
+    />
   )
   if (item.role === 'agent') return page
   return (
