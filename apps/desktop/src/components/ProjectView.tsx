@@ -38,7 +38,7 @@ import { EMPTY, forget, keep, keyOf, open, openBehind, type Panes, show as front
 import { addTaskChat, readTaskChats } from '../taskChats'
 import { needOf } from '../tasks'
 import { guessLink } from '../tree'
-import { BROWSE_WIDTH, PREVIEW_MIN, type Settings, useSettings } from '../settings'
+import { BROWSE_WIDTH, PREVIEW_MIN, type Settings, useSettings, withMode } from '../settings'
 import { Changes } from './Changes'
 import { Conversations, DeleteDialog } from './Conversations'
 import { AutoDispatchSwitch, type DispatchAct, isActive, isUnstarted } from './Dispatch'
@@ -122,6 +122,11 @@ export function ProjectView(props: {
         choose: (tool, chosen) =>
           latest.current.onSettings({
             chatDefaults: { ...latest.current.settings.chatDefaults, [tool]: chosen },
+          }),
+        mode: (conversation) => latest.current.settings.chatModes[conversation],
+        keepMode: (conversation, mode) =>
+          latest.current.onSettings({
+            chatModes: withMode(latest.current.settings.chatModes, conversation, mode),
           }),
       }),
   )

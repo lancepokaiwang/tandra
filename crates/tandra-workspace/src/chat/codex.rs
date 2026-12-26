@@ -133,7 +133,7 @@ impl Codex {
         match id {
             INITIALIZE => {
                 out.write.push(json!({"method": "initialized"}));
-                // An earlier conversation keeps the settings it had.
+                // Codex itself decides what an earlier conversation starts with.
                 out.write.push(match &self.resume {
                     Some(id) => {
                         json!({"id": THREAD, "method": "thread/resume", "params": {"threadId": id}})
