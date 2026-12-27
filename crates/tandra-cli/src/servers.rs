@@ -29,7 +29,7 @@ pub enum Tool {
 impl Tool {
     pub const ALL: [Tool; 3] = [Tool::Claude, Tool::Codex, Tool::Antigravity];
 
-    fn file(self, home: &Path) -> PathBuf {
+    pub(crate) fn file(self, home: &Path) -> PathBuf {
         match self {
             Tool::Claude => home.join(".claude.json"),
             Tool::Codex => home.join(".codex").join("config.toml"),
@@ -222,7 +222,7 @@ fn entries(path: &Path) -> Result<Map<String, Value>> {
     }
 }
 
-fn text_of(path: &Path) -> Result<Option<String>> {
+pub(crate) fn text_of(path: &Path) -> Result<Option<String>> {
     read(path).map_err(|e| Error::Io(e.to_string()))
 }
 
@@ -801,7 +801,7 @@ fn entry_in(path: &Path, text: &str, name: &str) -> Result<Option<Value>> {
 
 // ---- The switches of skills ----
 
-fn claude_settings(home: &Path) -> PathBuf {
+pub(crate) fn claude_settings(home: &Path) -> PathBuf {
     home.join(".claude").join("settings.json")
 }
 
@@ -944,7 +944,7 @@ pub fn apply(places: &Places, change: &Change, digest_shown: &str) -> Result<()>
 }
 
 /// Only for the user, because it can hold keys.
-fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

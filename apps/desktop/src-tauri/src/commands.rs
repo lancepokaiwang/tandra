@@ -477,7 +477,7 @@ pub fn chat_close(app: State<App>, id: u32) {
     app.chats.close(id);
 }
 
-fn to_recycle_bin(path: &Path) -> Result<()> {
+pub fn to_recycle_bin(path: &Path) -> Result<()> {
     #[allow(unused_mut)]
     let mut bin = trash::TrashContext::default();
     // The other way asks for permission to control the Finder.

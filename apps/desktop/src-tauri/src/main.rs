@@ -108,6 +108,8 @@ fn main() {
             commands::terminal_close,
             setup::setup_plan,
             setup::setup_apply,
+            setup::extensions,
+            setup::skill_delete,
             dispatch::dispatch_claim,
             dispatch::dispatch_report,
             dispatch::dispatch_link,

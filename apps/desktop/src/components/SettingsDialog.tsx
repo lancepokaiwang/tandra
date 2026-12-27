@@ -8,6 +8,7 @@ import { chime } from '../sound'
 import type { Updates } from '../updates'
 import { Accounts, GitHubAccount } from './Accounts'
 import { TAB_ICONS, tabNames } from './BrowseTabs'
+import { Extensions } from './Extensions'
 import { Icon, type IconName } from './Icon'
 import { placeNames } from './ProjectList'
 import { Records } from './Records'
@@ -24,11 +25,12 @@ const PALETTE_SWATCH: Record<Palette, { bg: string; dot: string }> = {
   coffee: { bg: '#3a2a1c', dot: '#d9ab76' },
 }
 
-type Page = 'general' | 'looks' | 'accounts' | 'records' | 'notices' | 'terminal' | 'updates'
+type Page = 'general' | 'looks' | 'accounts' | 'extensions' | 'records' | 'notices' | 'terminal' | 'updates'
 const ICONS: Record<Page, IconName> = {
   general: 'settings',
   looks: 'palette',
   accounts: 'plug',
+  extensions: 'spark',
   records: 'task',
   notices: 'bell',
   terminal: 'shell',
@@ -107,6 +109,7 @@ export function SettingsDialog(props: {
     general: t.general,
     looks: t.looks,
     accounts: t.aiAccounts,
+    extensions: t.ext.title,
     records: t.records,
     notices: t.notifications,
     terminal: t.programs.shell,
@@ -132,7 +135,8 @@ export function SettingsDialog(props: {
       ref={dialog}
       className="settings wide"
       aria-labelledby="settings-title"
-      onClose={props.onClose}
+      // React also tells of the dialogs inside.
+      onClose={(e) => e.target === e.currentTarget && props.onClose()}
       // The dialog fills its own box, so only the area around it is the target.
       onClick={(e) => e.target === e.currentTarget && close()}
     >
@@ -337,6 +341,9 @@ export function SettingsDialog(props: {
               <Accounts />
               <p className="hint">{t.githubHint}</p>
               <GitHubAccount />
+            </Section>
+            <Section id="extensions" now={current} title={titles.extensions}>
+              <Extensions />
             </Section>
             <Section id="records" now={current} title={titles.records}>
               <Records projects={props.projects} />

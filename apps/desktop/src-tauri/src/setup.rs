@@ -1,13 +1,15 @@
 //! Connects the agents to the shared records. The work is that of `tandra
 //! setup`, so that the window and the command line never write different things.
+//! MCP servers and skills are the work of the same program.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
-use crate::commands::{App, CommandError, Result, in_background};
+use crate::commands::{App, CommandError, Result, in_background, to_recycle_bin};
 
 fn failed(e: impl ToString) -> CommandError {
     CommandError { code: "setup", detail: e.to_string() }
@@ -23,22 +25,85 @@ fn find(data_dir: Option<PathBuf>, exe: Option<PathBuf>) -> Option<PathBuf> {
     folders.into_iter().flatten().find(complete).map(|dir| dir.join(name("tandra")))
 }
 
-fn run(project: Option<&Path>, args: &[&str], language: &str) -> Result<Vec<u8>> {
+fn program() -> Result<Command> {
     let program = find(tandra_core::default_data_dir().ok(), std::env::current_exe().ok())
         .ok_or(CommandError { code: "setup_missing", detail: String::new() })?;
+    #[allow(unused_mut)]
     let mut command = Command::new(program);
-    command.args(["--lang", language, "setup"]).args(project).args(args).stdin(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    Ok(command)
+}
+
+fn run(project: Option<&Path>, args: &[&str], language: &str) -> Result<Vec<u8>> {
+    let mut command = program()?;
+    command.args(["--lang", language, "setup"]).args(project).args(args).stdin(Stdio::null());
     let out = command.output().map_err(failed)?;
     if !out.status.success() {
         return Err(failed(String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(out.stdout)
+}
+
+/// The codes that the program gives, as the window knows them.
+fn extension_code(code: &str) -> &'static str {
+    match code {
+        "malformed" => "ext_malformed",
+        "changed" => "ext_changed",
+        "name" => "ext_name",
+        "exists" => "ext_exists",
+        "not_found" => "ext_not_found",
+        "managed" => "ext_managed",
+        "hidden" => "ext_hidden",
+        "empty" => "ext_empty",
+        "not_github" => "ext_not_github",
+        "git" => "ext_git",
+        "too_big" => "ext_too_big",
+        _ => "ext_io",
+    }
+}
+
+fn ask(request: &Value) -> Result<Value> {
+    let failed = |detail: String| CommandError { code: "ext_io", detail };
+    let mut command = program()?;
+    command.arg("extensions").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|e| failed(e.to_string()))?;
+    // The input ends when it is dropped.
+    if let Some(mut input) = child.stdin.take() {
+        input.write_all(request.to_string().as_bytes()).map_err(|e| failed(e.to_string()))?;
+    }
+    let out = child.wait_with_output().map_err(|e| failed(e.to_string()))?;
+    if out.status.success() {
+        return serde_json::from_slice(&out.stdout).map_err(|e| failed(e.to_string()));
+    }
+    let text = String::from_utf8_lossy(&out.stderr);
+    let error: Value = serde_json::from_str(text.trim()).unwrap_or_default();
+    let Some(code) = error["code"].as_str() else { return Err(failed(text.trim().to_owned())) };
+    let detail = error["detail"].as_str().unwrap_or_default().to_owned();
+    Err(CommandError { code: extension_code(code), detail })
+}
+
+/// Reads and changes MCP servers and skills. What is asked is in the program.
+#[tauri::command]
+pub async fn extensions(request: Value) -> Result<Value> {
+    in_background(move || ask(&request)).await
+}
+
+/// Moves a skill to the recycle bin.
+#[tauri::command]
+pub async fn skill_delete(place: String, id: String) -> Result<()> {
+    in_background(move || {
+        let about = |what: &str| json!({ "do": what, "place": place, "id": id });
+        if let Some(path) = ask(&about("skill_remove"))?["trash"].as_str() {
+            to_recycle_bin(Path::new(path))?;
+        }
+        ask(&about("skill_forget")).map(drop)
+    })
+    .await
 }
 
 fn root(handle: &AppHandle, project_id: Option<i64>) -> Result<Option<PathBuf>> {

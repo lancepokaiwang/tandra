@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use tandra_cli::i18n::{Lang, Msg, detect_lang, t};
+use tandra_cli::servers::Places;
 use tandra_cli::setup::{
     SetupError, apply, describe, digest, plan_missing, plan_setup, preview, reformats,
 };
@@ -29,6 +30,9 @@ enum Command {
     #[command(subcommand)]
     Task(TaskCommand),
     Setup(SetupArgs),
+    /// For the window: a request in JSON comes in, and the answer goes out.
+    #[command(hide = true)]
+    Extensions,
 }
 
 #[derive(Subcommand)]
@@ -160,6 +164,9 @@ fn open_store(lang: Lang) -> Result<Store, Error> {
 /// Errors come back already translated.
 fn run(command: Command, lang: Lang) -> Result<(), String> {
     let failed = |e: Error| t(lang, Msg::Failed(&e));
+    if matches!(command, Command::Extensions) {
+        return extensions();
+    }
     if let Command::Setup(args) = &command {
         return if args.json || args.apply.is_some() {
             quiet_setup(args, lang)
@@ -173,7 +180,7 @@ fn run(command: Command, lang: Lang) -> Result<(), String> {
     };
     let here = || resolve(Path::new("."));
     match command {
-        Command::Setup(_) => unreachable!("handled above"),
+        Command::Setup(_) | Command::Extensions => unreachable!("handled above"),
         Command::Project(ProjectCommand::Add { path, name }) => {
             let path = absolute(&path).map_err(failed)?;
             let shown = path.to_string_lossy();
@@ -220,6 +227,21 @@ fn run(command: Command, lang: Lang) -> Result<(), String> {
             println!("{}", t(lang, Msg::TaskUpdated(task.id)));
         }
     }
+    Ok(())
+}
+
+/// Errors are a code, which the window translates, and the details.
+fn extensions() -> Result<(), String> {
+    let failed = |code: &str, detail: String| {
+        serde_json::json!({ "code": code, "detail": detail }).to_string()
+    };
+    let io = |e: &dyn std::fmt::Display| failed("io", e.to_string());
+    let request = serde_json::from_reader(std::io::stdin().lock()).map_err(|e| io(&e))?;
+    let home = std::env::home_dir().ok_or_else(|| failed("io", "no home folder".into()))?;
+    let data = tandra_core::default_data_dir().map_err(|e| io(&e))?;
+    let answer = tandra_cli::extensions::answer(&Places { home, data }, request)
+        .map_err(|e| failed(e.code(), e.to_string()))?;
+    println!("{answer}");
     Ok(())
 }
 

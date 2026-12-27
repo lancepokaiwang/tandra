@@ -2390,7 +2390,7 @@ header h2 {
 .settings.wide {
   width: min(760px, 94vw);
 }
-.settings.wide .settings-body {
+.settings.wide > .settings-body {
   grid-template-rows: auto minmax(0, 1fr);
   height: min(620px, 84vh);
   padding-bottom: 0;
@@ -5080,6 +5080,162 @@ progress::-webkit-progress-value {
   display: flex;
   gap: calc(8 * var(--u));
   justify-content: flex-end;
+}
+
+.extensions {
+  display: grid;
+  gap: calc(10 * var(--u));
+}
+.extensions > :is(p, ul) {
+  margin: 0;
+}
+.extensions > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(10 * var(--u));
+  margin-top: calc(10 * var(--u));
+}
+.extensions h4 {
+  margin: 0;
+  font-size: calc(14 * var(--f));
+}
+.extensions ul {
+  display: grid;
+  gap: calc(8 * var(--u));
+  padding: 0;
+  list-style: none;
+}
+.extensions .account {
+  min-width: 0;
+  padding: calc(8 * var(--u)) calc(12 * var(--u));
+}
+.extensions .opens {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: calc(8 * var(--u));
+  min-width: 0;
+  padding: calc(4 * var(--u));
+  font-weight: 600;
+  text-align: left;
+}
+.extensions .opens > svg {
+  flex: none;
+  transition: rotate 160ms;
+}
+.extensions .opens[aria-expanded='true'] > svg {
+  rotate: 90deg;
+}
+.extensions .opens > span {
+  min-width: 0;
+}
+.extensions .opens small {
+  display: block;
+  overflow: hidden;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.extensions .has {
+  display: flex;
+  flex: none;
+  gap: calc(8 * var(--u));
+}
+.extensions .has > span {
+  display: grid;
+  padding: calc(4 * var(--u));
+  border: 1px solid transparent;
+  border-radius: calc(7 * var(--r));
+}
+.extensions .has .on {
+  border-color: var(--green);
+}
+.extensions .has .off {
+  border: 1px dashed var(--muted);
+}
+.extensions .has .off > *,
+.extensions .has .none > * {
+  opacity: 0.35;
+  filter: grayscale(1);
+}
+.extensions .opened {
+  padding: calc(6 * var(--u)) calc(4 * var(--u)) calc(4 * var(--u));
+  overflow-wrap: anywhere;
+}
+.extensions .opened p {
+  margin: calc(4 * var(--u)) 0;
+}
+.extensions .opened ul {
+  margin: 0;
+}
+.extensions .opened .setting {
+  flex-wrap: wrap;
+}
+.extensions .opened .setting > span {
+  flex: 1;
+}
+.extensions > details {
+  margin-top: calc(10 * var(--u));
+}
+.extensions > details li small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.extensions dialog {
+  width: min(560px, 94vw);
+}
+fieldset.field {
+  gap: calc(8 * var(--u));
+  padding: 0;
+  border: 0;
+}
+fieldset.field > label {
+  display: flex;
+  align-items: center;
+  gap: calc(8 * var(--u));
+}
+fieldset.field input {
+  flex: none;
+  width: auto;
+}
+fieldset.found {
+  max-height: 220px;
+  overflow: auto;
+}
+fieldset.found small {
+  display: block;
+}
+.field textarea.code,
+.new-skill pre {
+  font-family: var(--mono);
+  font-size: calc(12 * var(--f));
+}
+.new-skill {
+  display: grid;
+  gap: calc(10 * var(--u));
+}
+.new-skill form {
+  display: grid;
+  gap: calc(10 * var(--u));
+}
+.new-skill > button,
+.new-skill form > button {
+  justify-self: start;
+}
+.new-skill p {
+  margin: 0;
+}
+.new-skill pre {
+  max-height: 220px;
+  margin: 0;
+  padding: calc(8 * var(--u)) calc(10 * var(--u));
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: calc(8 * var(--r));
+  background: var(--raised);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* The colours glide when the theme changes. */
