@@ -1045,6 +1045,9 @@ main {
 .lane li + li {
   margin-top: calc(8 * var(--u));
 }
+.lane ul:empty {
+  display: none;
+}
 .lane .empty {
   padding: calc(6 * var(--u)) 0 calc(10 * var(--u));
 }
@@ -1311,7 +1314,7 @@ header h2 {
 }
 .browse .tabs button {
   gap: calc(4 * var(--u));
-  padding: calc(5 * var(--u));
+  padding: calc(6 * var(--u)) calc(8 * var(--u));
 }
 .browse .tabs {
   position: relative;
@@ -1442,6 +1445,9 @@ header h2 {
   color: var(--muted);
   text-align: center;
   animation: enter var(--slow) var(--ease);
+}
+.nothing button {
+  color: var(--text);
 }
 .nothing > span {
   display: grid;
@@ -1913,6 +1919,8 @@ header h2 {
 }
 .blank {
   margin: auto;
+  padding: calc(8 * var(--u)) calc(14 * var(--u));
+  text-align: center;
   display: grid;
   justify-items: center;
   gap: calc(12 * var(--u));
@@ -2402,6 +2410,8 @@ header h2 {
   scale: 1.12;
 }
 .pages {
+  /* The unseen radio buttons are placed in it, and must not make the dialog scroll. */
+  position: relative;
   overflow-y: auto;
   margin-right: calc(-20 * var(--u));
   padding: 2px calc(20 * var(--u)) calc(22 * var(--u)) calc(4 * var(--u));
@@ -4707,10 +4717,10 @@ progress::-webkit-progress-value {
 }
 .schedules header {
   display: flex;
-  gap: calc(14 * var(--u));
+  gap: calc(10 * var(--u));
   align-items: center;
   justify-content: space-between;
-  margin-bottom: calc(14 * var(--u));
+  margin-bottom: calc(18 * var(--u));
 }
 .schedules header button {
   display: flex;
