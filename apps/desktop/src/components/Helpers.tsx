@@ -80,8 +80,8 @@ export function Activity(props: {
         <div className="helpers">
           <p className="team">
             {t.helpers}
-            {/* How much of the work is behind them. */}
-            <progress value={over.length} max={chat.helpers.length} aria-label={t.helpersOver(over.length)} />
+            {/* How much of the work is behind them, while there is some left. */}
+            {now.length > 0 && <progress value={over.length} max={chat.helpers.length} aria-label={t.helpersOver(over.length)} />}
             {over.length > 0 && (
               <button className="ghost" aria-expanded={all} onClick={() => setAll(!all)}>
                 <Icon name="chevron" size={11} />

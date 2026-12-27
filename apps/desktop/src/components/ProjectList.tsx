@@ -72,7 +72,8 @@ export function ProjectList(props: {
   const stateOf = (id: number) => {
     const state = props.agents.find((agent) => agent.project_id === id)?.state
     if (props.needy.includes(id)) return 'waiting'
-    return state === 'idle' && !props.news.includes(id) ? undefined : state
+    if (state && state !== 'idle') return state
+    return props.news.includes(id) ? 'idle' : undefined
   }
   const current = (id: Place) =>
     id === props.selected ? ({ 'aria-current': 'page', 'data-current': '' } as const) : {}

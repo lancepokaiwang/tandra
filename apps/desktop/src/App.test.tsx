@@ -2167,6 +2167,7 @@ test('a chat shows that it works, and what runs beside it', async () => {
   await say({ type: 'inside', id: 'h', events: [{ type: 'text', id: 'x', role: 'agent', text: 'inside text', append: false }] })
   await say({ type: 'idle', error: null })
   // The answer is there, but something still goes on.
+  expect(screen.getByRole('progressbar', { name: '已結束（0）' })).toBeTruthy()
   expect(screen.getByText('背景還有 1 項在執行')).toBeTruthy()
   expect(screen.getByRole('tab', { selected: true }).textContent).toContain('執行中')
   expect(screen.queryByText('inside text')).toBeNull()
@@ -2179,6 +2180,8 @@ test('a chat shows that it works, and what runs beside it', async () => {
   expect(screen.queryByText('inside text')).toBeNull()
   await say({ ...HELPER, title: null, state: 'done' })
   expect(screen.queryByText(/在執行/)).toBeNull()
+  // There is nothing left to wait for.
+  expect(screen.queryByRole('progressbar', { name: '已結束（1）' })).toBeNull()
   // One that is over can still be looked at.
   await click('已結束（1）')
   await click(/Look around/)

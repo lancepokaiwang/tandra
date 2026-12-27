@@ -175,6 +175,9 @@ export function App() {
     const now = { local, agents }
     const news = known.current ? newsOf(known.current, now) : []
     known.current = now
+    // The records of the tools do not know each chat, or not yet.
+    const over = news.filter((one) => one.kind !== 'waiting' && (one.project_id !== selected || !document.hasFocus()))
+    if (over.length > 0) setNews((ids) => [...new Set([...ids, ...over.map((one) => one.project_id)])])
     announce(news)
   }, [local, agents, sessions.value])
   /** The dispatches that had a chat in this window, which says itself what it needs. */

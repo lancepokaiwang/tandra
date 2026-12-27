@@ -232,6 +232,19 @@ test('a chat that is over tells the user who is elsewhere', async () => {
   expect(sidebar().getByRole('button', { name: '通知' })).toBeTruthy()
 })
 
+test('a project shows that its chat is over until the user looks, also if no record knows it', async () => {
+  await newChat()
+  await userEvent.type(await composer(), 'go{Enter}')
+  say({ type: 'working' })
+  await openProject('two')
+  const one = () => sidebar().getByRole('button', { name: /^one/ }).textContent
+  expect(one()).toContain('執行中')
+  say(IDLE)
+  await waitFor(() => expect(one()).toContain('已停下'))
+  await openProject('one')
+  await waitFor(() => expect(one()).not.toContain('已停下'))
+})
+
 test('a notification without words of the agent says what has happened', async () => {
   await newChat()
   await userEvent.type(await composer(), 'go{Enter}')
