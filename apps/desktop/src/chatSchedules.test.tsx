@@ -102,6 +102,9 @@ test('an open chat gets it, and shows it as what it is', async () => {
   due({ chat: 'id-1', rule: { kind: 'once', at: '2020-01-01T00:00' } })
   await waitFor(() => expect(backend.sent('chat_send')).toHaveLength(1))
   expect(backend.sent('chat_open')).toHaveLength(1)
+  // It is not over before it has arrived.
+  expect(saved()).toHaveLength(1)
+  backend.say({ type: 'working' }, { type: 'text', id: 'x', role: 'agent', text: 'ok', append: false })
   expect((await within(screen.getByRole('log')).findByText('look again')).parentElement!.textContent).toContain('定時訊息')
   // Nothing of it is left to do.
   expect(saved()).toEqual([])
@@ -122,7 +125,46 @@ test('a conversation that runs in a terminal is left alone', async () => {
   expect(saved()).toMatchObject([{ on: false, missed: expect.any(String) }])
 })
 
+test('a list that cannot be read deletes nothing', async () => {
+  backend.answers.project_conversations = () => [{ tool: 'codex', conversations: [], error: 'locked' }]
+  render(<App />)
+  await openProject('one')
+  due()
+  expect((await screen.findByRole('alert')).textContent).toContain('Look')
+  expect(saved()).toMatchObject([{ on: true, missed: expect.any(String) }])
+})
+
+test('one that was not delivered before Tandra was closed is shown as skipped', async () => {
+  plan({ on: false, next: null, last: '2026-12-27T10:00:00.000Z', rule: { kind: 'once', at: '2026-12-27T10:00' } })
+  render(<App />)
+  await click('排程')
+  expect((await screen.findByText('Look')).closest('li')!.textContent).toContain('略過')
+})
+
+test('trying a message does not cancel its time', async () => {
+  backend.answers.project_conversations = () => [{ tool: 'codex', conversations: [past], error: null }]
+  plan({ next: '2099-01-01T09:00:00.000Z', rule: { kind: 'once', at: '2099-01-01T09:00' } })
+  render(<App />)
+  await click('排程')
+  await click('立即執行')
+  await waitFor(() => expect(backend.sent('chat_send')).toHaveLength(1))
+  backend.say({ type: 'ready', conversation: 'id-9', model: null }, { type: 'working' }, { type: 'text', id: 'x', role: 'agent', text: 'ok', append: false })
+  expect(saved()).toMatchObject([{ on: true, next: '2099-01-01T09:00:00.000Z' }])
+})
+
+test('a schedule leads to its conversation', async () => {
+  backend.answers.project_conversations = () => [{ tool: 'codex', conversations: [past], error: null }]
+  plan({ next: '2099-01-01T09:00:00.000Z', chatTitle: 'Fix the login' })
+  render(<App />)
+  await click('排程')
+  expect((await screen.findByText('Look')).closest('li')!.textContent).toContain('Fix the login')
+  await click('開啟「Fix the login」')
+  await composer()
+  expect(backend.sent('chat_open')).toMatchObject([{ resume: 'id-9' }])
+})
+
 test('a schedule ends with its conversation', async () => {
+  backend.answers.project_conversations = () => [{ tool: 'codex', conversations: [], error: null }]
   render(<App />)
   await openProject('one')
   due()

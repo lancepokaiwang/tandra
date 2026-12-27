@@ -4139,6 +4139,17 @@ progress::-webkit-progress-value {
 .schedule.off > :is(div, svg) {
   opacity: 0.6;
 }
+.schedule .chat-link {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  max-width: 220px;
+}
+.schedule .chat-link span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .schedule .missed {
   color: var(--amber);
 }

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { fromPlan, nextRun, type Schedule } from './schedules'
-import { askToSchedule, spoken, timerIn, timerText } from './timers'
+import { askToSchedule, isOver, spoken, timerIn, timerText } from './timers'
 
 const NOW = new Date(2026, 11, 27, 15, 2, 20)
 const PLACE = { project: 1, tool: 'codex', chat: 'c' } as const
@@ -42,4 +42,14 @@ test('what the user has typed after /schedule can be read again', () => {
   expect(text).toContain('schedule_message')
   expect(spoken(text)).toBe('/schedule every day at 9')
   expect(spoken('hello')).toBe('hello')
+})
+
+test('a timer of a tool that comes once is over after its time', () => {
+  const over = (cron: string, once = true) => isOver({ id: 'x', message: '', cron, once }, NOW)
+  expect(over('1 15 27 12 *')).toBe(true)
+  expect(over('30 15 27 12 *')).toBe(false)
+  // Next year.
+  expect(over('0 9 2 1 *')).toBe(false)
+  expect(over('1 15 27 12 *', false)).toBe(false)
+  expect(over('*/5 * * * *')).toBe(false)
 })

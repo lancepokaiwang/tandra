@@ -10,7 +10,7 @@ import {
 } from 'react'
 import { type Answer, type Ask, type Plan, type Project, type Subscription, type Task } from '../api'
 import { split } from '../attachments'
-import { canPersist, type Chats, type Helper, isPersistent, type Item, isWorking, type Offer, PERSISTENT, START } from '../chats'
+import { canPersist, type Chats, type Helper, isPersistent, type Item, isWorking, type Offer, PERSISTENT, START, titleOf } from '../chats'
 import { describeError, useTexts } from '../i18n'
 import { fromPlan, useAllSchedules } from '../schedules'
 import { groupSteps } from '../steps'
@@ -309,7 +309,7 @@ export function ChatView(props: {
       {scheduling && schedules && chat.conversation !== null && (
         <ScheduleDialog
           schedule={undefined}
-          place={{ project: props.project.id, tool, chat: chat.conversation }}
+          place={{ project: props.project.id, tool, chat: chat.conversation, chatTitle: titleOf(chat) }}
           projects={[props.project]}
           onSave={schedules.save}
           onClose={() => setScheduling(false)}

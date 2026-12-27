@@ -461,6 +461,7 @@ export function App() {
                         select(one.project)
                         run(one, false)
                       }}
+                      onOpen={({ project, tool, chat }) => openTarget(project, { open: { tool, id: chat! } })}
                     />
                   )}
                   {projects && selected === 'report' && <Report projects={projects} />}

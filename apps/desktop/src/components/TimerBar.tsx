@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { ChatState } from '../chats'
 import { useTexts } from '../i18n'
 import { type Schedule, useAllSchedules } from '../schedules'
+import { isOver } from '../timers'
 import { Icon } from './Icon'
 import { describe, moment } from './SchedulesPage'
 
@@ -11,7 +12,8 @@ export function TimerBar({ chat, name }: { chat: ChatState; name: string }) {
   const schedules = useAllSchedules()
   const [open, setOpen] = useState(false)
   const ours = schedules?.all.filter((one) => one.chat === chat.conversation && (one.on || one.missed)) ?? []
-  const count = ours.length + chat.ownTimers.length
+  const own = chat.ownTimers.filter((one) => !isOver(one, new Date()))
+  const count = ours.length + own.length
   if (chat.conversation === null || count === 0) return null
   const next = ours.flatMap((one) => one.next ?? []).sort()[0]
   const when = (one: Schedule) =>
@@ -45,7 +47,7 @@ export function TimerBar({ chat, name }: { chat: ChatState; name: string }) {
               </button>
             </div>
           ))}
-          {chat.ownTimers.map((one) => (
+          {own.map((one) => (
             <div key={one.id} className="goal-bar">
               <Icon name="clock" size={14} />
               <strong className="name" title={one.message}>

@@ -19,6 +19,8 @@ const opened = async (may = false, tool: 'codex' | 'claude' = 'codex') => {
   })
   const done: unknown[] = []
   const past = { is: false }
+  const settled: string[] = []
+  const gone = new Set<string>()
   const chats = new Chats(1, {
     chosen: () => ({}),
     choose: () => {},
@@ -31,6 +33,8 @@ const opened = async (may = false, tool: 'codex' | 'claude' = 'codex') => {
       return !past.is
     },
     unschedule: (...all) => void done.push(all),
+    timerSent: (id, ok) => void settled.push(`${id} ${ok}`),
+    hasTimer: (id) => !gone.has(id),
   })
   chats.open('k', tool, null)
   const say = (...all: ChatEvent[]) => {
@@ -46,7 +50,7 @@ const opened = async (may = false, tool: 'codex' | 'claude' = 'codex') => {
     chats.submit('k')
   }
   say(READY)
-  return { chats, done, past, say, sent, type, state: () => chats.state('k')! }
+  return { chats, done, past, settled, gone, say, sent, type, state: () => chats.state('k')! }
 }
 
 test('the user allows it once, and then it happens by itself', async () => {
@@ -135,6 +139,8 @@ test('what the user has stopped does not hold up the next time', async () => {
   expect((await sent()).map(({ text }) => text)).toEqual(['go', TEXT])
   // The words of the user still wait for the user.
   expect(state().queue.map(({ text }) => text)).toEqual(['mine'])
+  // This turn was not stopped, so the user hears of its end.
+  expect(state()).toMatchObject({ stopped: false, rested: true })
 })
 
 test('a tool that has ended is started again', async () => {
@@ -152,4 +158,97 @@ test('the timers of the tool itself end with it', async () => {
   expect(state().ownTimers).toEqual([{ id: 'y', ...plan }])
   say({ type: 'closed', error: null })
   expect(state().ownTimers).toEqual([])
+})
+
+test('one that comes in the turn of another does not wait for the user', async () => {
+  const { chats, say, sent, type } = await opened()
+  type('go')
+  say(WORKS)
+  type('mine')
+  chats.interrupt('k')
+  say(REST)
+  chats.remind('k', TEXT)
+  say(WORKS)
+  chats.remind('k', OTHER)
+  say(REST)
+  expect((await sent()).map(({ text }) => text)).toEqual(['go', TEXT, OTHER])
+  // Nor after a failure, when nobody may be there.
+  const other = await opened()
+  other.type('go')
+  other.say(WORKS)
+  other.chats.remind('k', TEXT)
+  other.say({ type: 'idle', error: 'no quota' })
+  expect((await other.sent()).map(({ text }) => text)).toEqual(['go', TEXT])
+})
+
+test('it is known whether a message has arrived', async () => {
+  const { chats, say, settled } = await opened()
+  chats.remind('k', TEXT)
+  expect(settled).toEqual([])
+  say(WORKS, { type: 'text', id: 'x', role: 'agent', text: 'ok', append: false }, REST)
+  expect(settled).toEqual(['a true'])
+  for (const end of [{ type: 'unsent' }, { type: 'closed', error: 'gone' }] as ChatEvent[]) {
+    const other = await opened()
+    other.chats.remind('k', TEXT)
+    other.say(end)
+    expect(other.settled).toEqual(['a false'])
+  }
+  const closed = await opened()
+  closed.chats.remind('k', TEXT)
+  closed.chats.remind('k', OTHER)
+  await closed.chats.close('k')
+  expect(closed.settled.toSorted()).toEqual(['a false', 'b false'])
+})
+
+test('one that was cancelled does not go out of the queue', async () => {
+  const { chats, gone, say, sent, type } = await opened()
+  type('go')
+  say(WORKS)
+  chats.remind('k', TEXT)
+  gone.add('a')
+  say(REST)
+  expect(await sent()).toHaveLength(1)
+  expect(chats.state('k')!.queue).toEqual([])
+})
+
+test('/schedule needs no permission in a rest either, and only for its turn', async () => {
+  const { done, say, type, state } = await opened()
+  type('go')
+  say(WORKS, { type: 'resting', until: null })
+  type('/schedule look')
+  say(PLANS, REST)
+  expect(done).toHaveLength(1)
+  // The agent can begin one by itself.
+  say(WORKS, PLANS)
+  expect(done).toHaveLength(1)
+  expect(state().plans).toHaveLength(1)
+})
+
+test('a permission counts for all chats that wait for it', async () => {
+  const { chats, done, say, state } = await opened()
+  say(WORKS, PLANS)
+  chats.grantPlans()
+  expect(done).toEqual([['codex', 'c', PLAN]])
+  expect(state().plans).toEqual([])
+})
+
+test('an offer still waits for the user after a timer', async () => {
+  const { chats, state } = await opened()
+  const offer = { to: 'claude' as const, tasks: [] }
+  chats.offer('k', offer)
+  chats.remind('k', TEXT)
+  expect(state().offer).toEqual(offer)
+  chats.send('k', 'mine')
+  expect(state().offer).toBeNull()
+})
+
+test('a tool that is started again does not send late what was due before', async () => {
+  const { chats, say, settled, state, type } = await opened()
+  type('go')
+  say(WORKS)
+  chats.remind('k', TEXT)
+  type('mine')
+  chats.reopen('k')
+  expect(state().queue.map(({ text }) => text)).toEqual(['mine'])
+  expect(settled).toEqual(['a false'])
 })

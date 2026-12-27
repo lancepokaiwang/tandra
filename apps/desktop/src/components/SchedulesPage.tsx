@@ -31,6 +31,8 @@ export function SchedulesPage(props: {
   projects: Project[]
   refresh: number
   onRun: (schedule: Schedule) => void
+  /** Shows the conversation that it is for. */
+  onOpen: (schedule: Schedule) => void
 }) {
   const t = useTexts()
   const { schedules, projects } = props
@@ -60,7 +62,6 @@ export function SchedulesPage(props: {
                 <strong>{one.title}</strong>
                 <p>
                   {describe(one.rule, t)} · {project ? (project.general ? t.generalChats : project.name) : t.missingFolder}
-                  {one.chat && ` · ${t.toChat}`}
                 </p>
                 <small>
                   {one.next && t.nextTime(moment(one.next, t))}
@@ -68,6 +69,18 @@ export function SchedulesPage(props: {
                   {one.missed && <span className="missed"> · {t.missedTime(moment(one.missed, t))}</span>}
                 </small>
               </div>
+              {one.chat && (
+                <button
+                  className="chat-link"
+                  disabled={!project?.exists}
+                  aria-label={t.openItsChat(one.chatTitle ?? one.title)}
+                  title={t.openItsChat(one.chatTitle ?? one.title)}
+                  onClick={() => props.onOpen(one)}
+                >
+                  <Icon name="chat" size={14} />
+                  <span>{one.chatTitle ?? t.toChat}</span>
+                </button>
+              )}
               <button disabled={!project?.exists} onClick={() => props.onRun(one)}>
                 {t.runNow}
               </button>
@@ -138,7 +151,7 @@ export function SchedulesPage(props: {
 export function ScheduleDialog(props: {
   schedule: Schedule | undefined
   /** The conversation for a new one. */
-  place?: { project: number; tool: Subscription; chat: string }
+  place?: { project: number; tool: Subscription; chat: string; chatTitle?: string }
   projects: Project[]
   onSave: (schedule: Schedule) => void
   onClose: () => void
@@ -177,7 +190,7 @@ export function ScheduleDialog(props: {
       prompt: prompt.trim(),
       project,
       tool,
-      ...(chat !== undefined && { chat }),
+      ...(chat !== undefined && { chat, chatTitle: old?.chatTitle ?? place?.chatTitle }),
       rule,
       on,
       next: null,

@@ -50,6 +50,10 @@ impl ScheduleMessageParams {
         } else if let Some(at) = self.at {
             let time =
                 local(&at).ok_or("at must be a local time without a zone: YYYY-MM-DDTHH:MM")?;
+            // The window would drop it, and the agent would never hear of that.
+            if let Some(now) = now().filter(|now| time <= *now) {
+                return Err(format!("that time has already passed: it is {now} here now"));
+            }
             json!({"kind": "at", "time": time})
         } else if let Some(minutes) = self.every_minutes {
             if !(5..=YEAR).contains(&minutes) {
@@ -76,6 +80,21 @@ impl ScheduleMessageParams {
 fn new_id() -> String {
     let random = RandomState::new().build_hasher().finish();
     format!("{:08x}", random as u32)
+}
+
+/// The local time in the form of `local`, which sorts like the time itself.
+/// Without a known zone, nobody can say what has passed.
+fn now() -> Option<String> {
+    let zone = jiff::tz::TimeZone::try_system().ok()?;
+    let now = jiff::Timestamp::now().to_zoned_datetime(zone).datetime();
+    Some(format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}",
+        now.year(),
+        now.month(),
+        now.day(),
+        now.hour(),
+        now.minute()
+    ))
 }
 
 fn number(text: &str, length: usize) -> Option<u32> {

@@ -18,6 +18,8 @@ export type Schedule = {
   rule: Rule
   /** The conversation that it is for. Otherwise a new one begins each time. */
   chat?: string
+  /** What the user knows that conversation by. */
+  chatTitle?: string
   on: boolean
   /** ISO times. */
   next: string | null
@@ -78,7 +80,7 @@ function ruleOf(when: Plan['when'], now: Date): Rule | null {
 /** What an agent has planned, or nothing if that time will never come. */
 export function fromPlan(
   { id, message, when }: Plan,
-  place: { project: number; tool: Subscription; chat: string },
+  place: Pick<Schedule, 'project' | 'tool' | 'chat' | 'chatTitle'>,
   now: Date,
 ): Schedule | null {
   const rule = ruleOf(when, now)
@@ -140,6 +142,10 @@ function read(): Schedule[] {
   }
 }
 
+/** A message that was sent when Tandra was closed may never have arrived. */
+const afterStart = (all: Schedule[]) =>
+  all.map((one) => (one.chat && one.rule.kind === 'once' && !one.on && one.last && !one.missed ? { ...one, missed: one.last } : one))
+
 export type Schedules = {
   all: Schedule[]
   save: (schedule: Schedule) => void
@@ -150,6 +156,9 @@ export type Schedules = {
   removeFrom: (chat: string, id: string | null) => void
   /** Notes that this time was skipped after all. */
   miss: (id: string) => void
+  /** Its message has reached the agent, or has not. */
+  settle: (id: string, ok: boolean) => void
+  has: (id: string) => boolean
 }
 
 const Current = createContext<Schedules | null>(null)
@@ -164,7 +173,7 @@ type Runs = {
 }
 
 export function useSchedules(ready: boolean, runs: Runs): Schedules {
-  const [all, setAll] = useState(read)
+  const [all, setAll] = useState(() => afterStart(read()))
   const change = (next: Schedule[]) => {
     localStorage.setItem(KEY, JSON.stringify(next))
     setAll(next)
@@ -175,6 +184,7 @@ export function useSchedules(ready: boolean, runs: Runs): Schedules {
   const told = useRef(new Set<string>())
   useEffect(() => {
     if (!ready) return
+    change(afterStart(read()))
     const look = () => {
       const before = read()
       const { all, run, blocked } = due(before, new Date(), latest.current.canRun)
@@ -193,6 +203,8 @@ export function useSchedules(ready: boolean, runs: Runs): Schedules {
     const timer = setInterval(look, LOOK_MS)
     return () => clearInterval(timer)
   }, [ready])
+  const miss = (id: string) =>
+    change(read().map((one) => (one.id === id ? { ...one, missed: one.last ?? one.missed } : one)))
   return {
     all,
     save: (one) => {
@@ -203,6 +215,13 @@ export function useSchedules(ready: boolean, runs: Runs): Schedules {
     remove: (id) => change(read().filter((one) => one.id !== id)),
     forget: (project) => change(read().filter((one) => one.project !== project)),
     removeFrom: (chat, id) => change(read().filter((one) => one.chat !== chat || (id !== null && one.id !== id))),
-    miss: (id) => change(read().map((one) => (one.id === id ? { ...one, missed: one.last } : one))),
+    miss,
+    settle: (id, ok) => {
+      if (!ok) return miss(id)
+      // It can have been sent before its time, which then still comes.
+      const isDone = (one: Schedule) => one.id === id && one.rule.kind === 'once' && !one.on && !!(one.last || one.missed)
+      if (read().some(isDone)) change(read().filter((one) => !isDone(one)))
+    },
+    has: (id) => read().some((one) => one.id === id),
   }
 }

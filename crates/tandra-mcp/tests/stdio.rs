@@ -144,7 +144,15 @@ fn introduces_itself_with_instructions() {
     assert_eq!(result["serverInfo"]["name"], "tandra");
     // Codex may only look at the first 512 characters.
     let head: String = result["instructions"].as_str().unwrap().chars().take(512).collect();
-    for word in ["get_project_context", "in_progress", "done", "add_handoff", "project_path"] {
+    for word in [
+        "get_project_context",
+        "in_progress",
+        "done",
+        "add_handoff",
+        "project_path",
+        "dispatch_task",
+        "schedule_message in Tandra's chat window, not sleep, cron or automations.",
+    ] {
         assert!(head.contains(word), "{word}");
     }
 }
@@ -453,8 +461,8 @@ fn plans_messages_for_the_window() {
     for (given, when) in [
         (json!({ "in_minutes": 10 }), json!({ "kind": "in", "minutes": 10 })),
         (
-            json!({ "at": "2027-01-02 15:00:30" }),
-            json!({ "kind": "at", "time": "2027-01-02T15:00" }),
+            json!({ "at": "2099-01-02 15:00:30" }),
+            json!({ "kind": "at", "time": "2099-01-02T15:00" }),
         ),
         (json!({ "every_minutes": 5 }), json!({ "kind": "every", "minutes": 5 })),
         (
@@ -474,8 +482,9 @@ fn plans_messages_for_the_window() {
         (json!({ "in_minutes": 1, "every_minutes": 5 }), "exactly one"),
         (json!({ "in_minutes": 0 }), "in_minutes"),
         (json!({ "every_minutes": 4 }), "at least 5"),
-        (json!({ "at": "2027-01-02T15:00Z" }), "local time"),
-        (json!({ "at": "2027-13-02T15:00" }), "local time"),
+        (json!({ "at": "2099-01-02T15:00Z" }), "local time"),
+        (json!({ "at": "2099-13-02T15:00" }), "local time"),
+        (json!({ "at": "2020-01-02T15:00" }), "already passed"),
         (json!({ "days": [1] }), "days and time"),
         (json!({ "days": [7], "time": "09:00" }), "0 to 6"),
         (json!({ "days": [], "time": "09:00" }), "0 to 6"),

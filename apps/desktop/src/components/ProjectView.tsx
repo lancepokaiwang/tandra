@@ -30,11 +30,11 @@ import {
   type Task,
 } from '../api'
 import { ChatDrafts } from '../chatDrafts'
-import { Chats, goesOn, needsUser } from '../chats'
+import { Chats, goesOn, needsUser, titleOf } from '../chats'
 import { Drafts } from '../drafts'
 import type { Runner } from '../dispatch'
 import { useLoaded, useRefresh, useSlider } from '../hooks'
-import { useTexts } from '../i18n'
+import { describeError, useTexts } from '../i18n'
 import { openerIcon, openerName, useOpeners } from '../openers'
 import { EMPTY, forget, keep, keyOf, open, openBehind, type Panes, show as front, type Shown } from '../panes'
 import { readTabs, saveTabs } from '../tabs'
@@ -77,6 +77,7 @@ export type Target =
   | { conversation: Conversation }
   /** A message whose time has come. */
   | { remind: Schedule; behind: boolean }
+  | { open: { tool: Subscription; id: string } }
   | { begin: { tool: Subscription; message?: string; behind?: boolean } }
 
 /** What the user can see of a project. */
@@ -159,13 +160,19 @@ export function ProjectView(props: {
         maySchedule: () => latest.current.settings.selfSchedule,
         allowSchedules: () => latest.current.onSettings({ selfSchedule: true }),
         schedule: (tool, chat, plan) => {
-          const one = fromPlan(plan, { project: project.id, tool, chat }, new Date())
+          const chatTitle = titleOf(chats.state(chats.find(tool, chat) ?? ''))
+          const one = fromPlan(plan, { project: project.id, tool, chat, chatTitle }, new Date())
           if (one) latest.current.schedules.save(one)
           return one !== null
         },
         unschedule: (chat, id) => latest.current.schedules.removeFrom(chat, id),
+        timerSent: (id, ok) => latest.current.schedules.settle(id, ok),
+        hasTimer: (id) => latest.current.schedules.has(id),
       }, chatDrafts),
   )
+  useEffect(() => {
+    if (settings.selfSchedule) chats.grantPlans()
+  }, [chats, settings.selfSchedule])
   const working = useSyncExternalStore(chats.subscribe, chats.working)
   const [running, setRunning] = useState(0)
   /** Conversations that go on in a terminal: the tool and the id. */
@@ -461,8 +468,10 @@ export function ProjectView(props: {
     let key = chats.find(tool, id!)
     try {
       if (!key) {
-        const all = (await listConversations(project.id)).flatMap((group) => group.conversations)
-        const conversation = all.find((c) => c.tool === tool && c.id === id)
+        const group = (await listConversations(project.id)).find((one) => one.tool === tool)
+        const conversation = group?.conversations.find((c) => c.id === id)
+        // It may still be there when the list can be read again.
+        if (!conversation && group?.error !== null) throw group?.error
         if (!conversation) {
           schedules.removeFrom(id!, null)
           return onError(t.scheduleChatGone(title))
@@ -480,10 +489,9 @@ export function ProjectView(props: {
         if (!behind) setPanes((p) => open(p, item))
       } else if (!behind) bring(key)
       chats.remind(key, timerText(one))
-      if (one.rule.kind === 'once') schedules.remove(one.id)
     } catch (error) {
       schedules.miss(one.id)
-      onError(error)
+      onError(t.scheduleNotSent(title, error === undefined ? '' : describeError(error, t)))
     }
   }
   const chatsOfTask = (task: Task): ChatOfTask[] => {
@@ -543,6 +551,11 @@ export function ProjectView(props: {
     }
     if ('remind' in target) {
       remind(target.remind, target.behind)
+      return
+    }
+    if ('open' in target) {
+      setTab('conversations')
+      showConversation(target.open.tool, target.open.id)
       return
     }
     if ('agent' in target) {

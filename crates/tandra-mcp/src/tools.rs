@@ -279,12 +279,13 @@ impl Tandra {
 // Codex may only read the first 512 characters, so the text stays short.
 #[tool_handler(
     name = "tandra",
-    instructions = "Tandra shares tasks and handoffs between Claude Code, Codex and Antigravity. \
+    instructions = "Tandra shares tasks between Claude Code, Codex and Antigravity. \
 Pass your working folder as project_path in every call. \
 Before you start, call get_project_context. \
-When you start a task, set it to in_progress with update_task; set it to done when finished. \
-Before you stop or finish, call add_handoff with what is done and what comes next. \
-Use dispatch_task only when the user or the task asks you to."
+Set a task to in_progress with update_task when you start it, and to done when finished. \
+Before you stop, call add_handoff with what is done and what is next. \
+Use dispatch_task only when asked to. \
+For reminders and anything later or repeated, use schedule_message in Tandra's chat window, not sleep, cron or automations."
 )]
 impl ServerHandler for Tandra {}
 
