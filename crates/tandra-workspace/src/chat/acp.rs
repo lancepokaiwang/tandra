@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::{
     Answer, ChatEvent, Choice, Command, Grant, Kind, Named, OWN_SERVER, Out, Role, Setting,
-    ToolState, Translator, ask, dispatched, fields, join, shorten, string,
+    ToolState, Translator, ask, fields, for_window, join, shorten, string,
 };
 
 const INITIALIZE: u64 = 1;
@@ -128,7 +128,7 @@ impl Acp {
             }
             "tool_call" | "tool_call_update" => {
                 self.role = None;
-                self.dispatches(update, out);
+                self.tell(update, out);
                 self.remember(update);
                 self.show(tool(update), out);
                 return;
@@ -160,15 +160,16 @@ impl Acp {
         list.extend(event);
     }
 
-    /// Tells of work that was dispatched just now.
-    fn dispatches(&self, update: &Value, out: &mut Out) {
+    /// Tells what the window has to do now.
+    fn tell(&self, update: &Value, out: &mut Out) {
         let known = update["toolCallId"].as_str().and_then(|id| self.calls.get(id));
         let tool = own_tool(update).or_else(|| known.and_then(own_tool));
         let done = update["status"] == "completed" && self.session.is_some();
-        if done && tool == Some("dispatch_task") {
+        if let Some(tool) = tool.filter(|_| done) {
             let (texts, _) = content(update);
             let raw = update["rawOutput"].as_str();
-            out.events.extend(texts.iter().map(String::as_str).chain(raw).find_map(dispatched));
+            let mut texts = texts.iter().map(String::as_str).chain(raw);
+            out.events.extend(texts.find_map(|text| for_window(tool, text)));
         }
     }
 

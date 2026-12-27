@@ -1,13 +1,19 @@
-//! The eight tools. Everything here is read by agents, so it is in English.
+//! The ten tools. Everything here is read by agents, so it is in English.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tandra_core::{
     Agent, Error, NewDispatch, NewHandoff, Project, Review, Status, Store, TaskPatch,
 };
+
+use crate::schedule::ScheduleMessageParams;
+
+/// The server cannot see who has called it, so the agent has to know this.
+const IN_THE_WINDOW: &str = "Tandra's chat window does this now. The first time, it may ask the user, who can say no. If you are not in a chat window of Tandra, nothing has happened: tell the user so.";
 
 pub struct Tandra {
     store: Mutex<Store>,
@@ -126,6 +132,16 @@ struct ReviewDispatchParams {
     note: Option<String>,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+struct StopScheduledMessageParams {
+    /// Absolute path of the folder you are working in, as on the user's
+    /// computer. A path inside a sandbox or virtual machine does not work.
+    project_path: String,
+    /// The id that the scheduled message names. Leave out to stop all of this
+    /// conversation.
+    id: Option<String>,
+}
+
 #[tool_router]
 impl Tandra {
     pub fn new(store: Store) -> Self {
@@ -221,6 +237,27 @@ impl Tandra {
             note: p.note.unwrap_or_default(),
         };
         self.run(&p.project_path, |store, project| store.review_dispatch(project.id, review))
+    }
+
+    #[tool(
+        description = "Send yourself a message in this conversation later, once or again and again. Use this, and not a timer of your own, when the user wants something at a later time or repeatedly, like a reminder or a regular check: it still works after the conversation was closed. Only in a chat window of Tandra. Give exactly one of in_minutes, at, every_minutes, or days with time. Afterwards end your turn, and do not wait."
+    )]
+    fn schedule_message(&self, Parameters(p): Parameters<ScheduleMessageParams>) -> ToolResult {
+        let path = p.project_path.clone();
+        let plan = p.plan()?;
+        self.run(&path, |_, _| Ok(json!({ "schedule": plan, "note": IN_THE_WINDOW })))
+    }
+
+    #[tool(
+        description = "Stop messages that schedule_message has planned in this conversation. Call this when the user asks for it, or when a repeated one is no longer needed."
+    )]
+    fn stop_scheduled_message(
+        &self,
+        Parameters(p): Parameters<StopScheduledMessageParams>,
+    ) -> ToolResult {
+        self.run(&p.project_path, |_, _| {
+            Ok(json!({ "stop": { "id": p.id }, "note": IN_THE_WINDOW }))
+        })
     }
 
     /// Finds the project, runs `action` and returns its result as JSON text.

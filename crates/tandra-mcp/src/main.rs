@@ -1,6 +1,7 @@
 //! MCP server over stdio. Each agent starts its own process; all of them share
 //! one database. stdout carries protocol messages only, so errors go to stderr.
 
+mod schedule;
 mod tools;
 
 use rmcp::{ServiceExt, transport::stdio};

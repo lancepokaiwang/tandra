@@ -1624,3 +1624,75 @@ fn a_command_that_fails_does_not_end_a_turn_that_runs() {
     hear(&mut codex, ENDED);
     assert_eq!(hear(&mut codex, &failed).events, [ChatEvent::Idle { error: Some("busy".into()) }]);
 }
+
+/// What the events say of scheduled messages.
+fn planned_in(out: &Out) -> Vec<ChatEvent> {
+    let ours = |event: &&ChatEvent| {
+        matches!(
+            event,
+            ChatEvent::Schedule { .. } | ChatEvent::Unschedule { .. } | ChatEvent::Timer { .. }
+        )
+    };
+    out.events.iter().filter(ours).cloned().collect()
+}
+
+#[test]
+fn each_tool_tells_what_the_agent_has_scheduled() {
+    let plan = r#"{"schedule":{"message":"look","when":{"kind":"in","minutes":5}},"note":"n"}"#;
+    let when = json!({"kind": "in", "minutes": 5});
+    let scheduled = [ChatEvent::Schedule { message: "look".into(), when }];
+    let stopped = [ChatEvent::Unschedule { id: Some("a".into()) }];
+    for (tool, answer, expected) in [
+        ("schedule_message", plan, &scheduled[..]),
+        ("stop_scheduled_message", r#"{"stop":{"id":"a"}}"#, &stopped[..]),
+        ("list_tasks", plan, &[]),
+    ] {
+        let text = json!([{"type": "text", "text": answer}]);
+        for (server, status) in
+            [("tandra", "completed"), ("other", "completed"), ("tandra", "failed")]
+        {
+            let expected = if (server, status) == ("tandra", "completed") { expected } else { &[] };
+            let name = format!("mcp__{server}__{tool}");
+            let lines = [
+                json!({"type": "assistant", "message": {"id": "m", "content": [{"type": "tool_use", "id": "u", "name": name, "input": {}}]}}),
+                json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "u", "is_error": status == "failed", "content": text}]}}),
+            ];
+            let lines = lines.map(|line| line.to_string()).join("\n");
+            assert_eq!(planned_in(&hear(&mut claude::Claude::default(), &lines)), expected);
+
+            let mut codex = codex(None);
+            hear(&mut codex, THREAD);
+            let line = json!({"method": "item/completed", "params": {"threadId": "t", "item": {"type": "mcpToolCall", "id": "i", "server": server, "tool": tool, "status": status, "arguments": {}, "result": {"content": text}}}});
+            assert_eq!(planned_in(&hear(&mut codex, &line.to_string())), expected);
+
+            let mut acp = acp(None);
+            hear(&mut acp, r#"{"id":2,"result":{"sessionId":"s"}}"#);
+            let content = json!([{"type": "content", "content": text[0]}]);
+            let lines = [
+                json!({"method": "session/update", "params": {"update": {"sessionUpdate": "tool_call", "toolCallId": "c", "name": "call_mcp_tool", "status": "in_progress", "rawInput": {"ServerName": server, "ToolName": tool}}}}),
+                json!({"method": "session/update", "params": {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "c", "status": status, "content": content}}}),
+            ];
+            let lines = lines.map(|line| line.to_string()).join("\n");
+            assert_eq!(planned_in(&hear(&mut acp, &lines)), expected);
+        }
+    }
+}
+
+#[test]
+fn claude_tells_of_its_own_timers() {
+    let step = |name: &str, input: Value, error: bool, answer: &str| {
+        let call = json!({"type": "assistant", "message": {"id": "m", "content": [{"type": "tool_use", "id": "u", "name": name, "input": input}]}});
+        let result = json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "u", "is_error": error, "content": answer}]}});
+        planned_in(&hear(&mut claude::Claude::default(), &format!("{call}\n{result}")))
+    };
+    let input = json!({"cron": "2 15 27 12 *", "prompt": "look", "recurring": false});
+    let answer = "Scheduled one-shot task 160998a0 (2 15 27 12 *). Next run: Dec 27 3:02pm.";
+    let timer = ChatEvent::Timer {
+        id: "160998a0".into(),
+        plan: Some(OwnTimer { cron: "2 15 27 12 *".into(), message: "look".into(), once: true }),
+    };
+    assert_eq!(step("CronCreate", input.clone(), false, answer), [timer]);
+    assert_eq!(step("CronCreate", input, true, "no"), []);
+    let gone = ChatEvent::Timer { id: "160998a0".into(), plan: None };
+    assert_eq!(step("CronDelete", json!({"id": "160998a0"}), false, "Cancelled"), [gone]);
+}

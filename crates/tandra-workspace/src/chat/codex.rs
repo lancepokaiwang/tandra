@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use super::{
     Answer, ChatEvent, Choice, Command, Goal, GoalAction, GoalStatus, Grant, HelperKind, Kind,
-    Named, OWN_SERVER, Out, Question, Role, Setting, ToolState, Translator, ask, command,
-    dispatched, fields, join, news, output, plain, proposals, shorten, string,
+    Named, OWN_SERVER, Out, Question, Role, Setting, ToolState, Translator, ask, command, fields,
+    for_window, join, news, output, plain, proposals, shorten, string,
 };
 
 const INITIALIZE: u64 = 1;
@@ -591,11 +591,12 @@ impl Codex {
         if method == "item/completed"
             && item["type"] == "mcpToolCall"
             && item["server"] == OWN_SERVER
-            && item["tool"] == "dispatch_task"
             && item["status"] == "completed"
         {
             let texts = item["result"]["content"].as_array().into_iter().flatten();
-            out.events.extend(texts.filter_map(|t| t["text"].as_str()).find_map(dispatched));
+            let tool = item["tool"].as_str().unwrap_or_default();
+            let mut texts = texts.filter_map(|t| t["text"].as_str());
+            out.events.extend(texts.find_map(|text| for_window(tool, text)));
         }
         // Helpers can ask, too.
         if method == "serverRequest/resolved" {

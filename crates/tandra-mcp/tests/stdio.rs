@@ -99,7 +99,7 @@ fn data_dir_with_project() -> tempfile::TempDir {
 }
 
 #[test]
-fn lists_eight_tools() {
+fn lists_ten_tools() {
     let dir = data_dir_with_project();
     let mut s = Server::start(dir.path());
     let r = s.request("tools/list", json!({}));
@@ -116,6 +116,8 @@ fn lists_eight_tools() {
             "get_project_context",
             "list_tasks",
             "review_dispatch",
+            "schedule_message",
+            "stop_scheduled_message",
             "update_task"
         ]
     );
@@ -436,4 +438,53 @@ fn dispatch_errors_are_tool_errors() {
     fails(&mut s, "review_dispatch", early, "only a running review");
 
     assert!(s.request("tools/list", json!({}))["result"]["tools"].is_array());
+}
+
+#[test]
+fn plans_messages_for_the_window() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let plan = |when: Value| {
+        let mut all = json!({ "project_path": PROJECT, "message": " look again " });
+        all.as_object_mut().unwrap().extend(when.as_object().unwrap().clone());
+        all
+    };
+    for (given, when) in [
+        (json!({ "in_minutes": 10 }), json!({ "kind": "in", "minutes": 10 })),
+        (
+            json!({ "at": "2027-01-02 15:00:30" }),
+            json!({ "kind": "at", "time": "2027-01-02T15:00" }),
+        ),
+        (json!({ "every_minutes": 5 }), json!({ "kind": "every", "minutes": 5 })),
+        (
+            json!({ "days": [3, 1, 3], "time": "9:05" }),
+            json!({ "kind": "weekly", "days": [1, 3], "time": "09:05" }),
+        ),
+    ] {
+        let answer = s.ok("schedule_message", plan(given));
+        assert_eq!(answer["schedule"], json!({ "message": "look again", "when": when }));
+        assert!(answer["note"].as_str().unwrap().contains("chat window"));
+    }
+    for (wrong, expected) in [
+        (json!({}), "exactly one"),
+        (json!({ "in_minutes": 1, "every_minutes": 5 }), "exactly one"),
+        (json!({ "in_minutes": 0 }), "in_minutes"),
+        (json!({ "every_minutes": 4 }), "at least 5"),
+        (json!({ "at": "2027-01-02T15:00Z" }), "local time"),
+        (json!({ "at": "2027-13-02T15:00" }), "local time"),
+        (json!({ "days": [1] }), "days and time"),
+        (json!({ "days": [7], "time": "09:00" }), "0 to 6"),
+        (json!({ "days": [], "time": "09:00" }), "0 to 6"),
+        (json!({ "days": [1], "time": "24:00" }), "HH:MM"),
+        (json!({ "in_minutes": 1, "message": " " }), "message"),
+    ] {
+        let r = s.call("schedule_message", plan(wrong));
+        assert_eq!(r["result"]["isError"], true, "{r}");
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+    let one = s.ok("stop_scheduled_message", json!({ "project_path": PROJECT, "id": "a" }));
+    assert_eq!(one["stop"], json!({ "id": "a" }));
+    let all = s.ok("stop_scheduled_message", json!({ "project_path": PROJECT }));
+    assert_eq!(all["stop"], json!({ "id": null }));
 }

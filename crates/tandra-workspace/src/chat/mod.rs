@@ -79,6 +79,12 @@ pub enum ChatEvent {
     Closed { error: Option<String> },
     /// The agent, or a helper of it, has dispatched a task with Tandra.
     Dispatched { id: i64 },
+    /// The agent wants to be told something later. `when` is as our own server has checked it.
+    Schedule { message: String, when: Value },
+    /// It does not need that any more. `None` stands for all of the conversation.
+    Unschedule { id: Option<String> },
+    /// The tool has a timer of its own, which ends with it. `None` if it is gone.
+    Timer { id: String, plan: Option<OwnTimer> },
     /// Something that goes on beside the conversation. `None` leaves what was
     /// there.
     Helper {
@@ -95,6 +101,13 @@ pub enum ChatEvent {
     },
     /// What happens inside of a helper.
     Inside { id: String, events: Vec<ChatEvent> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OwnTimer {
+    pub cron: String,
+    pub message: String,
+    pub once: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -307,10 +320,29 @@ fn proposals(options: &Value) -> Vec<Proposal> {
 /// from the tool that asks, and never from a text that an agent can write.
 const OWN_SERVER: &str = "tandra";
 
-/// The id of the dispatch, from the answer of our `dispatch_task`.
-fn dispatched(answer: &str) -> Option<ChatEvent> {
+/// Whether the window has something to do after this tool of ours.
+fn concerns_window(tool: &str) -> bool {
+    matches!(tool, "dispatch_task" | "schedule_message" | "stop_scheduled_message")
+}
+
+/// What the window has to do, from the answer of a tool of ours.
+fn for_window(tool: &str, answer: &str) -> Option<ChatEvent> {
     let answer: Value = serde_json::from_str(answer).ok()?;
-    Some(ChatEvent::Dispatched { id: answer["id"].as_i64()? })
+    match tool {
+        "dispatch_task" => Some(ChatEvent::Dispatched { id: answer["id"].as_i64()? }),
+        "schedule_message" => {
+            let plan = &answer["schedule"];
+            Some(ChatEvent::Schedule {
+                message: string(&plan["message"])?,
+                when: Some(&plan["when"]).filter(|when| when.is_object())?.clone(),
+            })
+        }
+        "stop_scheduled_message" => {
+            let stop = answer["stop"].as_object()?;
+            Some(ChatEvent::Unschedule { id: stop.get("id").and_then(string) })
+        }
+        _ => None,
+    }
 }
 
 /// A question for a permission. What cannot be described cannot be allowed.

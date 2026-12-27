@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::{
-    Answer, ChatEvent, Choice, Command, Grant, HelperKind, Kind, Named, OWN_SERVER, Out,
-    PastHelper, Question, Role, Setting, ToolState, Translator, ask, command, dispatched, fields,
-    join, news, output, plain, proposals, shorten, string,
+    Answer, ChatEvent, Choice, Command, Grant, HelperKind, Kind, Named, OWN_SERVER, Out, OwnTimer,
+    PastHelper, Question, Role, Setting, ToolState, Translator, ask, command, concerns_window,
+    fields, for_window, join, news, output, plain, proposals, shorten, string,
 };
 
 #[derive(Default)]
@@ -41,8 +41,8 @@ pub struct Claude {
     listed: HashSet<String>,
     /// Those of them that the window knows and that still run.
     live: HashSet<String>,
-    /// Steps that dispatch a task, by their id.
-    dispatching: HashSet<String>,
+    /// Steps that the window has to know of, by their id: the tool, and what it was given.
+    noted: HashMap<String, (String, Value)>,
     /// What each step does, by its id.
     titles: HashMap<String, String>,
     /// Where the output of a command in the background goes.
@@ -201,21 +201,27 @@ impl Claude {
         }
     }
 
-    /// Tells of work that was dispatched. A helper does that for the agent.
-    fn dispatches(&mut self, message: &Value, out: &mut Out) {
+    /// Tells what the window has to do or to show. A helper does that for the agent.
+    fn tell(&mut self, message: &Value, out: &mut Out) {
         for block in message["message"]["content"].as_array().into_iter().flatten() {
-            if block["name"].as_str().and_then(own_tool) == Some("dispatch_task") {
-                self.dispatching.extend(string(&block["id"]));
+            let name = block["name"].as_str().unwrap_or_default();
+            let ours = own_tool(name).filter(|tool| concerns_window(tool));
+            let timer = matches!(name, "CronCreate" | "CronDelete").then_some(name);
+            if let (Some(tool), Some(id)) = (ours.or(timer), string(&block["id"])) {
+                self.noted.insert(id, (tool.into(), block["input"].clone()));
             }
-            let answered = block["tool_use_id"].as_str();
-            if !answered.is_some_and(|id| self.dispatching.remove(id)) || block["is_error"] == true
-            {
+            let answered = block["tool_use_id"].as_str().and_then(|id| self.noted.remove(id));
+            let Some((tool, input)) = answered.filter(|_| block["is_error"] != true) else {
                 continue;
-            }
+            };
             let texts = block["content"].as_array().into_iter().flatten();
             let texts = texts.filter_map(|part| part["text"].as_str());
             let mut answers = block["content"].as_str().into_iter().chain(texts);
-            out.events.extend(answers.find_map(dispatched));
+            out.events.extend(match tool.as_str() {
+                "CronCreate" => answers.find_map(|answer| timer_of(&input, answer)),
+                "CronDelete" => string(&input["id"]).map(|id| ChatEvent::Timer { id, plan: None }),
+                ours => answers.find_map(|answer| for_window(ours, answer)),
+            });
         }
     }
 
@@ -390,7 +396,7 @@ impl Translator for Claude {
     }
 
     fn line(&mut self, message: &Value, out: &mut Out) {
-        self.dispatches(message, out);
+        self.tell(message, out);
         if message["parent_tool_use_id"].is_string() {
             self.inside(message, out);
             return;
@@ -618,6 +624,18 @@ fn grants(request: &Value) -> Vec<Grant> {
 fn answered(id: &str, response: Value) -> Value {
     let response = json!({"subtype": "success", "request_id": id, "response": response});
     json!({"type": "control_response", "response": response})
+}
+
+/// The answer names the timer: "Scheduled one-shot task 160998a0 (…".
+fn timer_of(input: &Value, answer: &str) -> Option<ChatEvent> {
+    let is_id = |word: &&str| word.len() == 8 && word.bytes().all(|b| b.is_ascii_hexdigit());
+    let id = answer.split(|c: char| !c.is_ascii_alphanumeric()).find(is_id)?;
+    let plan = OwnTimer {
+        cron: string(&input["cron"])?,
+        message: string(&input["prompt"])?,
+        once: input["recurring"] == false,
+    };
+    Some(ChatEvent::Timer { id: id.into(), plan: Some(plan) })
 }
 
 /// The name that a tool of Tandra has there.
