@@ -232,6 +232,16 @@ test('a chat that is over tells the user who is elsewhere', async () => {
   expect(sidebar().getByRole('button', { name: '通知' })).toBeTruthy()
 })
 
+test('a notification of a failure says so before the words of the agent', async () => {
+  await newChat()
+  await userEvent.type(await composer(), 'go{Enter}')
+  say({ type: 'working' })
+  await openProject('two')
+  vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+  say({ type: 'text', id: 't', role: 'agent', text: 'I will run the tests.', append: false }, { type: 'idle', error: 'overloaded' })
+  await waitFor(() => expect(sent('notify')).toEqual([{ title: 'one · go', body: 'Codex 因為錯誤而停止\nI will run the tests.' }]))
+})
+
 test('a project shows that its chat is over until the user looks, also if no record knows it', async () => {
   await newChat()
   await userEvent.type(await composer(), 'go{Enter}')

@@ -456,6 +456,13 @@ test('it tells what it has said once the turn is over, and what it asks', async 
   const ask: ChatEvent & { type: 'ask' } = { type: 'ask', id: 'q', title: 'command', detail: 'cargo test', choices: ['allow'], always: [], questions: [], helper: null }
   say({ type: 'working' }, ask)
   expect(said()).toBe('cargo test')
+  // Not a mark of Markdown is taken from what the user allows.
+  const strict = await opened()
+  strict.say(IS_READY, { ...ask, detail: 'rm -rf src/**/*.snap  dist/**' })
+  expect(JSON.parse(strict.chats.now())[0].said).toBe('rm -rf src/**/*.snap dist/**')
+  const long = await opened()
+  long.say(IS_READY, { type: 'working' }, text(`${'做好了。'.repeat(100)}\n\n舊帳號也要刪掉嗎？`), REST)
+  expect(JSON.parse(long.chats.now())[0].said).toBe('舊帳號也要刪掉嗎？')
   const other = await opened()
   other.say(IS_READY, { ...ask, title: 'question', detail: '', questions: [{ id: 'a', text: 'A or B?', options: [], several: false, secret: false }] })
   expect(JSON.parse(other.chats.now())[0].said).toBe('A or B?')

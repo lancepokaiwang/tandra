@@ -208,7 +208,7 @@ export function Conversations(props: {
       (child) => (child.type === 'conversation' && stateOf(child.conversation) === 'waiting') || waits(child),
     )
   const query = wanted.trim().toLowerCase()
-  const leftOf = (node: Node) => progressOf(node, props.todos[node.key])
+  const leftOf = (node: Node) => progressOf(node, value?.[1] ?? [], props.todos[node.key])
   const found = [...tree.flatMap(within), ...(onlyOpen ? [] : stored.map(nodeOf))].filter(
     (node) =>
       (!onlyOpen || leftOf(node)) && `${nameOf(node)} ${node.conversation.title ?? ''}`.toLowerCase().includes(query),

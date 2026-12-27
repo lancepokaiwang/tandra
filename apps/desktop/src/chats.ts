@@ -28,7 +28,7 @@ import {
 } from './api'
 import type { Progress } from './progress'
 import { asksInText } from './question'
-import { plain, shortTitle } from './words'
+import { cut, lastPart, plain, shortTitle } from './words'
 import { askToSchedule, asksToSchedule, spoken, timerIn } from './timers'
 
 export type Item =
@@ -263,7 +263,10 @@ function lastWords(items: Item[]): string {
 function saidBy(state: ChatState): string | undefined {
   const [ask] = state.asks
   if (!ask && state.busy) return
-  return plain(ask ? ask.questions[0]?.text || ask.detail : lastWords(state.items)) || undefined
+  // A command must stay as it is, because the user decides about it.
+  if (ask) return cut(ask.questions[0]?.text || ask.detail) || undefined
+  const words = lastWords(state.items)
+  return (state.asking ? lastPart(words) : plain(words)) || undefined
 }
 
 /** Nothing if there is no list, or nothing is left of it. */

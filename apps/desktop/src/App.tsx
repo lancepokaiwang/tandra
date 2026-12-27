@@ -165,7 +165,9 @@ export function App() {
     for (const one of unseen) {
       const name = projects?.find((p) => p.id === one.project_id)?.name
       // The notice in the window is still there if the system shows none.
-      notify([name, one.title].filter(Boolean).join(' · ') || 'Tandra', one.text ?? noticeText(one, t)).catch(() => {})
+      const what = noticeText(one, t)
+      const body = one.kind === 'failed' ? [what, one.text].filter(Boolean).join('\n') : (one.text ?? what)
+      notify([name, one.title].filter(Boolean).join(' · ') || 'Tandra', body).catch(() => {})
     }
   }
   /** Undefined until the first list of agents is there. What was before is no news. */
