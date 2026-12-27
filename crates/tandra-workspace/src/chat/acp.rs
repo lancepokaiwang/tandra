@@ -6,8 +6,8 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, ChatEvent, Choice, Grant, Kind, Named, OWN_SERVER, Out, Role, Setting, ToolState,
-    Translator, ask, dispatched, fields, join, shorten, string,
+    Answer, ChatEvent, Choice, Command, Grant, Kind, Named, OWN_SERVER, Out, Role, Setting,
+    ToolState, Translator, ask, dispatched, fields, join, shorten, string,
 };
 
 const INITIALIZE: u64 = 1;
@@ -115,6 +115,15 @@ impl Acp {
             "agent_thought_chunk" => Role::Thought,
             "config_option_update" => {
                 self.settings(&update["configOptions"], out);
+                return;
+            }
+            "available_commands_update" => {
+                let all = update["availableCommands"].as_array().into_iter().flatten();
+                let command = |c: &Value| {
+                    Command::new(&c["name"], &c["description"], &c["input"]["hint"], false)
+                };
+                out.events
+                    .push(ChatEvent::Commands { commands: all.filter_map(command).collect() });
                 return;
             }
             "tool_call" | "tool_call_update" => {

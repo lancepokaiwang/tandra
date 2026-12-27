@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::{
-    Answer, ChatEvent, Choice, Grant, HelperKind, Kind, Named, OWN_SERVER, Out, PastHelper,
-    Question, Role, Setting, ToolState, Translator, ask, dispatched, fields, join, news, output,
-    plain, proposals, shorten, string,
+    Answer, ChatEvent, Choice, Command, Grant, HelperKind, Kind, Named, OWN_SERVER, Out,
+    PastHelper, Question, Role, Setting, ToolState, Translator, ask, dispatched, fields, join,
+    news, output, plain, proposals, shorten, string,
 };
 
 #[derive(Default)]
@@ -267,6 +267,7 @@ impl Claude {
         if let Some(models) = answer["models"].as_array() {
             self.models.clone_from(models);
             self.mode = string(&answer["current_permission_mode"]);
+            out.events.push(commands(&answer["commands"]));
             self.control(json!({"subtype": "get_settings"}), out);
         } else if answer["applied"].is_object() {
             let model = answer["applied"]["model"].as_str();
@@ -547,6 +548,16 @@ impl Translator for Claude {
         // Says what it has really become.
         self.control(json!({"subtype": "get_settings"}), out);
     }
+}
+
+fn commands(all: &Value) -> ChatEvent {
+    let all = all.as_array().into_iter().flatten().filter_map(|c| {
+        Command::new(&c["name"], &c["description"], &c["argumentHint"], c["builtin"] != true)
+    });
+    // Claude Code has it, but does not list it for other programs.
+    let mut commands = vec![Command::own("plan")];
+    commands.extend(all.filter(|command| command.name != "plan"));
+    ChatEvent::Commands { commands }
 }
 
 /// What `suggestions` would allow from then on. Empty if that is not to be

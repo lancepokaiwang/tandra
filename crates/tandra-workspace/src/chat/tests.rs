@@ -1134,3 +1134,77 @@ fn an_earlier_conversation_starts_with_its_mode_too() {
     let out = hear(&mut *claude, &claude_applied("b", "\"low\""));
     assert_eq!(requests(&out), ["set_permission_mode", "user"]);
 }
+
+/// The last list of commands: name, hint, and whether it is a skill.
+fn commands(out: &Out) -> Vec<(&str, Option<&str>, bool)> {
+    let lists = out.events.iter().filter_map(|event| match event {
+        ChatEvent::Commands { commands } => Some(commands),
+        _ => None,
+    });
+    let last = lists.last().expect("no commands");
+    last.iter().map(|c| (c.name.as_str(), c.hint.as_deref(), c.skill)).collect()
+}
+
+#[test]
+fn claude_lists_its_commands() {
+    let mut claude = claude::Claude::default();
+    let out = hear(
+        &mut claude,
+        r#"{"type":"control_response","response":{"response":{"models":[],"commands":[{"name":"compact","description":"Short","argumentHint":"<x>","builtin":true},{"name":"clear","builtin":true},{"name":"pdf:pdf","description":"Files","argumentHint":""}]}}}"#,
+    );
+    let expected =
+        [("plan", None, false), ("compact", Some("<x>"), false), ("pdf:pdf", None, true)];
+    assert_eq!(commands(&out), expected);
+}
+
+const SKILLS: &str = r#"{"id":"skills","result":{"data":[{"cwd":"/work","skills":[{"name":"pdf","description":"Long","shortDescription":"Short","path":"/s/pdf","enabled":true},{"name":"off","description":"","path":"/s/off","enabled":false}],"errors":[]}]}}"#;
+const PERSISTENT: &str = r#"{"id":"models","result":{"data":[{"model":"m","defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"persistent"}]},{"model":"n","defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]}}"#;
+const NO_PERSISTENT: &str = r#"{"id":"models","result":{"data":[{"model":"m","defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"}]}]}}"#;
+
+/// One that has said all that there is to choose.
+fn ready_codex(models: &str) -> codex::Codex {
+    let mut codex = codex(None);
+    hear(&mut codex, THREAD);
+    hear(&mut codex, models);
+    hear(&mut codex, SKILLS);
+    codex
+}
+
+#[test]
+fn codex_lists_its_commands_and_skills() {
+    let mut codex = codex(None);
+    let out = hear(&mut codex, THREAD);
+    let asked = json!({"id": "skills", "method": "skills/list", "params": {"cwds": ["/work"]}});
+    assert!(out.write.contains(&asked), "{:?}", out.write);
+    let own = [("goal", None, false), ("compact", None, false), ("review", None, false)];
+    let out = hear(&mut codex, SKILLS);
+    assert_eq!(commands(&out), [&own[..], &[("pdf", None, true)]].concat());
+    let out = hear(&mut codex, PERSISTENT);
+    assert!(commands(&out).contains(&("persistent", None, false)));
+}
+
+#[test]
+fn codex_reads_its_skills_again() {
+    let mut codex = ready_codex(NO_PERSISTENT);
+    let out = hear(&mut codex, r#"{"method":"skills/changed","params":{}}"#);
+    assert_eq!(out.write[0]["method"], "skills/list");
+}
+
+#[test]
+fn antigravity_lists_its_commands() {
+    let list = r#"{"method":"session/update","params":{"update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"goal","description":"Run","input":{"hint":"what"}},{"name":"clear","description":""}]}}}"#;
+    let session = r#"{"id":2,"result":{"sessionId":"s"}}"#;
+    for lines in [format!("{list}\n{session}"), format!("{session}\n{list}")] {
+        let out = hear(&mut acp(None), &lines);
+        assert_eq!(commands(&out), [("goal", Some("what"), false)]);
+    }
+}
+
+#[test]
+fn a_tool_without_commands_goes_on() {
+    let mut codex = codex(None);
+    hear(&mut codex, THREAD);
+    let out = hear(&mut codex, r#"{"id":"skills","error":{"message":"unknown method"}}"#);
+    assert_eq!(commands(&out).len(), 3);
+    assert_eq!(out.events.len(), 1);
+}

@@ -7,9 +7,9 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, ChatEvent, Choice, Grant, HelperKind, Kind, Named, OWN_SERVER, Out, Question, Role,
-    Setting, ToolState, Translator, ask, dispatched, fields, join, news, output, plain, proposals,
-    shorten, string,
+    Answer, ChatEvent, Choice, Command, Grant, HelperKind, Kind, Named, OWN_SERVER, Out, Question,
+    Role, Setting, ToolState, Translator, ask, dispatched, fields, join, news, output, plain,
+    proposals, shorten, string,
 };
 
 const INITIALIZE: u64 = 1;
@@ -21,6 +21,9 @@ const LOOK: &str = "look:";
 const READ: &str = "read";
 const ASK: &str = "ask";
 const AUTO: &str = "auto";
+
+/// The effort with which Codex works on by itself, and rests in between.
+const PERSISTENT: &str = "persistent";
 
 pub struct Codex {
     root: String,
@@ -52,6 +55,9 @@ pub struct Codex {
     commands: HashMap<String, (String, String)>,
     /// Those of them that go on after the turn.
     behind: HashSet<String>,
+    skills: Vec<Command>,
+    /// The files of the skills, by their names.
+    paths: HashMap<String, String>,
 }
 
 impl Codex {
@@ -76,6 +82,8 @@ impl Codex {
             unread: HashSet::new(),
             commands: HashMap::new(),
             behind: HashSet::new(),
+            skills: Vec::new(),
+            paths: HashMap::new(),
         }
     }
 
@@ -105,6 +113,38 @@ impl Codex {
             Setting::new("mode", Kind::Mode, self.mode.clone(), modes),
         ];
         ChatEvent::Settings { settings: settings.into_iter().flatten().collect() }
+    }
+
+    fn commands(&self) -> ChatEvent {
+        let mut commands = vec![Command::own("goal")];
+        if self.models.iter().any(can_persist) {
+            commands.push(Command::own(PERSISTENT));
+        }
+        commands.extend(["compact", "review"].map(Command::own));
+        commands.extend(self.skills.iter().cloned());
+        ChatEvent::Commands { commands }
+    }
+
+    fn list_skills(&self, out: &mut Out) {
+        let params = json!({"cwds": [self.root]});
+        out.write.push(json!({"id": "skills", "method": "skills/list", "params": params}));
+    }
+
+    /// Without an answer, the others can still be used.
+    fn keep_skills(&mut self, result: &Value) {
+        self.skills.clear();
+        self.paths.clear();
+        let folders = result["data"].as_array().into_iter().flatten();
+        let skills = folders.flat_map(|f| f["skills"].as_array().into_iter().flatten());
+        for skill in skills.filter(|skill| skill["enabled"] == true) {
+            let short = Some(&skill["shortDescription"]).filter(|text| text.is_string());
+            let description = short.unwrap_or(&skill["description"]);
+            let command = Command::new(&skill["name"], description, &Value::Null, true);
+            if let (Some(command), Some(path)) = (command, string(&skill["path"])) {
+                self.paths.insert(command.name.clone(), path);
+                self.skills.push(command);
+            }
+        }
     }
 
     fn begin(&mut self, turn: Option<String>, out: &mut Out) {
@@ -166,6 +206,7 @@ impl Codex {
                 for text in std::mem::take(&mut self.waiting) {
                     self.start_turn(&thread, &text, out);
                 }
+                self.list_skills(out);
             }
             _ => {
                 let turn = string(&result["turn"]["id"]);
@@ -405,6 +446,7 @@ impl Codex {
             return;
         }
         match method {
+            "skills/changed" => self.list_skills(out),
             "turn/started" => {
                 out.events.push(ChatEvent::Working);
                 self.begin(string(&params["turn"]["id"]), out);
@@ -459,12 +501,16 @@ impl Translator for Codex {
                     let items = turns.into_iter().flatten().filter_map(|t| t["items"].as_array());
                     let events = items.flatten().filter_map(|item| event(item, true)).collect();
                     out.events.push(ChatEvent::Inside { id: helper.into(), events });
+                } else if id == "skills" {
+                    self.keep_skills(&message["result"]);
+                    out.events.push(self.commands());
                 } else if id == "models" {
                     self.told = true;
                     let Some(models) = message["result"]["data"].as_array() else { return };
                     self.models.clone_from(models);
                     // Before anything was chosen, the model has its own.
                     self.effort = self.effort.take().or_else(|| self.default_effort());
+                    out.events.push(self.commands());
                     out.events.push(self.settings());
                 }
             }
@@ -588,6 +634,11 @@ impl Translator for Codex {
             "params": {"threadId": thread, "turnId": turn},
         }));
     }
+}
+
+fn can_persist(model: &Value) -> bool {
+    let efforts = model["supportedReasoningEfforts"].as_array().into_iter().flatten();
+    efforts.into_iter().any(|effort| effort["reasoningEffort"] == PERSISTENT)
 }
 
 fn accepted() -> Value {

@@ -40,6 +40,8 @@ pub enum ChatEvent {
     },
     /// What the user can choose for this conversation, all of it.
     Settings { settings: Vec<Setting> },
+    /// What the user can call with a slash, all of it.
+    Commands { commands: Vec<Command> },
     /// Something did not work, but the conversation goes on.
     Problem { error: String },
     /// More output of a tool that is running.
@@ -174,6 +176,31 @@ pub enum Kind {
     Effort,
     /// What the agent may do without asking.
     Mode,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Command {
+    /// Without the slash.
+    pub name: String,
+    pub description: Option<String>,
+    /// What can follow the name.
+    pub hint: Option<String>,
+    /// Comes from a skill or a plugin, and not from the tool itself.
+    pub skill: bool,
+}
+
+impl Command {
+    /// `None` for one that cannot be offered. After `clear`, the window would
+    /// still show what the agent has forgotten.
+    fn new(name: &Value, description: &Value, hint: &Value, skill: bool) -> Option<Self> {
+        let name = string(name).filter(|name| name != "clear")?;
+        Some(Self { name, description: string(description), hint: string(hint), skill })
+    }
+
+    /// The window knows how to describe it.
+    fn own(name: &str) -> Self {
+        Self { name: name.into(), description: None, hint: None, skill: false }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
