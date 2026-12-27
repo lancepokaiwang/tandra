@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import { type Go, GUIDE, type Part, topicsFor } from '../guide'
 import type { Language, Texts } from '../i18n'
 import { useTexts } from '../i18n'
@@ -13,10 +13,18 @@ const nameOf = (go: Go, t: Texts) =>
 /** A part of the help that was chosen somewhere else. A new object for each choice. */
 export type Wanted = { part: string }
 
+/** What the user looks at in the help. A search is instead of a topic. */
+export type HelpAt = { topic?: string; query: string }
+
 /** How everything works. The texts are in Tandra, so they are there without a network. */
 export function Guide(props: {
   language: Language
   wanted: Wanted | undefined
+  /** The wanted part is shown. */
+  onReached: () => void
+  /** It is kept outside, so that the user finds it again. */
+  at: HelpAt
+  onAt: (at: HelpAt) => void
   /** Whether there is a project to go to. */
   hasProject: boolean
   onGo: (go: Go) => void
@@ -24,26 +32,21 @@ export function Guide(props: {
 }) {
   const t = useTexts()
   const topics = GUIDE[props.language]
-  const { wanted } = props
+  const { wanted, onAt, onReached } = props
+  const { query } = props.at
   const topicOf = (part: string | undefined) => topics.find((topic) => topic.parts.some((one) => one.id === part))?.id
-  const [current, setCurrent] = useState(topicOf(wanted?.part) ?? topics[0]!.id)
-  const [query, setQuery] = useState('')
+  const current = props.at.topic ?? topics[0]!.id
   const page = useRef<HTMLElement>(null)
   useEffect(() => {
-    const topic = topicOf(wanted?.part)
-    if (!topic) return
-    setCurrent(topic)
-    setQuery('')
+    if (wanted) onAt({ topic: topicOf(wanted.part), query: '' })
   }, [wanted])
   // Once its topic is there.
-  const reached = useRef<Wanted>(undefined)
   useEffect(() => {
-    if (!wanted || reached.current === wanted) return
-    const part = page.current?.querySelector<HTMLElement>(`#help-${wanted.part}`)
-    if (!part) return
-    reached.current = wanted
+    const part = wanted && page.current?.querySelector<HTMLElement>(`#help-${wanted.part}`)
+    if (!part || query) return
     part.scrollIntoView({ block: 'center' })
     part.focus()
+    onReached()
   })
   const searching = query.trim() !== ''
   const shown = searching ? topicsFor(topics, query) : topics.filter((topic) => topic.id === current)
@@ -79,7 +82,7 @@ export function Guide(props: {
         aria-label={t.searchHelp}
         placeholder={t.searchHelp}
         value={query}
-        onChange={(e) => setQuery(e.target.value)}
+        onChange={(e) => onAt({ topic: current, query: e.target.value })}
       />
       <div className="guide-body">
         <nav aria-label={t.helpTopics}>
@@ -88,10 +91,7 @@ export function Guide(props: {
               key={id}
               className="ghost"
               aria-current={!searching && id === current ? 'true' : undefined}
-              onClick={() => {
-                setCurrent(id)
-                setQuery('')
-              }}
+              onClick={() => onAt({ topic: id, query: '' })}
             >
               <Icon name={icon} />
               {title}

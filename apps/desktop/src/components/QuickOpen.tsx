@@ -39,6 +39,8 @@ export function useQuickKeys(open: () => void, help: () => void) {
       const asksQuick = e.key.toLowerCase() === 'k' && wanted
       if (!(asksHelp || asksQuick) || e.shiftKey || e.altKey || e.defaultPrevented) return
       if ((e.target as Element).closest?.('.screen') || document.querySelector('dialog[open]')) return
+      // An open menu has the keys.
+      if (asksHelp && document.querySelector('[role=menu]')) return
       e.preventDefault()
       if (asksHelp) latest.current.help()
       else latest.current.open()

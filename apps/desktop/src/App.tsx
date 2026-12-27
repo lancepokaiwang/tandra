@@ -19,7 +19,7 @@ import {
 } from './api'
 import { ConfirmDialog, Dialog, type NewProject, NewProjectDialog } from './components/Dialogs'
 import { FirstSteps } from './components/FirstSteps'
-import { Guide, type Wanted } from './components/Guide'
+import { Guide, type HelpAt, type Wanted } from './components/Guide'
 import { Tour } from './components/Tour'
 import type { Go, SettingsPage } from './guide'
 import { MenuProvider } from './components/Menu'
@@ -100,6 +100,10 @@ export function App() {
   const [local, setLocal] = useState<Record<number, Local[]>>({})
   const agents = useMemo(() => merge(sessions.value ?? [], local), [sessions.value, local])
   const before = useRef<Now[]>([])
+  /** Where the user was when the tour began. */
+  const [touring, setTouring] = useState<{ from: Place }>()
+  /** The tour opens a project by itself, so that is no look at what is new there. */
+  const looked = touring ? null : selected
   const [news, setNews] = useState<number[]>([])
   useEffect(() => {
     const over = ended(before.current, agents).map((agent) => agent.project_id)
@@ -108,11 +112,11 @@ export function App() {
     if (unseen.length > 0) setNews((ids) => [...new Set([...ids, ...unseen])])
   }, [agents])
   useEffect(() => {
-    const seen = () => setNews((ids) => (ids.some((id) => id === selected) ? ids.filter((id) => id !== selected) : ids))
+    const seen = () => setNews((ids) => (ids.some((id) => id === looked) ? ids.filter((id) => id !== looked) : ids))
     seen()
     window.addEventListener('focus', seen)
     return () => window.removeEventListener('focus', seen)
-  }, [selected])
+  }, [looked])
   const load = useCallback(async () => {
     const asked = ++version.current
     try {
@@ -147,8 +151,8 @@ export function App() {
   const tellVisible = useCallback((id: number, now: string) => setVisible((all) => ({ ...all, [id]: now })), [])
   /** Whether the user looks at what the news is about. */
   const sees = (one: News) => {
-    if (one.project_id !== selected || !visible[selected] || !document.hasFocus()) return false
-    const now = JSON.parse(visible[selected]) as Visible
+    if (looked === null || one.project_id !== looked || !visible[Number(looked)] || !document.hasFocus()) return false
+    const now = JSON.parse(visible[Number(looked)]!) as Visible
     if (one.task !== undefined) return now.tasks.includes(one.task)
     if (one.chat) return now.chats.includes(one.chat)
     return now.terminal === 'shell' || (now.terminal !== null && now.terminal === one.tool)
@@ -158,7 +162,7 @@ export function App() {
     if (notices.some((one) => !one.read && sees(one))) {
       setNotices((all) => all.map((one) => (!one.read && sees(one) ? { ...one, read: true } : one)))
     }
-  }, [notices, visible, selected, refresh])
+  }, [notices, visible, looked, refresh])
   const announce = (news: News[]) => {
     if (news.length === 0) return
     const at = new Date().toISOString()
@@ -245,8 +249,12 @@ export function App() {
   const [quick, setQuick] = useState(false)
   useQuickKeys(
     () => setQuick(true),
-    () => select('help'),
+    () => {
+      if (noticesOpen) showNotices(false)
+      select('help')
+    },
   )
+  const [helpAt, setHelpAt] = useState<HelpAt>({ query: '' })
   const [helpPart, setHelpPart] = useState<Wanted>()
   /** The project that the user has looked at last. The help and the tour show things in it. */
   const [lastProject, setLastProject] = useState<number>()
@@ -291,8 +299,6 @@ export function App() {
     if (go.place === 'search') return setQuick(true)
     select(go.place === 'overview' ? null : go.place)
   }
-  /** Where the user was when the tour began. */
-  const [touring, setTouring] = useState<{ from: Place }>()
   const [offering, setOffering] = useState(false)
   const openGeneral = () =>
     general ? select(general.id) : generalProject().then(enter).catch(setActionError)
@@ -521,6 +527,9 @@ export function App() {
                     <Guide
                       language={language}
                       wanted={helpPart}
+                      onReached={() => setHelpPart(undefined)}
+                      at={helpAt}
+                      onAt={setHelpAt}
                       hasProject={!!example}
                       onGo={goTo}
                       onTour={() => setTouring({ from: selected })}

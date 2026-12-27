@@ -142,6 +142,48 @@ test('the first button of the tour goes on', async () => {
   expect(document.activeElement?.textContent).toBe('下一步')
 })
 
+test('the help opens where the user left it, and not at an old choice', async () => {
+  render(<App />)
+  await sidebar().findByRole('button', { name: /^two/ })
+  await userEvent.keyboard('{Control>}k{/Control}')
+  await userEvent.type(await screen.findByRole('combobox', { name: '搜尋' }), '專案記事')
+  await userEvent.click(await screen.findByRole('option', { name: /專案記事.*使用說明/ }))
+  await heading('專案記事', 4)
+  await userEvent.type(await screen.findByRole('searchbox', { name: '搜尋說明' }), '配色')
+  await userEvent.click(await sidebar().findByRole('button', { name: /^總覽/ }))
+  await openHelp()
+  expect(((await screen.findByRole('searchbox', { name: '搜尋說明' })) as HTMLInputElement).value).toBe('配色')
+  expect(document.activeElement?.tagName).not.toBe('ARTICLE')
+})
+
+test('F1 closes the notices, and leaves an open menu alone', async () => {
+  render(<App />)
+  await userEvent.click(await sidebar().findByRole('button', { name: /^通知/ }))
+  await screen.findByRole('dialog', { name: '通知' })
+  fireEvent.keyDown(document.body, { key: 'F1' })
+  await heading('使用說明', 2)
+  expect(screen.queryByRole('dialog', { name: '通知' })).toBeNull()
+  await userEvent.click(await sidebar().findByRole('button', { name: /^總覽/ }))
+  await userEvent.click(await sidebar().findByRole('button', { name: '新增專案' }))
+  fireEvent.keyDown(await screen.findByRole('menu'), { key: 'F1' })
+  expect(screen.queryByRole('heading', { name: '使用說明', level: 2 })).toBeNull()
+})
+
+test('the tour does not count as a look at what is new', async () => {
+  const agent = (state: string) => () => [{ tool: 'claude', id: 'a', project_id: 1, state, since: null }]
+  backend.answers.agents = agent('busy')
+  render(<App />)
+  await waitFor(() => expect(sidebar().getByRole('button', { name: /^one/ }).textContent).toContain('執行中'))
+  await openHelp()
+  backend.answers.agents = agent('idle')
+  fireEvent.focus(window)
+  await waitFor(() => expect(sidebar().getByRole('button', { name: /^one/ }).textContent).toContain('已停下'))
+  await click('開始導覽')
+  await userEvent.click(within(await tour()).getByRole('button', { name: '下一步' }))
+  await userEvent.click(within(await tour()).getByRole('button', { name: '略過' }))
+  expect(sidebar().getByRole('button', { name: /^one/ }).textContent).toContain('已停下')
+})
+
 test('the tour is offered once, after the first steps', async () => {
   let projects: object[] = []
   backend.answers.projects = () => projects

@@ -126,8 +126,26 @@ export function SettingsDialog(props: {
     clicked.current = performance.now()
     pages.current!.querySelector(`#settings-${id}`)?.scrollIntoView({ block: 'start' })
   }
+  // Some parts above it get their content later, and push it down. It is held until the user does something.
   useEffect(() => {
-    if (props.page) goTo(props.page)
+    const area = pages.current!
+    const section = props.page && area.querySelector(`#settings-${props.page}`)
+    if (!section) return
+    const hold = () => {
+      clicked.current = performance.now()
+      section.scrollIntoView({ block: 'start', behavior: 'instant' })
+    }
+    const sizes = new ResizeObserver(hold)
+    for (const one of area.children) sizes.observe(one)
+    hold()
+    const stop = () => sizes.disconnect()
+    const signs = ['wheel', 'pointerdown', 'keydown'] as const
+    const box = dialog.current!
+    for (const sign of signs) box.addEventListener(sign, stop, { once: true, passive: true })
+    return () => {
+      stop()
+      for (const sign of signs) box.removeEventListener(sign, stop)
+    }
   }, [])
   /**
    * Marks the section that is at the top. At the end it is the last one, unless
