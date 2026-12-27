@@ -17,8 +17,11 @@ import {
   renameProject,
   restartToUpdate,
 } from './api'
-import { ConfirmDialog, type NewProject, NewProjectDialog } from './components/Dialogs'
+import { ConfirmDialog, Dialog, type NewProject, NewProjectDialog } from './components/Dialogs'
 import { FirstSteps } from './components/FirstSteps'
+import { Guide, type Wanted } from './components/Guide'
+import { Tour } from './components/Tour'
+import type { Go, SettingsPage } from './guide'
 import { MenuProvider } from './components/Menu'
 import { LOOKS, Notices, noticeText } from './components/Notices'
 import { Overview } from './components/Overview'
@@ -61,7 +64,7 @@ const PLACE = 'tandra.place'
 function readPlace(): Place {
   try {
     const place: unknown = JSON.parse(localStorage.getItem(PLACE) ?? 'null')
-    return typeof place === 'number' || place === 'schedules' || place === 'report' ? place : null
+    return typeof place === 'number' || place === 'schedules' || place === 'report' || place === 'help' ? place : null
   } catch {
     return null
   }
@@ -72,7 +75,7 @@ const NONE: Project[] = []
 
 export function App() {
   const [settings, changeSettings] = useSettingsStore()
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState<{ page?: SettingsPage }>()
   const updates = useUpdates(settings.autoUpdate)
   const [projects, setProjects] = useState<Project[]>()
   const [selected, setSelected] = useState<Place>(readPlace)
@@ -240,7 +243,16 @@ export function App() {
     setTarget({ project, ...target })
   }
   const [quick, setQuick] = useState(false)
-  useQuickKeys(() => setQuick(true))
+  useQuickKeys(
+    () => setQuick(true),
+    () => select('help'),
+  )
+  const [helpPart, setHelpPart] = useState<Wanted>()
+  /** The project that the user has looked at last. The help and the tour show things in it. */
+  const [lastProject, setLastProject] = useState<number>()
+  useEffect(() => {
+    if (typeof selected === 'number') setLastProject(selected)
+  }, [selected])
 
   // Projects can also be added on the command line, and folders can be moved
   // away. `refresh` changes with the focus, too.
@@ -269,6 +281,19 @@ export function App() {
   const changeTree = (change: (tree: Entry[]) => Entry[]) =>
     changeSettings(({ projectTree }) => ({ projectTree: change(folders ? arranged(projectTree) : projectTree) }))
   const general = projects?.find((p) => p.general)
+  const present = folders?.filter((p) => p.exists) ?? []
+  const example = present.find((p) => p.id === lastProject) ?? present[0]
+  const goTo = (go: Go) => {
+    if ('settings' in go) return setSettingsOpen({ page: go.settings })
+    if ('tab' in go) return example && openTarget(example.id, { tab: go.tab })
+    if (go.place === 'chats') return openGeneral()
+    if (go.place === 'notices') return showNotices(true)
+    if (go.place === 'search') return setQuick(true)
+    select(go.place === 'overview' ? null : go.place)
+  }
+  /** Where the user was when the tour began. */
+  const [touring, setTouring] = useState<{ from: Place }>()
+  const [offering, setOffering] = useState(false)
   const openGeneral = () =>
     general ? select(general.id) : generalProject().then(enter).catch(setActionError)
   /** Its project works in the back, so the user is not taken away from what they do. */
@@ -402,7 +427,7 @@ export function App() {
                   unseen={unseen}
                   onNotices={() => showNotices(!noticesOpen)}
                   onQuickOpen={() => setQuick(true)}
-                  onSettings={() => setSettingsOpen(true)}
+                  onSettings={() => setSettingsOpen({})}
                   update={updates.status?.ready ?? null}
                   onUpdate={update}
                   pinned={settings.sidebarPinned}
@@ -455,7 +480,12 @@ export function App() {
                         add().catch(setActionError)
                       }}
                       onCreate={() => setCreating(true)}
-                      onDone={() => setStarting(false)}
+                      onDone={() => {
+                        setStarting(false)
+                        if (folders.length === 0 || settings.knowsTour) return
+                        changeSettings({ knowsTour: true })
+                        setOffering(true)
+                      }}
                     />
                   )}
                   {starting === false && folders?.length === 0 && selected === null && <p className="hint">{t.noProjects}</p>}
@@ -485,6 +515,15 @@ export function App() {
                         run(one, false)
                       }}
                       onOpen={({ project, tool, chat }) => openTarget(project, { open: { tool, id: chat! } })}
+                    />
+                  )}
+                  {selected === 'help' && (
+                    <Guide
+                      language={language}
+                      wanted={helpPart}
+                      hasProject={!!example}
+                      onGo={goTo}
+                      onTour={() => setTouring({ from: selected })}
                     />
                   )}
                   {projects && selected === 'report' && <Report projects={projects} />}
@@ -526,7 +565,8 @@ export function App() {
                   onChange={changeSettings}
                   updates={updates}
                   projects={folders?.filter((p) => p.exists) ?? []}
-                  onClose={() => setSettingsOpen(false)}
+                  page={settingsOpen.page}
+                  onClose={() => setSettingsOpen(undefined)}
                 />
               )}
               {quick && (
@@ -538,8 +578,47 @@ export function App() {
                   agents={agents}
                   onPlace={select}
                   onTarget={openTarget}
-                  onSettings={() => setSettingsOpen(true)}
+                  onSettings={() => setSettingsOpen({})}
+                  onHelp={(part) => {
+                    select('help')
+                    setHelpPart({ part })
+                  }}
+                  language={language}
                   onClose={() => setQuick(false)}
+                />
+              )}
+              {offering && (
+                <Dialog title={t.tourOffer} onClose={() => setOffering(false)}>
+                  {(close) => (
+                    <div>
+                      <p>{t.tourOfferText}</p>
+                      <footer>
+                        <button onClick={close}>{t.noThanks}</button>
+                        <button
+                          autoFocus
+                          className="primary"
+                          onClick={() => {
+                            close()
+                            setTouring({ from: selected })
+                          }}
+                        >
+                          {t.startTour}
+                        </button>
+                      </footer>
+                    </div>
+                  )}
+                </Dialog>
+              )}
+              {touring && (
+                <Tour
+                  hasProject={!!example}
+                  onStep={(inProject) => {
+                    if (inProject && example) select(example.id)
+                  }}
+                  onClose={() => {
+                    setTouring(undefined)
+                    select(touring.from)
+                  }}
                 />
               )}
               {leaving && (

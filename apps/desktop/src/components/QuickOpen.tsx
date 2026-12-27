@@ -2,7 +2,8 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { Now } from '../agents'
 import { type Conversation, listConversations, listFiles, listTasks, type Project, type Task } from '../api'
 import { useLoaded } from '../hooks'
-import { useTexts } from '../i18n'
+import { GUIDE } from '../guide'
+import { type Language, useTexts } from '../i18n'
 import { rank, search } from '../mentions'
 import { isArchived, nameIn, useSettings } from '../settings'
 import { needOf, stateName } from '../tasks'
@@ -27,17 +28,20 @@ type Item = { key: string; group?: string; icon: IconName; label: string; where?
 const isMac = /Mac/.test(navigator.platform)
 export const QUICK_KEYS = isMac ? '⌘K' : 'Ctrl+K'
 
-/** Calls `open` for Ctrl+K, except where a program or a dialog needs the keys. */
-export function useQuickKeys(open: () => void) {
-  const latest = useRef(open)
-  latest.current = open
+/** Calls `open` for Ctrl+K and `help` for F1, except where a program or a dialog needs the keys. */
+export function useQuickKeys(open: () => void, help: () => void) {
+  const latest = useRef({ open, help })
+  latest.current = { open, help }
   useEffect(() => {
     const press = (e: KeyboardEvent) => {
       const wanted = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
-      if (e.key.toLowerCase() !== 'k' || !wanted || e.shiftKey || e.altKey || e.defaultPrevented) return
+      const asksHelp = e.key === 'F1' && !e.ctrlKey && !e.metaKey
+      const asksQuick = e.key.toLowerCase() === 'k' && wanted
+      if (!(asksHelp || asksQuick) || e.shiftKey || e.altKey || e.defaultPrevented) return
       if ((e.target as Element).closest?.('.screen') || document.querySelector('dialog[open]')) return
       e.preventDefault()
-      latest.current()
+      if (asksHelp) latest.current.help()
+      else latest.current.open()
     }
     window.addEventListener('keydown', press)
     return () => window.removeEventListener('keydown', press)
@@ -59,6 +63,8 @@ export function QuickOpen(props: {
   onPlace: (place: Place) => void
   onTarget: (project: number, target: Target) => void
   onSettings: () => void
+  onHelp: (part: string) => void
+  language: Language
   onClose: () => void
 }) {
   const t = useTexts()
@@ -176,7 +182,13 @@ export function QuickOpen(props: {
     add({ key: 'schedules', icon: 'clock', label: t.schedules, run: () => props.onPlace('schedules') })
     add({ key: 'report', icon: 'receipt', label: t.report, run: () => props.onPlace('report') })
     add({ key: 'settings', icon: 'settings', label: t.settings, run: props.onSettings })
+    add({ key: 'help', icon: 'help', label: t.help, run: () => props.onPlace('help') })
     if (!wanted) return all
+    for (const topic of GUIDE[props.language]) {
+      for (const part of topic.parts) {
+        add({ key: `help ${part.id}`, icon: 'help', label: part.title, where: t.help, run: () => props.onHelp(part.id) })
+      }
+    }
     const mine = found.value?.tasks ?? []
     const others = props.tasks.filter((task) => task.project_id !== project?.id)
     for (const task of [...mine, ...others]) {

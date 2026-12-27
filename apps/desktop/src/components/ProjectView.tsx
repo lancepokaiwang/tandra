@@ -77,6 +77,8 @@ function toFront(panes: Panes, key: string | undefined): Panes {
 /** What to show, chosen outside of the view of the project. */
 export type Target =
   | { task: number }
+  /** Only one of its lists. */
+  | { tab: TabId }
   /** `mine` says that it was a chat of this window. */
   | { agent: Now; mine?: boolean }
   | { file: string }
@@ -619,6 +621,11 @@ export function ProjectView(props: {
   useEffect(() => {
     if (!target || reached.current === target) return
     reached.current = target
+    if ('tab' in target) {
+      setTab(target.tab)
+      if (!browse) props.onSettings({ browse: true })
+      return
+    }
     if ('begin' in target) {
       newChat(target.begin.tool, target.begin.message, target.begin.behind)
       return

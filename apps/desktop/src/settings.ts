@@ -49,6 +49,8 @@ export type Settings = {
   archived: Record<string, number>
   /** The user has read that a fork works in the same folder. */
   knowsForks: boolean
+  /** The tour was offered after the first steps. */
+  knowsTour: boolean
   /** Whether the system shows a message when a chat needs the user or is done. */
   notify: boolean
   sound: boolean
@@ -113,6 +115,7 @@ const DEFAULTS: Settings = {
   names: {},
   archived: {},
   knowsForks: false,
+  knowsTour: false,
   notify: true,
   sound: true,
   volume: VOLUME,
@@ -222,6 +225,7 @@ function read(): Settings {
     names: readAll(saved.names, 'string'),
     archived: readAll(saved.archived, 'number'),
     knowsForks: choose(saved.knowsForks, [true, false], DEFAULTS.knowsForks),
+    knowsTour: choose(saved.knowsTour, [true, false], DEFAULTS.knowsTour),
     notify: choose(saved.notify, [true, false], DEFAULTS.notify),
     sound: choose(saved.sound, [true, false], DEFAULTS.sound),
     volume:

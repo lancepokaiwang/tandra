@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { notify, type Project } from '../api'
-import { describeError, useTexts } from '../i18n'
+import type { SettingsPage } from '../guide'
+import { describeError, type Texts, useTexts } from '../i18n'
 import { useSlider } from '../hooks'
 import { CORNERS, DENSITIES, FONT_SIZES, PALETTES, type Palette, type Settings, TEXT_SIZES } from '../settings'
 import { PLACES, TABS } from '../sidebar'
@@ -25,7 +26,7 @@ const PALETTE_SWATCH: Record<Palette, { bg: string; dot: string }> = {
   coffee: { bg: '#3a2a1c', dot: '#d9ab76' },
 }
 
-type Page = 'general' | 'looks' | 'accounts' | 'extensions' | 'records' | 'notices' | 'terminal' | 'updates'
+type Page = SettingsPage
 const ICONS: Record<Page, IconName> = {
   general: 'settings',
   looks: 'palette',
@@ -36,6 +37,17 @@ const ICONS: Record<Page, IconName> = {
   terminal: 'shell',
   updates: 'refresh',
 }
+
+export const pageNames = (t: Texts): Record<Page, string> => ({
+  general: t.general,
+  looks: t.looks,
+  accounts: t.aiAccounts,
+  extensions: t.ext.title,
+  records: t.records,
+  notices: t.notifications,
+  terminal: t.programs.shell,
+  updates: t.updatesSection,
+})
 
 /** A click scrolls for so long. */
 const GLIDE_MS = 1000
@@ -91,6 +103,8 @@ export function SettingsDialog(props: {
   onChange: (change: Partial<Settings>) => void
   updates: Updates
   projects: Project[]
+  /** Where it opens. */
+  page?: Page
   onClose: () => void
 }) {
   const t = useTexts()
@@ -104,18 +118,17 @@ export function SettingsDialog(props: {
   const pages = useRef<HTMLDivElement>(null)
   const slider = useSlider<HTMLElement>()
   const tabsShown = settings.tabs.filter((tab) => !tab.hidden).length
-  const [current, setCurrent] = useState<Page>('general')
-  const titles = {
-    general: t.general,
-    looks: t.looks,
-    accounts: t.aiAccounts,
-    extensions: t.ext.title,
-    records: t.records,
-    notices: t.notifications,
-    terminal: t.programs.shell,
-    updates: t.updatesSection,
-  }
+  const [current, setCurrent] = useState<Page>(props.page ?? 'general')
+  const titles = pageNames(t)
   const clicked = useRef(-Infinity)
+  const goTo = (id: Page) => {
+    setCurrent(id)
+    clicked.current = performance.now()
+    pages.current!.querySelector(`#settings-${id}`)?.scrollIntoView({ block: 'start' })
+  }
+  useEffect(() => {
+    if (props.page) goTo(props.page)
+  }, [])
   /**
    * Marks the section that is at the top. At the end it is the last one, unless
    * the user has just clicked on one that cannot come to the top.
@@ -154,11 +167,7 @@ export function SettingsDialog(props: {
                 key={id}
                 aria-current={id === current ? 'true' : undefined}
                 data-current={id === current ? '' : undefined}
-                onClick={() => {
-                  setCurrent(id)
-                  clicked.current = performance.now()
-                  pages.current!.querySelector(`#settings-${id}`)!.scrollIntoView({ block: 'start' })
-                }}
+                onClick={() => goTo(id)}
               >
                 <Icon name={ICONS[id]} />
                 {titles[id]}

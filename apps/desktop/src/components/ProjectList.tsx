@@ -31,7 +31,7 @@ import { type Usage, UsageRings } from './Usage'
 import { useDrag } from './useDrag'
 
 /** A project, the overview (`null`), or the statistics and the bill. */
-export type Place = number | null | 'report' | 'schedules'
+export type Place = number | null | 'report' | 'schedules' | 'help'
 
 /** Long enough that the way past it does not open it, or the way out of it close it. */
 const OPEN_MS = 90
@@ -351,6 +351,18 @@ export function ProjectList(props: {
             <Icon name="plus" />
           </span>
           <span className="name">{t.addProject}</span>
+        </button>
+        <button
+          className="place help"
+          title={`${t.help} (F1)`}
+          aria-keyshortcuts="F1"
+          onClick={() => props.onSelect('help')}
+          {...current('help')}
+        >
+          <span className="place-icon">
+            <Icon name="help" />
+          </span>
+          <span className="name">{t.help}</span>
         </button>
         <button className="place" title={t.settings} onClick={props.onSettings}>
           <span className="place-icon">
