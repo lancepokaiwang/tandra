@@ -1137,11 +1137,11 @@ fn an_earlier_conversation_starts_with_its_mode_too() {
 
 /// The last list of commands: name, hint, and whether it is a skill.
 fn commands(out: &Out) -> Vec<(&str, Option<&str>, bool)> {
-    let lists = out.events.iter().filter_map(|event| match event {
+    let mut lists = out.events.iter().filter_map(|event| match event {
         ChatEvent::Commands { commands } => Some(commands),
         _ => None,
     });
-    let last = lists.last().expect("no commands");
+    let last = lists.next_back().expect("no commands");
     last.iter().map(|c| (c.name.as_str(), c.hint.as_deref(), c.skill)).collect()
 }
 
