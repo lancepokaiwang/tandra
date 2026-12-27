@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
-import { type Account, openAccount, openLink, readAccount, type Subscription } from '../api'
+import { type ReactNode, useEffect, useState } from 'react'
+import { type Account, openAccount, openGitHub, openLink, readAccount, readGitHub, type Subscription } from '../api'
 import { describeError, useTexts } from '../i18n'
-import { Icon } from './Icon'
+import { Icon, type IconName } from './Icon'
 import { Screen } from './Terminals'
 
 const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
@@ -18,17 +18,58 @@ export function Accounts() {
     <ul className="accounts">
       {TOOLS.map((tool) => (
         <li key={tool}>
-          <AccountRow tool={tool} />
+          <ToolRow tool={tool} />
         </li>
       ))}
     </ul>
   )
 }
 
-function AccountRow({ tool }: { tool: Subscription }) {
+type Answer = { state: Account; name?: string | null }
+
+function ToolRow({ tool }: { tool: Subscription }) {
   const t = useTexts()
-  const name = t.programs[tool]
-  const [state, setState] = useState<Account>()
+  return (
+    <AccountRow
+      icon={tool}
+      name={t.programs[tool]}
+      install={INSTALL[tool]}
+      read={async () => ({ state: await readAccount(tool) })}
+      open={(signIn, ...rest) => openAccount(tool, signIn, ...rest)}
+    />
+  )
+}
+
+/** Pull requests are read with its own program, which signs in by itself. */
+export function GitHubAccount() {
+  const t = useTexts()
+  return (
+    <div className="accounts">
+      <AccountRow icon="github" name="GitHub" install="https://cli.github.com" read={readGitHub} open={openGitHub}>
+        {(state) => state !== 'signed_in' && state !== undefined && (
+          <ol className="steps-to">
+            <li className={state === 'not_installed' ? 'now' : 'done'}>{t.githubInstall}</li>
+            <li className={state === 'not_installed' ? '' : 'now'}>{t.githubSignIn}</li>
+            <li>{t.githubReady}</li>
+          </ol>
+        )}
+      </AccountRow>
+    </div>
+  )
+}
+
+function AccountRow(props: {
+  icon: IconName
+  name: string
+  install: string
+  read: () => Promise<Answer>
+  open: typeof openGitHub
+  children?: (state: Account | undefined) => ReactNode
+}) {
+  const t = useTexts()
+  const { name } = props
+  const [answer, setAnswer] = useState<Answer>()
+  const state = answer?.state
   const [error, setError] = useState<unknown>()
   const [managed, setManaged] = useState(false)
   /** The terminal of the tool. A new key for each start. */
@@ -37,34 +78,37 @@ function AccountRow({ tool }: { tool: Subscription }) {
   const [asked, setAsked] = useState(0)
   useEffect(() => {
     let over = false
-    setState(undefined)
+    setAnswer(undefined)
     setError(undefined)
-    readAccount(tool).then(
-      (now) => !over && setState(now),
+    props.read().then(
+      (now) => !over && setAnswer(now),
       (e) => {
         if (over) return
-        setState('unknown')
+        setAnswer({ state: 'unknown' })
         setError(e)
       },
     )
     return () => {
       over = true
     }
-  }, [tool, asked])
+  }, [asked])
   const check = () => setAsked((n) => n + 1)
   const start = (signIn: boolean) => setTerminal({ signIn, key: (terminal?.key ?? 0) + 1 })
   return (
     <div className={`account ${state ?? ''}`} role="group" aria-label={name}>
       <div className="setting">
         <span className="who">
-          <Icon name={tool} size={20} />
+          <Icon name={props.icon} size={20} />
           <span>
             {name}
-            <small role="status">{state ? t.accountStates[state] : t.accountLoading}</small>
+            <small role="status">
+              {state ? t.accountStates[state] : t.accountLoading}
+              {answer?.name && ` · ${answer.name}`}
+            </small>
           </span>
         </span>
         {state === 'not_installed' && (
-          <button onClick={() => openLink(INSTALL[tool]).catch(setError)}>
+          <button onClick={() => openLink(props.install).catch(setError)}>
             <Icon name="external" size={14} />
             {t.howToInstall}
           </button>
@@ -86,6 +130,7 @@ function AccountRow({ tool }: { tool: Subscription }) {
           {describeError(error, t)}
         </p>
       )}
+      {props.children?.(state)}
       {(state === 'not_installed' || state === 'unknown' || (state === 'signed_in' && managed)) && (
         <div className="account-acts">
           {state === 'signed_in' && (
@@ -106,7 +151,7 @@ function AccountRow({ tool }: { tool: Subscription }) {
           <p>{t.signInHere}</p>
           <Screen
             key={terminal.key}
-            start={(size, onOutput, onExit) => openAccount(tool, terminal.signIn, size, onOutput, onExit)}
+            start={(size, onOutput, onExit) => props.open(terminal.signIn, size, onOutput, onExit)}
             visible
             entered={0}
             plain

@@ -15,9 +15,9 @@ use tandra_history::{
     Conversation, History, Homes, Ledger, Running, Session, Spent, State as Doing, Tool, Watch,
 };
 use tandra_workspace::{
-    Account, Act, Answer, ChatEvent, Chats, ClaudeSession, Diff, Entry, Fork, GoalAction, Limit,
-    Opener, PastHelper, Preview, Program, Pulls, Repository, TerminalEvent, Terminals,
-    ToolSchedule, Wish, account as ask_account, claude_sessions, create_folder,
+    Account, Act, Answer, ChatEvent, Chats, ClaudeSession, Diff, Entry, Fork, GitHubAccount,
+    GoalAction, Limit, Opener, PastHelper, Preview, Program, Pulls, Repository, TerminalEvent,
+    Terminals, ToolSchedule, Wish, account as ask_account, claude_sessions, create_folder,
     delete_conversation as delete_with_tool, find_icon, find_repositories, forget_icon, git_diff,
     git_init, keep_icon, list_dir, list_files, old_picture, open_file, open_in, open_in_vscode,
     open_pulls, openers as find_openers, own_icon, picture as read_picture, preview, repositories,
@@ -513,6 +513,13 @@ pub async fn account(handle: AppHandle, program: Program) -> Result<Account> {
     in_background(move || Ok(ask_account(program, &folder))).await
 }
 
+/// Whether pull requests can be read, and as whom.
+#[tauri::command]
+pub async fn github_account(handle: AppHandle) -> Result<GitHubAccount> {
+    let folder = cache(&handle, "usage", "io")?;
+    in_background(move || Ok(tandra_workspace::github_account(&folder))).await
+}
+
 /// Shows a message of the system, and lets the window ask for attention until
 /// it gets the focus.
 #[tauri::command(async)]
@@ -870,6 +877,19 @@ pub fn terminal_account(
 ) -> Result<u32> {
     let folder = cache(&handle, "usage", "terminal")?;
     Ok(app.terminals.open_account(&folder, program, sign_in, (cols, rows), pass_on(events))?)
+}
+
+#[tauri::command(async)]
+pub fn terminal_github(
+    handle: AppHandle,
+    app: State<App>,
+    sign_in: bool,
+    cols: u16,
+    rows: u16,
+    events: Channel<InvokeResponseBody>,
+) -> Result<u32> {
+    let folder = cache(&handle, "usage", "terminal")?;
+    Ok(app.terminals.open_github(&folder, sign_in, (cols, rows), pass_on(events))?)
 }
 
 fn pass_on(events: Channel<InvokeResponseBody>) -> impl Fn(TerminalEvent) + Send + 'static {

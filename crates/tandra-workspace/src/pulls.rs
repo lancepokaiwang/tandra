@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::usage::{end, hide_window, installed};
-use crate::{Error, Result, git};
+use crate::{Account, Error, Result, git};
 
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -66,7 +66,45 @@ pub fn open_pulls(root: &Path) -> Result<Option<Pulls>> {
     if !git::has_remote(root)? {
         return Ok(None);
     }
-    list(|fields| gh(root, fields))
+    list(|fields| gh(root, &[&LIST[..], &[fields]].concat()))
+}
+
+const LIST: [&str; 7] = ["pr", "list", "--state", "open", "--limit", "50", "--json"];
+
+/// Whether the GitHub CLI can ask GitHub, and as whom.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct GitHubAccount {
+    pub state: Account,
+    pub name: Option<String>,
+}
+
+pub fn github_account(folder: &Path) -> GitHubAccount {
+    let said = gh(folder, &["auth", "status", "--active", "--hostname", "github.com"]);
+    account_in(said)
+}
+
+/// The answer names the account, and hides the token.
+fn account_in(said: Result<Said>) -> GitHubAccount {
+    let is = |state, name| GitHubAccount { state, name };
+    match said {
+        Err(Error::NotInstalled(_)) => is(Account::NotInstalled, None),
+        Ok(Said { code: Some(127), .. }) if cfg!(unix) => is(Account::NotInstalled, None),
+        Ok(Said { code: Some(0), out, error }) => {
+            let text = format!("{out}\n{error}");
+            let name = text.split_once("Logged in to github.com account ");
+            let name = name.and_then(|(_, rest)| rest.split_whitespace().next());
+            is(Account::SignedIn, name.map(str::to_owned))
+        }
+        // It fails without a connection, too, and then nobody has to sign in.
+        Ok(Said { code: Some(1), out, error })
+            if ["not logged in", "is invalid"]
+                .iter()
+                .any(|w| out.contains(w) || error.contains(w)) =>
+        {
+            is(Account::SignedOut, None)
+        }
+        _ => is(Account::Unknown, None),
+    }
 }
 
 fn list(ask: impl Fn(&str) -> Result<Said>) -> Result<Option<Pulls>> {
@@ -159,9 +197,8 @@ fn checks(all: &Value) -> Option<Checks> {
     each.max_by_key(|check| *check as u8)
 }
 
-fn gh(root: &Path, fields: &str) -> Result<Said> {
-    let args = ["pr", "list", "--state", "open", "--limit", "50", "--json", fields];
-    let mut command = installed("gh", &args)?;
+fn gh(root: &Path, args: &[&str]) -> Result<Said> {
+    let mut command = installed("gh", args)?;
     command
         .current_dir(root)
         .env("GH_PROMPT_DISABLED", "1")
@@ -232,6 +269,21 @@ mod tests {
     }
 
     const ONE: &str = r#"[{"number":9,"title":"Show PRs","url":"https://github.com/a/b/pull/9","author":{"login":"ann"},"isDraft":true,"headRefName":"feat/prs","updatedAt":"2026-12-25T22:40:06Z","reviewDecision":"CHANGES_REQUESTED","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"},{"state":"SUCCESS"}]}]"#;
+
+    #[test]
+    fn the_account_of_github_is_named() {
+        let is = |state, name: Option<&str>| GitHubAccount { state, name: name.map(str::to_owned) };
+        let yes = "github.com\n  ✓ Logged in to github.com account ann (keyring)\n  - Active account: true\n  - Token: gho_****\n";
+        assert_eq!(account_in(answer(0, yes, "")), is(Account::SignedIn, Some("ann")));
+        let never = "You are not logged into any GitHub hosts. To log in, run: gh auth login";
+        assert_eq!(account_in(answer(1, "", never)), is(Account::SignedOut, None));
+        let old = "X Failed to log in to github.com account ann (keyring)\n  - The token in keyring is invalid.";
+        assert_eq!(account_in(answer(1, old, "")), is(Account::SignedOut, None));
+        let offline = "X Timeout trying to log in to github.com account ann (keyring)";
+        assert_eq!(account_in(answer(1, offline, "")), is(Account::Unknown, None));
+        let missing = account_in(Err(Error::NotInstalled("gh")));
+        assert_eq!(missing, is(Account::NotInstalled, None));
+    }
 
     #[test]
     fn a_pull_request_has_its_review_and_its_checks() {

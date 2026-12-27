@@ -6,7 +6,7 @@ import { CORNERS, DENSITIES, FONT_SIZES, PALETTES, type Palette, type Settings, 
 import { PLACES, TABS } from '../sidebar'
 import { chime } from '../sound'
 import type { Updates } from '../updates'
-import { Accounts } from './Accounts'
+import { Accounts, GitHubAccount } from './Accounts'
 import { TAB_ICONS, tabNames } from './BrowseTabs'
 import { Icon, type IconName } from './Icon'
 import { placeNames } from './ProjectList'
@@ -335,6 +335,8 @@ export function SettingsDialog(props: {
             <Section id="accounts" now={current} title={titles.accounts}>
               <p className="hint">{t.aiAccountsHint}</p>
               <Accounts />
+              <p className="hint">{t.githubHint}</p>
+              <GitHubAccount />
             </Section>
             <Section id="records" now={current} title={titles.records}>
               <Records projects={props.projects} />

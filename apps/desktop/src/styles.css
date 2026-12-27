@@ -2559,6 +2559,20 @@ header h2 {
 .account.signed_out small {
   color: var(--amber);
 }
+ol.steps-to {
+  display: grid;
+  gap: calc(6 * var(--u));
+  margin: calc(12 * var(--u)) 0 0;
+  padding-left: 22px;
+  color: var(--muted);
+}
+.steps-to .now {
+  color: var(--text);
+  font-weight: 600;
+}
+.steps-to .done {
+  text-decoration: line-through;
+}
 .account-acts {
   display: flex;
   flex-wrap: wrap;

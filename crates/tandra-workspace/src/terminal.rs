@@ -107,6 +107,22 @@ impl Terminals {
         self.start(command(program, args, folder)?, false, folder, (cols, rows), on_event)
     }
 
+    /// Runs the sign-in of the GitHub CLI, or signs the user out of it.
+    pub fn open_github(
+        &self,
+        folder: &Path,
+        sign_in: bool,
+        (cols, rows): (u16, u16),
+        on_event: impl Fn(TerminalEvent) + Send + 'static,
+    ) -> Result<u32> {
+        let args: &[&str] = if sign_in {
+            &["auth", "login", "--hostname", "github.com", "--web"]
+        } else {
+            &["auth", "logout", "--hostname", "github.com"]
+        };
+        self.start(cli("gh", args, folder)?, false, folder, (cols, rows), on_event)
+    }
+
     fn start(
         &self,
         mut command: CommandBuilder,
@@ -312,7 +328,12 @@ fn command(program: Program, args: &[&str], root: &Path) -> Result<CommandBuilde
         command.arg("-NoLogo");
         return Ok(command);
     };
-    let mut command = cli_command(&path, name, root)?;
+    cli(name, args, root)
+}
+
+#[cfg(windows)]
+fn cli(name: &str, args: &[&str], root: &Path) -> Result<CommandBuilder> {
+    let mut command = cli_command(&search_path(), name, root)?;
     command.args(args);
     Ok(command)
 }
@@ -360,7 +381,18 @@ pub(crate) fn std_command(file: &Path) -> std::process::Command {
 /// A login shell knows the user's PATH even if the app was started from the
 /// Dock or a menu.
 #[cfg(unix)]
-fn command(program: Program, args: &[&str], _root: &Path) -> Result<CommandBuilder> {
+fn command(program: Program, args: &[&str], root: &Path) -> Result<CommandBuilder> {
+    let line = cli_name(program).map(|name| [&["exec", name], args].concat().join(" "));
+    login_shell(line, root)
+}
+
+#[cfg(unix)]
+fn cli(name: &str, args: &[&str], root: &Path) -> Result<CommandBuilder> {
+    login_shell(Some([&["exec", name], args].concat().join(" ")), root)
+}
+
+#[cfg(unix)]
+fn login_shell(line: Option<String>, _root: &Path) -> Result<CommandBuilder> {
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
     let mut command = CommandBuilder::new(shell);
     crate::appimage::leave(|name, value| match value {
@@ -368,8 +400,7 @@ fn command(program: Program, args: &[&str], _root: &Path) -> Result<CommandBuild
         None => command.env_remove(name),
     });
     command.args(["-l", "-i"]);
-    if let Some(name) = cli_name(program) {
-        let line = [&["exec", name], args].concat().join(" ");
+    if let Some(line) = line {
         command.args(["-c", &line]);
     }
     command.env("TERM", "xterm-256color");

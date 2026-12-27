@@ -31,7 +31,7 @@ pub use git::{
     git_status, old_picture, repositories,
 };
 pub use icon::{find_icon, forget_icon, keep_icon, own_icon};
-pub use pulls::{Checks, Pull, Pulls, Review, open_pulls};
+pub use pulls::{Checks, GitHubAccount, Pull, Pulls, Review, github_account, open_pulls};
 pub use schedules::{ToolSchedule, tool_schedules};
 pub use terminal::{Program, TerminalEvent, Terminals};
 pub use usage::{Limit, Reset, Window, usage};

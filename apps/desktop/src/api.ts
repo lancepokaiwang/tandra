@@ -211,6 +211,8 @@ export const readUsage = (program: Subscription) =>
 export type Account = 'not_installed' | 'signed_out' | 'signed_in' | 'unknown'
 /** Asks the tool whether the user is signed in, which takes some seconds. */
 export const readAccount = (program: Subscription) => invoke<Account>('account', { program })
+/** Whether the GitHub CLI can read pull requests, and as whom. */
+export const readGitHub = () => invoke<{ state: Account; name: string | null }>('github_account')
 
 /** A message of the system, outside of the window. */
 export const notify = (title: string, body: string) => invoke<void>('notify', { title, body })
@@ -704,6 +706,13 @@ export const openAccount = (
   onOutput: (bytes: Uint8Array) => void,
   onExit: (code: number | null) => void,
 ) => runTerminal('terminal_account', { program, signIn, ...size }, onOutput, onExit)
+
+export const openGitHub = (
+  signIn: boolean,
+  size: { cols: number; rows: number },
+  onOutput: (bytes: Uint8Array) => void,
+  onExit: (code: number | null) => void,
+) => runTerminal('terminal_github', { signIn, ...size }, onOutput, onExit)
 
 function runTerminal(
   command: string,
