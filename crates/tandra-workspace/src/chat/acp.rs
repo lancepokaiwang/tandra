@@ -6,10 +6,11 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, ChatEvent, Choice, Command, Grant, Kind, Named, OWN_SERVER, Out, Role, Setting,
-    ToolState, Translator, ask, fields, for_window, join, shorten, string,
+    Answer, ChatEvent, Choice, Command, Fork, Grant, Kind, Named, OWN_SERVER, Out, Role, Setting,
+    ToolState, Translator, ask, fields, for_window, join, shorten, string, todo,
 };
 
+const FORK: u64 = 0;
 const INITIALIZE: u64 = 1;
 const SESSION: u64 = 2;
 
@@ -31,6 +32,8 @@ pub struct Acp {
     earlier: Vec<ChatEvent>,
     /// What the tool is doing, by the id of the call.
     calls: HashMap<String, Value>,
+    /// The conversation is a new one with what was said in `resume`.
+    fork: Option<Fork>,
 }
 
 impl Acp {
@@ -47,7 +50,13 @@ impl Acp {
             settings: Vec::new(),
             earlier: Vec::new(),
             calls: HashMap::new(),
+            fork: None,
         }
+    }
+
+    pub fn fork(mut self, fork: Option<Fork>) -> Self {
+        self.fork = fork;
+        self
     }
 
     fn prompt(&mut self, session: &str, text: &str, out: &mut Out) {
@@ -78,11 +87,18 @@ impl Acp {
                 let method = match &self.resume {
                     Some(id) => {
                         params["sessionId"] = json!(id);
-                        "session/load"
+                        if self.fork.is_some() { "session/fork" } else { "session/load" }
                     }
                     None => "session/new",
                 };
-                out.write.push(request(SESSION, method, params));
+                let id = if self.fork.is_some() { FORK } else { SESSION };
+                out.write.push(request(id, method, params));
+            }
+            // It does not say what is in it before it is loaded.
+            FORK => {
+                self.resume = string(&result["sessionId"]);
+                let params = json!({"cwd": self.root, "mcpServers": [], "sessionId": self.resume});
+                out.write.push(request(SESSION, "session/load", params));
             }
             SESSION => {
                 // Only a new conversation gets its id here.
@@ -124,6 +140,21 @@ impl Acp {
                 };
                 out.events
                     .push(ChatEvent::Commands { commands: all.filter_map(command).collect() });
+                return;
+            }
+            "usage_update" => {
+                let usage = update["used"].as_u64().zip(update["size"].as_u64());
+                let usage = usage.filter(|(used, size)| *used > 0 && *size > 0);
+                out.events.extend(usage.map(|(used, size)| ChatEvent::Usage { used, size }));
+                return;
+            }
+            "session_info_update" => {
+                let title = string(&update["title"]);
+                out.events.extend(title.map(|title| ChatEvent::Titled { title }));
+                return;
+            }
+            "plan" => {
+                out.events.push(todo(&update["entries"], "content"));
                 return;
             }
             "tool_call" | "tool_call_update" => {

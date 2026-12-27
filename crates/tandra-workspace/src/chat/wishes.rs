@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Answer, ChatEvent, GoalAction, Kind, Out, Setting, Translator};
+use super::{Act, Answer, ChatEvent, GoalAction, Kind, Out, Setting, Translator};
 
 /// A setting that the tool may not offer. Then its own stays.
 #[derive(Debug, Clone, Deserialize)]
@@ -111,6 +111,10 @@ impl Translator for Wishing {
 
     fn goal(&mut self, action: GoalAction, out: &mut Out) {
         self.tool.goal(action, out);
+    }
+
+    fn act(&mut self, act: &Act, out: &mut Out) {
+        self.tool.act(act, out);
     }
 
     fn answer(&mut self, id: &str, answer: &Answer, out: &mut Out) {

@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::{
-    Answer, ChatEvent, Choice, Command, Grant, HelperKind, Kind, Named, OWN_SERVER, Out, OwnTimer,
-    PastHelper, Question, Role, Setting, ToolState, Translator, ask, command, concerns_window,
-    fields, for_window, join, news, output, plain, proposals, shorten, string,
+    Act, Answer, ChatEvent, Choice, Command, Grant, HelperKind, Kind, Named, OWN_SERVER, Out,
+    OwnTimer, PastHelper, Question, Role, Server, ServerState, Setting, ToolState, Translator, ask,
+    command, concerns_window, fields, for_window, join, new_id, news, output, plain, proposals,
+    shorten, string, todo,
 };
 
 #[derive(Default)]
@@ -51,6 +52,21 @@ pub struct Claude {
     seen: HashMap<String, String>,
     /// Transcripts of helpers from before that the window does not have yet.
     past: HashMap<String, PathBuf>,
+    /// What the agent has said last, where a fork can begin.
+    last_said: Option<String>,
+    /// What requests beside the conversation were for, by their id.
+    waits: HashMap<String, Wait>,
+    servers: Vec<Server>,
+}
+
+enum Wait {
+    Usage,
+    Title,
+    Restore { message: String, dry: bool },
+    Aside(String),
+    Connect,
+    Servers,
+    Nothing,
 }
 
 fn kind_of(task: &Value) -> HelperKind {
@@ -62,6 +78,74 @@ impl Claude {
     pub fn new(helpers: Vec<PastHelper>) -> Self {
         let past = helpers.into_iter().map(|helper| (helper.id, helper.file)).collect();
         Self { past, ..Self::default() }
+    }
+
+    /// Goes on after what was said before.
+    pub fn after(mut self, history: &[Value]) -> Self {
+        let mut main = history.iter().filter(|line| line["isSidechain"] != true);
+        self.last_said = main.rfind(|line| line["type"] == "assistant").and_then(said_by);
+        self
+    }
+
+    fn request(&mut self, request: Value, wait: Wait, out: &mut Out) {
+        self.control(request, out);
+        self.waits.insert(format!("tandra-{}", self.last_id), wait);
+    }
+
+    /// The answer to a request beside the conversation. An older version may not know it.
+    fn settle(&mut self, wait: Wait, response: &Value, out: &mut Out) {
+        let error = string(&response["error"]);
+        let answer = &response["response"];
+        match wait {
+            Wait::Usage => {
+                let usage = answer["totalTokens"].as_u64().zip(answer["maxTokens"].as_u64());
+                out.events.extend(usage.map(|(used, size)| ChatEvent::Usage { used, size }));
+            }
+            Wait::Title => {
+                out.events
+                    .extend(string(&answer["title"]).map(|title| ChatEvent::Titled { title }));
+            }
+            Wait::Restore { message, dry } => {
+                let can = answer["canRewind"] == true;
+                let unknown = || "the files cannot be restored".to_owned();
+                let error = error.or_else(|| string(&answer["error"]));
+                let files = answer["filesChanged"].as_array().into_iter().flatten();
+                out.events.push(ChatEvent::Restored {
+                    message,
+                    files: files.filter_map(string).collect(),
+                    done: can && !dry,
+                    error: (!can).then(|| error.unwrap_or_else(unknown)),
+                });
+            }
+            Wait::Aside(id) => {
+                let text = string(&answer["response"]);
+                let unknown = || "there was no answer".to_owned();
+                let error = text.is_none().then(|| error.unwrap_or_else(unknown));
+                out.events.push(ChatEvent::Aside { id, text, error });
+            }
+            // It says there why it did not work.
+            Wait::Connect => self.request(json!({"subtype": "mcp_status"}), Wait::Servers, out),
+            Wait::Servers => self.keep_servers(&answer["mcpServers"], out),
+            Wait::Nothing => {}
+        }
+    }
+
+    fn keep_servers(&mut self, all: &Value, out: &mut Out) {
+        let Some(all) = all.as_array() else { return };
+        let server = |one: &Value| {
+            let state = match one["status"].as_str()? {
+                "failed" => ServerState::Failed,
+                "needs-auth" => ServerState::NeedsLogin,
+                _ => return None,
+            };
+            let error = string(&one["error"]);
+            Some(Server { name: string(&one["name"])?, state, error, can_connect: true })
+        };
+        let servers: Vec<_> = all.iter().filter_map(server).collect();
+        if servers != self.servers {
+            self.servers.clone_from(&servers);
+            out.events.push(ChatEvent::Servers { servers });
+        }
     }
 
     fn show(&mut self, id: &str, out: &mut Out) {
@@ -263,6 +347,10 @@ impl Claude {
 
     /// Answers to `control`: only those with something to know matter.
     fn control_response(&mut self, response: &Value, out: &mut Out) {
+        let wait = response["request_id"].as_str().and_then(|id| self.waits.remove(id));
+        if let Some(wait) = wait {
+            return self.settle(wait, response, out);
+        }
         if let Some(error) = string(&response["error"]) {
             self.told = true;
             out.events.push(ChatEvent::Problem { error });
@@ -402,10 +490,13 @@ impl Translator for Claude {
             return;
         }
         match message["type"].as_str().unwrap_or("") {
-            "system" if message["subtype"] == "init" => out.events.push(ChatEvent::Ready {
-                conversation: string(&message["session_id"]),
-                model: string(&message["model"]),
-            }),
+            "system" if message["subtype"] == "init" => {
+                out.events.push(ChatEvent::Ready {
+                    conversation: string(&message["session_id"]),
+                    model: string(&message["model"]),
+                });
+                self.keep_servers(&message["mcp_servers"], out);
+            }
             // The conversation was shortened, which it does not say in words.
             "system" if message["subtype"] == "compact_boundary" => {
                 out.events.extend(string(&message["uuid"]).map(|id| ChatEvent::Tool {
@@ -432,6 +523,10 @@ impl Translator for Claude {
             }
             "stream_event" => self.piece(&message["event"], out),
             "assistant" => {
+                self.last_said = said_by(message).or(self.last_said.take());
+                let blocks = message["message"]["content"].as_array().into_iter().flatten();
+                let lists = blocks.filter(|block| block["name"] == "TodoWrite");
+                out.events.extend(lists.map(|list| todo(&list["input"]["todos"], "content")));
                 let id = message["message"]["id"].as_str().unwrap_or("");
                 let streamed = self.streamed.contains(id);
                 let blocks = message["message"]["content"].as_array().into_iter().flatten();
@@ -471,6 +566,8 @@ impl Translator for Claude {
                 let repeated = error == self.last_text.take();
                 let error = error.filter(|_| failed && !stopped && !repeated);
                 out.events.push(ChatEvent::Idle { error });
+                let usage = json!({"subtype": "get_context_usage", "detail": "summary"});
+                self.request(usage, Wait::Usage, out);
                 // Those that the agent was waiting for have ended with it.
                 let state = if stopped { ToolState::Stopped } else { ToolState::Done };
                 let awaited = |id: &&String| self.is_awaited(id);
@@ -484,8 +581,15 @@ impl Translator for Claude {
 
     fn send(&mut self, text: &str, out: &mut Out) {
         self.stopped = false;
+        let id = new_id();
+        out.events.push(ChatEvent::Anchor {
+            message: None,
+            before: self.last_said.clone(),
+            restore: Some(id.clone()),
+        });
         out.write.push(json!({
             "type": "user",
+            "uuid": id,
             "message": {"role": "user", "content": text},
             "parent_tool_use_id": null,
             "session_id": "default",
@@ -504,6 +608,29 @@ impl Translator for Claude {
             }
             _ => self.send(text, out),
         }
+    }
+
+    fn act(&mut self, act: &Act, out: &mut Out) {
+        let (request, wait) = match act.clone() {
+            Act::Restore { message, dry } => (
+                json!({"subtype": "rewind_files", "user_message_id": message, "dry_run": dry}),
+                Wait::Restore { message, dry },
+            ),
+            Act::Aside { id, question } => {
+                (json!({"subtype": "side_question", "question": question}), Wait::Aside(id))
+            }
+            Act::Name { name } => {
+                (json!({"subtype": "rename_session", "title": name}), Wait::Nothing)
+            }
+            Act::Title { about } => (
+                json!({"subtype": "generate_session_title", "description": about, "persist": false}),
+                Wait::Title,
+            ),
+            Act::Connect { server } => {
+                (json!({"subtype": "mcp_reconnect", "serverName": server}), Wait::Connect)
+            }
+        };
+        self.request(request, wait, out);
     }
 
     fn answer(&mut self, id: &str, answer: &Answer, out: &mut Out) {
@@ -585,8 +712,9 @@ fn commands(all: &Value) -> ChatEvent {
         Command::new(&c["name"], &c["description"], &c["argumentHint"], c["builtin"] != true)
     });
     // Claude Code has it, but does not list it for other programs.
-    let mut commands = vec![Command::own("plan")];
-    commands.extend(all.filter(|command| command.name != "plan"));
+    let own = ["plan", "btw"];
+    let mut commands: Vec<_> = own.map(Command::own).into();
+    commands.extend(all.filter(|command| !own.contains(&command.name.as_str())));
     ChatEvent::Commands { commands }
 }
 
@@ -768,8 +896,43 @@ fn events(message: &Value) -> Vec<ChatEvent> {
 
 /// What was said before, from the lines of the transcript.
 pub fn history(lines: &[Value]) -> Vec<ChatEvent> {
-    let ours = lines.iter().filter(|line| line["isSidechain"] != true);
-    said(&ours.cloned().collect::<Vec<_>>())
+    let ours: Vec<_> = lines.iter().filter(|line| line["isSidechain"] != true).cloned().collect();
+    // Where each message of the user can be taken back.
+    let mut last = None;
+    let mut anchors = HashMap::new();
+    for line in &ours {
+        match line["type"].as_str() {
+            Some("assistant") => last = said_by(line).or(last),
+            Some("user") => {
+                anchors.extend(string(&line["uuid"]).map(|id| (id, last.clone())));
+            }
+            _ => {}
+        }
+    }
+    let marked = |event: ChatEvent| {
+        let anchor = match &event {
+            ChatEvent::Text { id, role: Role::User, .. } => {
+                id.rsplit_once('-').and_then(|(line, _)| {
+                    let before = anchors.get(line)?.clone();
+                    let (message, restore) = (Some(id.clone()), Some(line.to_owned()));
+                    Some(ChatEvent::Anchor { message, before, restore })
+                })
+            }
+            _ => None,
+        };
+        [Some(event), anchor].into_iter().flatten()
+    };
+    said(&ours).into_iter().flat_map(marked).collect()
+}
+
+fn said_by(line: &Value) -> Option<String> {
+    string(&line["uuid"])
+}
+
+/// The lines that a fork keeps.
+pub fn upto<'a>(lines: &'a [Value], last: Option<&str>) -> &'a [Value] {
+    let at = last.and_then(|last| lines.iter().position(|line| line["uuid"] == last));
+    at.map_or(lines, |at| &lines[..=at])
 }
 
 pub fn past(helper: &PastHelper) -> ChatEvent {

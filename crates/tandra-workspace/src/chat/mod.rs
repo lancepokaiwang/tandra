@@ -7,7 +7,9 @@ mod claude;
 mod codex;
 mod wishes;
 
+use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -99,8 +101,108 @@ pub enum ChatEvent {
         note: Option<String>,
         can_stop: bool,
     },
+    /// How much of what the model can remember is in use, in tokens.
+    Usage { used: u64, size: u64 },
+    /// What the agent wants to do, all of it.
+    Todo { steps: Vec<Step> },
+    /// The tool has found a title.
+    Titled { title: String },
+    /// Where to begin again to take a message of the user back.
+    Anchor {
+        /// `None` is the one that was sent last.
+        message: Option<String>,
+        /// The last thing before it. `None` if it is the first.
+        before: Option<String>,
+        /// Brings the files back as they were then.
+        restore: Option<String>,
+    },
+    /// The files that change to be as before `message`, or that have.
+    Restored { message: String, files: Vec<String>, done: bool, error: Option<String> },
+    /// The answer to a question beside the conversation.
+    Aside { id: String, text: Option<String>, error: Option<String> },
+    /// The agent has made it.
+    Picture { id: String, path: String },
+    /// The servers with tools that do not work, all of them.
+    Servers { servers: Vec<Server> },
     /// What happens inside of a helper.
     Inside { id: String, events: Vec<ChatEvent> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Step {
+    pub text: String,
+    pub state: StepState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepState {
+    Pending,
+    Active,
+    Done,
+}
+
+/// The tools have the same three states, and other names for them.
+fn todo(all: &Value, text: &str) -> ChatEvent {
+    let step = |one: &Value| {
+        let state = match one["status"].as_str() {
+            Some("completed") => StepState::Done,
+            Some("in_progress" | "inProgress") => StepState::Active,
+            _ => StepState::Pending,
+        };
+        Some(Step { text: string(&one[text])?, state })
+    };
+    ChatEvent::Todo { steps: all.as_array().into_iter().flatten().filter_map(step).collect() }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Server {
+    pub name: String,
+    pub state: ServerState,
+    pub error: Option<String>,
+    /// Whether the tool can try again.
+    pub can_connect: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerState {
+    Failed,
+    NeedsLogin,
+}
+
+/// Begins a new conversation with what was said in another one.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Fork {
+    /// The last thing that it keeps, as an `Anchor` names it. `None` is all.
+    pub upto: Option<String>,
+}
+
+/// What the user wants beside the conversation. A tool ignores what it cannot do.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Act {
+    /// Brings the files back. `dry` only tells which.
+    Restore {
+        message: String,
+        dry: bool,
+    },
+    Aside {
+        id: String,
+        question: String,
+    },
+    /// Lets the other windows of the tool know the name, too.
+    Name {
+        name: String,
+    },
+    /// Finds a title for a conversation about this.
+    Title {
+        about: String,
+    },
+    /// Tries to reach a server again.
+    Connect {
+        server: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -425,6 +527,7 @@ trait Translator: Send {
     /// The user looks at a helper, whose events may not have come by themselves.
     fn look(&mut self, _helper: &str, _out: &mut Out) {}
     fn stop(&mut self, _helper: &str, _out: &mut Out) {}
+    fn act(&mut self, _act: &Act, _out: &mut Out) {}
     /// Whether the tool has said all that there is to choose, or will not.
     fn settings_known(&self) -> bool;
 }
@@ -433,20 +536,26 @@ fn translator(
     program: Program,
     root: &Path,
     resume: Option<&str>,
+    fork: Option<Fork>,
+    history: &[Value],
     helpers: Vec<PastHelper>,
     wishes: Vec<Wish>,
 ) -> Result<Box<dyn Translator>> {
     let resume = resume.map(str::to_owned);
     let tool: Box<dyn Translator> = match program {
-        Program::Claude => Box::new(claude::Claude::new(helpers)),
-        Program::Codex => Box::new(codex::Codex::new(root, resume)),
-        Program::Antigravity => Box::new(acp::Acp::new(root, resume)),
+        Program::Claude => Box::new(claude::Claude::new(helpers).after(history)),
+        Program::Codex => Box::new(codex::Codex::new(root, resume).fork(fork)),
+        Program::Antigravity => Box::new(acp::Acp::new(root, resume).fork(fork)),
         Program::Shell => return Err(Error::Chat("a shell has no chat".into())),
     };
     Ok(Box::new(wishes::Wishing::new(tool, wishes)))
 }
 
-fn arguments(program: Program, resume: Option<&str>) -> Vec<&str> {
+fn arguments<'a>(
+    program: Program,
+    resume: Option<&'a str>,
+    fork: Option<&'a Fork>,
+) -> Vec<&'a str> {
     match program {
         Program::Claude => {
             let mut args = vec![
@@ -461,6 +570,11 @@ fn arguments(program: Program, resume: Option<&str>) -> Vec<&str> {
                 "stdio",
             ];
             args.extend(resume.into_iter().flat_map(|id| ["--resume", id]));
+            if let Some(fork) = fork {
+                args.push("--fork-session");
+                let upto = fork.upto.as_deref().into_iter();
+                args.extend(upto.flat_map(|id| ["--resume-session-at", id]));
+            }
             args
         }
         Program::Codex => vec!["app-server"],
@@ -480,6 +594,7 @@ struct Chat {
     program: Program,
     root: PathBuf,
     resume: Option<String>,
+    fork: Option<Fork>,
     emit: Emit,
     state: Mutex<State>,
 }
@@ -503,21 +618,26 @@ impl Chats {
         program: Program,
         root: &Path,
         resume: Option<&str>,
+        fork: Option<Fork>,
         history: &[Value],
         helpers: Vec<PastHelper>,
         wishes: Vec<Wish>,
         emit: impl Fn(Vec<ChatEvent>) + Send + Sync + 'static,
     ) -> Result<u32> {
         resume.map_or(Ok(()), check_id)?;
+        let upto = fork.as_ref().and_then(|fork| fork.upto.as_deref());
+        upto.map_or(Ok(()), check_id)?;
+        let history = claude::upto(history, upto);
         let mut before = claude::history(history);
         before.extend(helpers.iter().map(claude::past));
         let chat = Arc::new(Chat {
             program,
             root: root.to_owned(),
             resume: resume.map(str::to_owned),
+            fork: fork.clone(),
             emit: Arc::new(emit),
             state: Mutex::new(State {
-                translator: translator(program, root, resume, helpers, wishes)?,
+                translator: translator(program, root, resume, fork, history, helpers, wishes)?,
                 process: None,
                 closed: false,
             }),
@@ -531,7 +651,8 @@ impl Chats {
         let started = if program == Program::Claude {
             // Fails now and not after the first message.
             crate::usage::tool(program, &[]).map(|_| {
-                let conversation = chat.resume.clone();
+                // A fork gets its own id with the first message.
+                let conversation = chat.resume.clone().filter(|_| chat.fork.is_none());
                 before.push(ChatEvent::Ready { conversation, model: None });
                 (chat.emit)(before);
             })
@@ -607,6 +728,17 @@ impl Chats {
         Ok(())
     }
 
+    /// Also starts the tool, which may not have been needed until now.
+    pub fn act(&self, id: u32, act: &Act) -> Result<()> {
+        let chat = self.get(id)?;
+        let mut state = chat.lock();
+        if state.process.is_none() {
+            chat.run(&mut state)?;
+        }
+        chat.with(&mut state, |translator, out| translator.act(act, out));
+        Ok(())
+    }
+
     pub fn close(&self, id: u32) {
         let chat = self.lock().remove(&id);
         if let Some(chat) = chat {
@@ -658,8 +790,8 @@ impl Chat {
     }
 
     fn run(self: &Arc<Self>, state: &mut State) -> Result<()> {
-        let command =
-            crate::usage::tool(self.program, &arguments(self.program, self.resume.as_deref()))?;
+        let arguments = arguments(self.program, self.resume.as_deref(), self.fork.as_ref());
+        let command = crate::usage::tool(self.program, &arguments)?;
         self.run_command(state, command)
     }
 
@@ -675,6 +807,8 @@ impl Chat {
         if self.program == Program::Claude {
             // Not as an argument, which an older version would refuse.
             command.env("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1");
+            // Keeps the files as they were before each message.
+            command.env("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "1");
         }
         let mut child = command
             .current_dir(&self.root)
@@ -754,6 +888,20 @@ fn last_lines(errors: impl Read) -> String {
     Vec::from(last).join("\n")
 }
 
+/// An id that nobody else has. Not a secret.
+fn new_id() -> String {
+    let part = || RandomState::new().build_hasher().finish();
+    let (a, b) = (part(), part());
+    format!(
+        "{:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}",
+        a >> 32,
+        (a >> 16) & 0xffff,
+        a & 0xfff,
+        b >> 52,
+        b & 0xffff_ffff_ffff
+    )
+}
+
 /// The text of a field, `None` if it has none.
 fn string(value: &Value) -> Option<String> {
     value.as_str().filter(|text| !text.is_empty()).map(str::to_owned)
@@ -768,5 +916,7 @@ fn shorten(text: String) -> String {
     }
 }
 
+#[cfg(test)]
+mod feature_tests;
 #[cfg(test)]
 mod tests;

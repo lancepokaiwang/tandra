@@ -15,9 +15,9 @@ use tandra_history::{
     Conversation, History, Homes, Ledger, Running, Session, Spent, State as Doing, Tool, Watch,
 };
 use tandra_workspace::{
-    Account, Answer, ChatEvent, Chats, ClaudeSession, Diff, Entry, GoalAction, Limit, Opener,
-    PastHelper, Preview, Program, Pulls, Repository, TerminalEvent, Terminals, ToolSchedule, Wish,
-    account as ask_account, claude_sessions, create_folder,
+    Account, Act, Answer, ChatEvent, Chats, ClaudeSession, Diff, Entry, Fork, GoalAction, Limit,
+    Opener, PastHelper, Preview, Program, Pulls, Repository, TerminalEvent, Terminals,
+    ToolSchedule, Wish, account as ask_account, claude_sessions, create_folder,
     delete_conversation as delete_with_tool, find_repositories, git_diff, git_init, list_dir,
     list_files, old_picture, open_file, open_in, open_in_vscode, open_pulls,
     openers as find_openers, picture as read_picture, preview, repositories, show_in_file_manager,
@@ -384,6 +384,7 @@ pub async fn chat_open(
     project_id: i64,
     tool: Program,
     resume: Option<String>,
+    fork: Option<Fork>,
     wishes: Vec<Wish>,
     events: Channel<Vec<ChatEvent>>,
 ) -> Result<u32> {
@@ -407,6 +408,7 @@ pub async fn chat_open(
             tool,
             &root,
             resume.as_deref(),
+            fork,
             &history,
             helpers.collect(),
             wishes,

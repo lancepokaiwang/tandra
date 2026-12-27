@@ -97,8 +97,10 @@ fn codex_shows_earlier_messages() {
         output: Some("a".into()),
         state: Some(ToolState::Done),
     };
-    let expected = [text("1", Role::User, "hi", false), tool, text("3", Role::Agent, "yes", false)];
-    assert_eq!(out.events[..3], expected);
+    let anchor = ChatEvent::Anchor { message: Some("1".into()), before: None, restore: None };
+    let first = text("1", Role::User, "hi", false);
+    let expected = [first, anchor, tool, text("3", Role::Agent, "yes", false)];
+    assert_eq!(out.events[..4], expected);
 }
 
 #[test]
@@ -304,12 +306,14 @@ fn the_transcript_of_claude_shows_what_was_said() {
 {"type":"progress"}"#;
     let lines: Vec<Value> = lines.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     let events = claude::history(&lines);
+    let (message, restore) = (Some("1-0".into()), Some("1".into()));
+    let anchor = ChatEvent::Anchor { message, before: None, restore };
     assert_eq!(
-        events[..2],
-        [text("1-0", Role::User, "hi", false), text("4-0", Role::Agent, "yes", false)]
+        events[..3],
+        [text("1-0", Role::User, "hi", false), anchor, text("4-0", Role::Agent, "yes", false)]
     );
-    assert!(matches!(&events[2], ChatEvent::Tool { state: Some(ToolState::Done), .. }));
-    assert_eq!(events.len(), 3);
+    assert!(matches!(&events[3], ChatEvent::Tool { state: Some(ToolState::Done), .. }));
+    assert_eq!(events.len(), 4);
 }
 
 fn settings(out: &Out) -> Vec<(Kind, &str, usize)> {
@@ -533,6 +537,7 @@ fn run(script: &str) -> (tempfile::TempDir, Arc<Chat>, Receiver<Vec<ChatEvent>>)
         program: Program::Codex,
         root: folder.path().to_owned(),
         resume: None,
+        fork: None,
         emit: Arc::new(move |events| drop(tx.send(events))),
         state: Mutex::new(State {
             translator: Box::new(codex::Codex::new(folder.path(), None)),
@@ -1128,7 +1133,8 @@ fn antigravity_tells_which_work_it_has_dispatched() {
 fn an_earlier_conversation_starts_with_its_mode_too() {
     let wishes = vec![Wish { kind: Kind::Mode, value: "auto".into() }];
     let root = Path::new("C:/p");
-    let mut claude = translator(Program::Claude, root, Some("c"), Vec::new(), wishes).unwrap();
+    let mut claude =
+        translator(Program::Claude, root, Some("c"), None, &[], Vec::new(), wishes).unwrap();
     after(|out| claude.send("hi", out));
     hear(&mut *claude, CLAUDE_MODELS);
     let out = hear(&mut *claude, &claude_applied("b", "\"low\""));
@@ -1152,8 +1158,8 @@ fn claude_lists_its_commands() {
         &mut claude,
         r#"{"type":"control_response","response":{"response":{"models":[],"commands":[{"name":"compact","description":"Short","argumentHint":"<x>","builtin":true},{"name":"clear","builtin":true},{"name":"pdf:pdf","description":"Files","argumentHint":""}]}}}"#,
     );
-    let expected =
-        [("plan", None, false), ("compact", Some("<x>"), false), ("pdf:pdf", None, true)];
+    let own = [("plan", None, false), ("btw", None, false)];
+    let expected = [own[0], own[1], ("compact", Some("<x>"), false), ("pdf:pdf", None, true)];
     assert_eq!(commands(&out), expected);
 }
 
@@ -1176,7 +1182,12 @@ fn codex_lists_its_commands_and_skills() {
     let out = hear(&mut codex, THREAD);
     let asked = json!({"id": "skills", "method": "skills/list", "params": {"cwds": ["/work"]}});
     assert!(out.write.contains(&asked), "{:?}", out.write);
-    let own = [("goal", None, false), ("compact", None, false), ("review", None, false)];
+    let own = [
+        ("goal", None, false),
+        ("compact", None, false),
+        ("review", None, false),
+        ("btw", None, false),
+    ];
     let out = hear(&mut codex, SKILLS);
     assert_eq!(commands(&out), [&own[..], &[("pdf", None, true)]].concat());
     let out = hear(&mut codex, PERSISTENT);
@@ -1205,7 +1216,7 @@ fn a_tool_without_commands_goes_on() {
     let mut codex = codex(None);
     hear(&mut codex, THREAD);
     let out = hear(&mut codex, r#"{"id":"skills","error":{"message":"unknown method"}}"#);
-    assert_eq!(commands(&out).len(), 3);
+    assert_eq!(commands(&out).len(), 4);
     assert_eq!(out.events.len(), 1);
 }
 

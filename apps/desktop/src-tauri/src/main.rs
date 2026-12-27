@@ -51,6 +51,7 @@ fn main() {
             commands::chat_prepare,
             commands::chat_send,
             commands::chat_set,
+            commands::chat_act,
             commands::chat_answer,
             commands::chat_interrupt,
             commands::chat_look,
