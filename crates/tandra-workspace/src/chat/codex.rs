@@ -28,6 +28,9 @@ const AUTO: &str = "auto";
 /// The effort with which Codex works on by itself, and rests in between.
 const PERSISTENT: &str = "persistent";
 
+/// Begins a turn for a goal that Codex knows already.
+const GO_ON: &str = "Go on with the goal.";
+
 pub struct Codex {
     root: String,
     resume: Option<String>,
@@ -63,6 +66,14 @@ pub struct Codex {
     paths: HashMap<String, String>,
     /// Codex begins the next turn for its goal by itself.
     pursues: bool,
+    /// The goal is paused only until a turn has brought what the user has chosen.
+    renews: bool,
+    /// Codex has heard of that pause, so it begins no turn by itself.
+    paused: bool,
+    /// Has begun a turn here. Until then, one can only be from before.
+    begun: bool,
+    /// Said in a turn that ends for it, so that the next one has the new settings.
+    held: Vec<String>,
     /// Messages in the middle of a turn that Codex has not taken yet.
     steered: HashMap<String, String>,
 }
@@ -92,6 +103,10 @@ impl Codex {
             skills: Vec::new(),
             paths: HashMap::new(),
             pursues: false,
+            renews: false,
+            paused: false,
+            begun: false,
+            held: Vec::new(),
             steered: HashMap::new(),
         }
     }
@@ -100,6 +115,7 @@ impl Codex {
     fn begin_with(&mut self, method: &str, params: Value, out: &mut Out) {
         self.last_id += 1;
         self.stop = false;
+        self.begun = true;
         out.write.push(json!({"id": self.last_id, "method": method, "params": params}));
     }
 
@@ -118,6 +134,57 @@ impl Codex {
     fn set_goal(&self, mut params: Value, out: &mut Out) {
         params["threadId"] = json!(self.thread);
         out.write.push(json!({"id": "goal", "method": "thread/goal/set", "params": params}));
+    }
+
+    /// Only a turn that Tandra begins brings the new settings, so Codex must not begin the next.
+    fn renew(&mut self, out: &mut Out) {
+        self.renews = true;
+        self.paused = false;
+        self.set_goal(json!({"status": "paused"}), out);
+    }
+
+    /// Lets the goal go on with what the user has chosen meanwhile.
+    fn keep_up(&mut self, out: &mut Out) {
+        if !self.pursues || self.renews || self.changes.is_empty() {
+            return;
+        }
+        self.renew(out);
+        // Codex goes on with a goal from before at once, but has forgotten the mode.
+        if !self.begun {
+            self.end_turn(out);
+        }
+    }
+
+    /// Begins the turn that had to wait for the end of another. Whether there was one.
+    fn go_on(&mut self, out: &mut Out) -> bool {
+        let Some(thread) = self.thread.clone().filter(|_| self.turn.is_none()) else {
+            return false;
+        };
+        let held = std::mem::take(&mut self.held);
+        if held.is_empty() && !(self.renews && self.paused) {
+            return false;
+        }
+        if held.is_empty() {
+            self.start_turn(&thread, GO_ON, out);
+        } else {
+            let input = held.iter().map(|text| said(text)).collect();
+            self.start_with(&thread, input, out);
+        }
+        if std::mem::take(&mut self.renews) {
+            self.set_goal(json!({"status": "active"}), out);
+        }
+        true
+    }
+
+    /// The answer to this says nothing: the turn ends as always.
+    fn end_turn(&self, out: &mut Out) {
+        if let (Some(thread), Some(turn)) = (&self.thread, &self.turn) {
+            out.write.push(json!({
+                "id": "interrupt",
+                "method": "turn/interrupt",
+                "params": {"threadId": thread, "turnId": turn},
+            }));
+        }
     }
 
     /// Whether it was a command, which Codex does not look for in a message.
@@ -170,9 +237,22 @@ impl Codex {
     }
 
     fn keep_goal(&mut self, goal: &Value, out: &mut Out) {
-        let goal = goal_of(goal);
+        let mut goal = goal_of(goal);
+        if self.renews {
+            match goal.as_mut().map(|goal| &mut goal.status) {
+                Some(GoalStatus::Active) => {}
+                // It was not the user who has paused it.
+                Some(status @ GoalStatus::Paused) => {
+                    self.paused = true;
+                    *status = GoalStatus::Active;
+                }
+                _ => self.renews = false,
+            }
+        }
         self.pursues = goal.as_ref().is_some_and(|goal| goal.status == GoalStatus::Active);
         out.events.push(ChatEvent::Goal { goal });
+        self.keep_up(out);
+        self.go_on(out);
     }
 
     fn settings(&self) -> ChatEvent {
@@ -240,6 +320,9 @@ impl Codex {
             // Without a conversation, nothing can be done here.
             if id <= THREAD {
                 out.fatal = Some(error.into());
+            } else if self.turn.is_some() {
+                // Another turn has begun first, and goes on.
+                out.events.push(ChatEvent::Problem { error: error.into() });
             } else {
                 out.events.push(ChatEvent::Idle { error: Some(error.into()) });
             }
@@ -547,7 +630,10 @@ impl Codex {
                 self.turn = None;
                 self.stop = false;
                 let error = string(&params["turn"]["error"]["message"]);
-                out.events.push(ChatEvent::Idle { error });
+                // What was said has ended it, and the agent goes on with that.
+                let goes_on = !self.held.is_empty();
+                out.events.push(if goes_on { ChatEvent::Awake } else { ChatEvent::Idle { error } });
+                self.go_on(out);
             }
             _ => {
                 out.events.extend(self.item(method, params));
@@ -639,6 +725,13 @@ impl Translator for Codex {
         let (Some(thread), Some(turn)) = (&self.thread, &self.turn) else {
             return self.send(text, out);
         };
+        if !self.changes.is_empty() {
+            if self.held.is_empty() {
+                self.end_turn(out);
+            }
+            self.held.push(text.into());
+            return;
+        }
         self.last_id += 1;
         let id = format!("{STEER}{}", self.last_id);
         let params = json!({"threadId": thread, "expectedTurnId": turn, "input": [said(text)]});
@@ -649,15 +742,23 @@ impl Translator for Codex {
     fn goal(&mut self, action: GoalAction, out: &mut Out) {
         let Some(thread) = self.thread.clone() else { return };
         match action {
-            GoalAction::Pause => self.set_goal(json!({"status": "paused"}), out),
+            GoalAction::Pause => {
+                self.renews = false;
+                self.set_goal(json!({"status": "paused"}), out);
+            }
             GoalAction::Resume => {
                 self.stop = false;
-                if !self.changes.is_empty() && self.turn.is_none() {
-                    self.start_turn(&thread, "Go on with the goal.", out);
+                if !self.changes.is_empty() {
+                    if self.turn.is_some() {
+                        return self.renew(out);
+                    }
+                    self.start_turn(&thread, GO_ON, out);
                 }
+                self.renews = false;
                 self.set_goal(json!({"status": "active"}), out);
             }
             GoalAction::Clear => {
+                self.renews = false;
                 let params = json!({"threadId": thread});
                 out.write
                     .push(json!({"id": "goal", "method": "thread/goal/clear", "params": params}));
@@ -728,7 +829,10 @@ impl Translator for Codex {
                 change("model", json!(value));
                 self.model = Some(value.into());
                 // The next model may not know this one.
-                self.effort = self.default_effort();
+                let persists = self.effort.as_deref() == Some(PERSISTENT);
+                if !(persists && self.model().is_some_and(can_persist)) {
+                    self.effort = self.default_effort();
+                }
                 self.changes.insert("effort".into(), json!(self.effort));
             }
             "effort" => {
@@ -755,6 +859,7 @@ impl Translator for Codex {
             _ => {}
         }
         out.events.push(self.settings());
+        self.keep_up(out);
     }
 
     fn interrupt(&mut self, out: &mut Out) {
@@ -764,19 +869,18 @@ impl Translator for Codex {
             return;
         }
         // Codex would begin the next turn at once.
+        self.renews = false;
         if std::mem::take(&mut self.pursues) {
             self.set_goal(json!({"status": "paused"}), out);
         }
-        let (Some(thread), Some(turn)) = (&self.thread, &self.turn) else {
+        if !std::mem::take(&mut self.held).is_empty() {
+            // The turn ends already.
+            out.events.push(ChatEvent::Unsent);
+        } else if self.turn.is_some() {
+            self.end_turn(out);
+        } else {
             self.stop = self.thread.is_some();
-            return;
-        };
-        // The answer to this says nothing: the turn ends as always.
-        out.write.push(json!({
-            "id": "interrupt",
-            "method": "turn/interrupt",
-            "params": {"threadId": thread, "turnId": turn},
-        }));
+        }
     }
 }
 

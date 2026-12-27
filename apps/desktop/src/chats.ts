@@ -460,9 +460,12 @@ export class Chats {
     const chat = openChat(this.projectId, tool, resume, wishes, (events) => {
       if (!this.isOpen(key, chat)) return
       this.together(() => {
-        const before = this.state(key)?.conversation
+        const before = this.state(key)
         this.change(key, (state) => reduce(state, events))
-        if (this.state(key)?.conversation !== before) this.keepMode(key)
+        const now = this.state(key)
+        if (now?.conversation !== before?.conversation) this.keepMode(key)
+        // The next model does not have it, but the turn could go on for hours.
+        if (before && now && isPersistent(before) && !isPersistent(now) && now.busy && now.endless) this.interrupt(key)
         this.goOn(key)
       })
       this.note(key, events)
@@ -557,6 +560,9 @@ export class Chats {
 
   goal(key: string, action: GoalAction) {
     const entry = this.all.get(key)
+    if (action === 'resume') {
+      this.change(key, (state) => ({ ...state, stopped: false, error: undefined, failure: undefined }))
+    }
     entry?.chat.goal(action).catch((error) => this.trouble(key, entry.chat, error))
   }
 
@@ -652,6 +658,11 @@ export class Chats {
   send(key: string, text: string, author: Author = 'user', queued = false) {
     const entry = this.all.get(key)
     if (!entry || entry.ended) return
+    // The tool changes its mode by itself for this command.
+    if (author === 'user' && entry.tool === 'claude' && commandIn(text)?.name === 'plan') {
+      this.all.set(key, { ...entry, mode: 'plan' })
+      this.keepMode(key)
+    }
     const id = `${SENT}${++this.sent}`
     this.change(key, (state) => ({
       ...state,

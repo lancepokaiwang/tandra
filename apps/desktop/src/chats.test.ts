@@ -232,6 +232,7 @@ const IS_READY: ChatEvent = { type: 'ready', conversation: 'c', model: null }
 const opened = async (tool: 'codex' | 'claude' = 'codex', effort?: string) => {
   const calls: [string, Record<string, unknown>][] = []
   const chosen: unknown[] = []
+  const modes: unknown[] = []
   mockIPC((command, args) => {
     calls.push([command, args as Record<string, unknown>])
     return command === 'chat_open' ? 1 : null
@@ -240,7 +241,7 @@ const opened = async (tool: 'codex' | 'claude' = 'codex', effort?: string) => {
     chosen: () => (effort ? { effort } : {}),
     choose: (_, what) => void chosen.push(what),
     mode: () => undefined,
-    keepMode: () => {},
+    keepMode: (conversation, mode) => void modes.push([conversation, mode]),
   })
   chats.open('k', tool, null)
   const { events } = calls[0]![1] as { events: { onmessage: (events: ChatEvent[]) => void } }
@@ -252,7 +253,7 @@ const opened = async (tool: 'codex' | 'claude' = 'codex', effort?: string) => {
     chats.write('k', text)
     chats.submit('k')
   }
-  return { chats, chosen, sent, type, say: (...all: ChatEvent[]) => events.onmessage(all), state: () => chats.state('k')! }
+  return { chats, chosen, modes, sent, type, say: (...all: ChatEvent[]) => events.onmessage(all), state: () => chats.state('k')! }
 }
 
 test('only what the user writes can be a command', async () => {
@@ -389,4 +390,53 @@ test('between the turns of a goal the agent still works', () => {
   // One from before that nobody works on.
   expect(isWorking(after(goal('active')))).toBe(false)
   expect(isWorking(after({ type: 'working' }, goal('active'), { type: 'idle', error: 'no quota' }))).toBe(false)
+})
+
+test('the queue goes on with a goal that was stopped', async () => {
+  const { chats, sent, type, say, state } = await opened()
+  const goal = (status: 'active' | 'paused'): ChatEvent => ({ type: 'goal', goal: { objective: 'x', status, seconds: 1 } })
+  say(IS_READY)
+  type('go')
+  say({ type: 'working' }, goal('active'))
+  chats.interrupt('k')
+  say(goal('paused'), REST)
+  expect(state().stopped).toBe(true)
+  type('/goal resume')
+  say(goal('active'), { type: 'working' })
+  type('later')
+  say(REST)
+  expect((await sent('chat_send')).map(({ text }) => text)).toEqual(['go', 'later'])
+})
+
+test('a goal that goes on after an error counts as work', async () => {
+  const { chats, type, say, state } = await opened()
+  say(IS_READY)
+  type('go')
+  say({ type: 'working' }, { type: 'idle', error: 'no quota' })
+  chats.goal('k', 'resume')
+  expect(state()).toMatchObject({ stopped: false, failure: undefined, error: undefined })
+})
+
+test('a model without persistent mode stops its turn', async () => {
+  const { chats, sent, type, say, state } = await opened()
+  say(IS_READY, EFFORT('persistent', ...CAN))
+  type('go')
+  say({ type: 'working' })
+  chats.set('k', 'model', 'n')
+  say(EFFORT('persistent', ...CAN))
+  expect(await sent('chat_interrupt')).toHaveLength(0)
+  say(EFFORT('low', 'low'))
+  expect(await sent('chat_interrupt')).toHaveLength(1)
+  expect(state().stopped).toBe(true)
+})
+
+test('a plan that was typed is the mode of the conversation', async () => {
+  const claude = await opened('claude')
+  claude.say(IS_READY)
+  claude.type('/plan x')
+  expect(claude.modes).toEqual([['c', 'plan']])
+  const codex = await opened()
+  codex.say(IS_READY)
+  codex.type('/plan x')
+  expect(codex.modes).toEqual([])
 })

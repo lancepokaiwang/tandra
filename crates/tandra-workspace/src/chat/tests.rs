@@ -1475,3 +1475,152 @@ fn the_user_sees_that_a_conversation_was_shortened() {
         assert_eq!(hear(&mut codex, &line).events, [step("c", state)]);
     }
 }
+
+const ENDED: &str = r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"completed"}}}"#;
+
+fn statuses(out: &Out) -> Vec<GoalStatus> {
+    let goals = out.events.iter().filter_map(|event| match event {
+        ChatEvent::Goal { goal } => goal.as_ref().map(|goal| goal.status),
+        _ => None,
+    });
+    goals.collect()
+}
+
+/// It is in a turn for its goal, and the user chooses another mode.
+fn codex_with_a_new_mode() -> codex::Codex {
+    let mut codex = ready_codex(NO_PERSISTENT);
+    typed(&mut codex, "/goal fix it");
+    hear(&mut codex, &goal("active"));
+    hear(&mut codex, TURN);
+    let out = after(|out| codex.set("mode", "read", out));
+    // Else Codex would begin the next turn at once, without the mode.
+    assert_eq!(methods(&out), ["thread/goal/set"]);
+    assert_eq!(out.write[0]["params"], json!({"threadId": "t", "status": "paused"}));
+    codex
+}
+
+#[test]
+fn a_mode_chosen_during_a_goal_counts_from_the_next_turn() {
+    let mut codex = codex_with_a_new_mode();
+    // The user has not paused it.
+    assert_eq!(statuses(&hear(&mut codex, &goal("paused"))), [GoalStatus::Active]);
+    let out = hear(&mut codex, ENDED);
+    assert_eq!(methods(&out), ["turn/start", "thread/goal/set"]);
+    assert_eq!(out.write[0]["params"]["sandboxPolicy"]["type"], "readOnly");
+    assert_eq!(out.write[1]["params"]["status"], "active");
+    // Only once.
+    hear(&mut codex, &goal("active"));
+    hear(&mut codex, TURN);
+    assert!(hear(&mut codex, ENDED).write.is_empty());
+}
+
+#[test]
+fn a_mode_chosen_between_two_turns_waits_for_codex() {
+    let mut codex = codex_with_a_new_mode();
+    // Codex may have begun the next turn before it heard of the pause.
+    assert!(hear(&mut codex, ENDED).write.is_empty());
+    assert_eq!(methods(&hear(&mut codex, &goal("paused"))), ["turn/start", "thread/goal/set"]);
+}
+
+#[test]
+fn a_goal_that_was_stopped_does_not_go_on_for_a_new_mode() {
+    let acts: [fn(&mut codex::Codex, &mut Out); 3] = [
+        |codex, out| codex.interrupt(out),
+        |codex, out| codex.goal(GoalAction::Pause, out),
+        |codex, out| codex.goal(GoalAction::Clear, out),
+    ];
+    for act in acts {
+        let mut codex = codex_with_a_new_mode();
+        after(|out| act(&mut codex, out));
+        assert_eq!(statuses(&hear(&mut codex, &goal("paused"))), [GoalStatus::Paused]);
+        assert!(hear(&mut codex, ENDED).write.is_empty());
+    }
+    let mut codex = codex_with_a_new_mode();
+    assert_eq!(statuses(&hear(&mut codex, &goal("complete"))), [GoalStatus::Complete]);
+    assert!(hear(&mut codex, ENDED).write.is_empty());
+}
+
+#[test]
+fn a_goal_that_goes_on_in_a_turn_gets_the_new_mode_after_it() {
+    let mut codex = ready_codex(NO_PERSISTENT);
+    hear(&mut codex, TURN);
+    hear(&mut codex, &goal("paused"));
+    after(|out| codex.set("mode", "read", out));
+    after(|out| codex.goal(GoalAction::Resume, out));
+    assert_eq!(statuses(&hear(&mut codex, &goal("paused"))), [GoalStatus::Active]);
+    let out = hear(&mut codex, ENDED);
+    assert_eq!(methods(&out), ["turn/start", "thread/goal/set"]);
+    assert_eq!(out.write[0]["params"]["sandboxPolicy"]["type"], "readOnly");
+}
+
+#[test]
+fn a_goal_from_before_does_not_go_on_without_the_mode() {
+    // Codex goes on with it as soon as the conversation is open.
+    let mut codex = wishing(codex(Some("t")), &[(Kind::Mode, "read")]);
+    hear(&mut codex, THREAD);
+    hear(&mut codex, TURN);
+    hear(&mut codex, NO_PERSISTENT);
+    let out = hear(&mut codex, &goal("active"));
+    assert_eq!(methods(&out), ["thread/goal/set", "turn/interrupt"]);
+    hear(&mut codex, &goal("paused"));
+    let out = hear(&mut codex, &ENDED.replace("completed\"}", "interrupted\"}"));
+    assert_eq!(methods(&out), ["turn/start", "thread/goal/set"]);
+    assert_eq!(out.write[0]["params"]["sandboxPolicy"]["type"], "readOnly");
+}
+
+#[test]
+fn what_is_said_in_a_rest_brings_the_new_mode() {
+    let mut codex = ready_codex(PERSISTENT);
+    typed(&mut codex, "/persistent fix it");
+    hear(&mut codex, TURN);
+    hear(&mut codex, &sleep("started", "t"));
+    after(|out| codex.set("mode", "read", out));
+    assert_eq!(methods(&after(|out| codex.steer("one", out))), ["turn/interrupt"]);
+    assert!(after(|out| codex.steer("two", out)).write.is_empty());
+    let out = hear(&mut codex, ENDED);
+    // The agent goes on, so the window hears of no end.
+    assert_eq!(out.events, [ChatEvent::Awake]);
+    assert_eq!(methods(&out), ["turn/start"]);
+    assert_eq!(
+        out.write[0]["params"]["input"],
+        json!([
+            {"type": "text", "text": "one", "text_elements": []},
+            {"type": "text", "text": "two", "text_elements": []},
+        ])
+    );
+    assert_eq!(out.write[0]["params"]["sandboxPolicy"]["type"], "readOnly");
+}
+
+#[test]
+fn stopping_takes_back_what_was_said_in_a_rest() {
+    let mut codex = ready_codex(PERSISTENT);
+    typed(&mut codex, "/persistent fix it");
+    hear(&mut codex, TURN);
+    after(|out| codex.set("mode", "read", out));
+    after(|out| codex.steer("one", out));
+    assert_eq!(after(|out| codex.interrupt(out)).events, [ChatEvent::Unsent]);
+    let out = hear(&mut codex, ENDED);
+    assert!(out.write.is_empty());
+    assert_eq!(out.events, [ChatEvent::Idle { error: None }]);
+}
+
+#[test]
+fn persistent_mode_stays_if_the_next_model_has_it() {
+    let mut codex = ready_codex(
+        &PERSISTENT.replace(r#"{"reasoningEffort":"high"}"#, r#"{"reasoningEffort":"persistent"}"#),
+    );
+    after(|out| codex.set("effort", "persistent", out));
+    let out = after(|out| codex.set("model", "n", out));
+    assert_eq!(settings(&out)[1].1, "persistent");
+}
+
+#[test]
+fn a_command_that_fails_does_not_end_a_turn_that_runs() {
+    let mut codex = ready_codex(NO_PERSISTENT);
+    let id = typed(&mut codex, "/compact").write[0]["id"].clone();
+    let failed = json!({"id": id, "error": {"message": "busy"}}).to_string();
+    hear(&mut codex, TURN);
+    assert_eq!(hear(&mut codex, &failed).events, [ChatEvent::Problem { error: "busy".into() }]);
+    hear(&mut codex, ENDED);
+    assert_eq!(hear(&mut codex, &failed).events, [ChatEvent::Idle { error: Some("busy".into()) }]);
+}
