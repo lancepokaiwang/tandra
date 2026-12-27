@@ -182,7 +182,7 @@
 :root[data-accent='own'] {
   --accent: light-dark(var(--own-light), var(--own-dark));
   --switch-on: light-dark(var(--own-light), color-mix(in srgb, var(--own-dark) 72%, #000));
-  --active: color-mix(in srgb, var(--accent) 12%, var(--panel));
+  --active: color-mix(in srgb, var(--accent) 9%, var(--panel));
 }
 /* Spacing, corners and texts are multiples of these. */
 :root {
@@ -344,7 +344,7 @@ select {
 
 .app {
   display: grid;
-  grid-template-columns: 224px minmax(0, 1fr);
+  grid-template-columns: calc(224 * var(--f)) minmax(0, 1fr);
   /* Long lists scroll inside instead of making the window content taller. */
   grid-template-rows: minmax(0, 1fr);
   height: 100%;
@@ -357,7 +357,7 @@ select {
 .app > .sidebar {
   position: relative;
   z-index: 8;
-  width: 224px;
+  width: calc(224 * var(--f));
   overflow: hidden;
   background: var(--base);
   border-radius: 0 calc(16 * var(--r)) calc(16 * var(--r)) 0;
@@ -427,6 +427,15 @@ main {
 }
 .sidebar .place {
   position: relative;
+}
+/* The name says more than the words of the state. */
+.sidebar:not(.rail) .place .name {
+  min-width: 5em;
+}
+.sidebar:not(.rail) .agent-state {
+  flex: 0 1 auto;
+  min-width: calc(14 * var(--f));
+  overflow: hidden;
 }
 .places.slide::before {
   width: calc(100% - var(--x, 0px));
@@ -1445,6 +1454,13 @@ header h2 {
   color: var(--muted);
   text-align: center;
   animation: enter var(--slow) var(--ease);
+}
+.widget .nothing {
+  flex: 1;
+  align-content: center;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 calc(8 * var(--u));
 }
 .nothing button {
   color: var(--text);
@@ -4711,8 +4727,9 @@ progress::-webkit-progress-value {
   border-color: var(--accent);
 }
 .schedules {
+  flex: 1;
   max-width: 900px;
-  padding: calc(18 * var(--u)) calc(22 * var(--u));
+  padding: calc(20 * var(--u)) calc(20 * var(--u)) calc(28 * var(--u)) calc(10 * var(--u));
   overflow-y: auto;
 }
 .schedules header {
@@ -5052,7 +5069,17 @@ progress::-webkit-progress-value {
 }
 
 /* The colours glide when the theme changes. */
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: 260ms;
+:root[data-gliding],
+:root[data-gliding] *,
+:root[data-gliding] *::before,
+:root[data-gliding] *::after {
+  transition: background-color 260ms, color 260ms, border-color 260ms, outline-color 260ms, stroke 260ms !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-gliding],
+  :root[data-gliding] *,
+  :root[data-gliding] *::before,
+  :root[data-gliding] *::after {
+    transition: none !important;
+  }
 }

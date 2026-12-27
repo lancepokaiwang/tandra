@@ -57,8 +57,8 @@ export function Widgets(props: {
   const passed = useRef<string>(undefined)
   const widgets = draft ?? props.widgets
   const shown = widgets.filter(({ id }) => props.content[id])
-  // While one is dragged, all have their own sizes.
-  const sizes = draft ? shown : lowered(shown, (id) => !!props.content[id]!.empty)
+  /** As they are seen. */
+  const sizes = lowered(shown, (id) => !!props.content[id]!.empty)
 
   const begin = (e: PointerEvent, id: Widget['id']) => {
     if (e.button !== 0) return
@@ -83,7 +83,16 @@ export function Widgets(props: {
     // The gap depends on the density.
     const gap = parseFloat(getComputedStyle(grid.current!).columnGap) || GAP
     const column = (grid.current!.clientWidth + gap) / 12
-    setDraft(sized(widgets, id, (e.clientX - left + gap) / column, (e.clientY - top + gap) / (ROW + gap)))
+    resize(id, (e.clientX - left + gap) / column, (e.clientY - top + gap) / (ROW + gap), setDraft)
+  }
+  /** From the size that is seen. The same size again is no choice of the user. */
+  function resize(id: Widget['id'], w: number, h: number, change: (widgets: Widget[]) => void) {
+    const now = sizes.find((widget) => widget.id === id)!
+    const next = sized(widgets, id, w, h).find((widget) => widget.id === id)!
+    if (next.w === now.w && next.h === now.h) return
+    // Only the width has changed, so the height that is not seen stays.
+    const own = widgets.find((widget) => widget.id === id)!.h
+    change(sized(widgets, id, next.w, next.h === now.h ? own : next.h))
   }
   const drop = () => {
     if (draft && JSON.stringify(draft) !== JSON.stringify(props.widgets)) props.onChange(draft)
@@ -95,7 +104,8 @@ export function Widgets(props: {
     if (!step) return
     e.preventDefault()
     const [x, y] = step as [number, number]
-    if (resizes || e.shiftKey) return props.onChange(sized(props.widgets, widget.id, widget.w + x, widget.h + y))
+    const seen = sizes[shown.indexOf(widget)]!
+    if (resizes || e.shiftKey) return resize(widget.id, seen.w + x, seen.h + y, props.onChange)
     // Past the next one that can be seen.
     const next = shown[shown.indexOf(widget) + x + y]
     if (next) props.onChange(moved(props.widgets, widget.id, props.widgets.indexOf(next)))

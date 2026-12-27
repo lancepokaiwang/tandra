@@ -101,25 +101,16 @@ test('broken values of the look are the same as none', () => {
   expect(root.dataset.accent).toBeUndefined()
 })
 
-test('of several quick changes of the colours the last one counts', async () => {
-  const late: (() => void)[] = []
-  document.startViewTransition = ((change: () => void) => {
-    late.push(change)
-    return { ready: Promise.resolve() }
-  }) as unknown as typeof document.startViewTransition
-  try {
-    render(<App />)
-    await click('設定')
-    await userEvent.click(await screen.findByRole('radio', { name: '玫瑰' }))
-    await userEvent.click(screen.getByRole('radio', { name: '石墨' }))
-    fireEvent.change(screen.getByLabelText(/^自選主色/), { target: { value: '#123456' } })
-    expect(late.length).toBe(2)
-    late.forEach((change) => change())
-    expect(root.dataset.palette).toBe('graphite')
-    expect(root.dataset.accent).toBe('own')
-  } finally {
-    delete (document as Partial<Document>).startViewTransition
-  }
+test('the colours glide to the next theme, and only for a moment', async () => {
+  render(<App />)
+  expect(root.dataset.gliding).toBeUndefined()
+  await click('設定')
+  await userEvent.click(await screen.findByRole('radio', { name: '玫瑰' }))
+  await userEvent.click(screen.getByRole('radio', { name: '石墨' }))
+  expect(root.dataset).toMatchObject({ palette: 'graphite', gliding: '' })
+  // A change of the accent leaves no glide behind.
+  fireEvent.change(screen.getByLabelText(/^自選主色/), { target: { value: '#123456' } })
+  await waitFor(() => expect(root.dataset.gliding).toBeUndefined())
 })
 
 test('a line of the overview is low while all in it are empty', () => {
@@ -139,4 +130,51 @@ test('a project without tasks offers to add one', async () => {
   await waitFor(() => expect(screen.getByText('還沒有任務。AI 會建立，你也可以自己新增。')).toBeTruthy())
   await userEvent.click(within(document.querySelector<HTMLElement>('.nothing')!).getByRole('button', { name: '新增任務' }))
   expect(await screen.findByRole('dialog', { name: '新增任務' })).toBeTruthy()
+})
+
+test('touching a widget changes nothing while a line is low', async () => {
+  render(<App />)
+  const spans = () => [...document.querySelectorAll<HTMLElement>('[data-widget]')].map((one) => `${one.dataset.widget} ${one.style.gridRow}`)
+  await waitFor(() => expect(spans()[0]).toBe('waiting span 3'))
+  const before = spans()
+  const widget = document.querySelector<HTMLElement>('[data-widget=waiting]')!
+  const grid = widget.parentElement!
+  Object.defineProperty(grid, 'clientWidth', { value: 12 * 80 - 12 })
+  widget.getBoundingClientRect = () => ({ left: 0, top: 0 }) as DOMRect
+  const corner = widget.querySelector<HTMLElement>('.corner')!
+  corner.setPointerCapture = () => {}
+  corner.hasPointerCapture = () => true
+  fireEvent.pointerDown(corner, { button: 0, pointerId: 1 })
+  expect(spans()).toEqual(before)
+  // The corner is 4 columns and 3 rows away.
+  fireEvent.pointerMove(corner, { pointerId: 1, clientX: 4 * 80 - 12, clientY: 3 * 48 - 12 })
+  fireEvent.lostPointerCapture(corner, { pointerId: 1 })
+  expect(spans()).toEqual(before)
+  expect(saved().widgets).toBeUndefined()
+  // It is as low as it can be, and grows from what is seen.
+  fireEvent.keyDown(corner, { key: 'ArrowUp' })
+  expect(spans()).toEqual(before)
+  fireEvent.keyDown(corner, { key: 'ArrowDown' })
+  expect(spans()[0]).toBe('waiting span 4')
+})
+
+test('the size of the texts is set before the page is drawn with it', async () => {
+  render(<App />)
+  await click('設定')
+  await userEvent.click(await screen.findByRole('radio', { name: '特大' }))
+  const seen: (string | undefined)[] = []
+  const get = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth')!
+  Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+    configurable: true,
+    get() {
+      seen.push(root.dataset.text)
+      return 0
+    },
+  })
+  try {
+    await userEvent.click(within(screen.getByRole('group', { name: '介面字級' })).getByRole('radio', { name: '小' }))
+  } finally {
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', get)
+  }
+  expect(new Set(seen)).toEqual(new Set(['small']))
 })

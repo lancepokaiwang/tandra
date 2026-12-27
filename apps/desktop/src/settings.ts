@@ -241,33 +241,42 @@ function read(): Settings {
 /** A function gets what is saved now, for a part that grows. */
 export type ChangeSettings = (change: Partial<Settings> | ((now: Settings) => Partial<Settings>)) => void
 
+/** Before anything is drawn, because components measure themselves then. */
+function withSizes(settings: Settings): Settings {
+  const { density, corners, textSize } = settings
+  Object.assign(document.documentElement.dataset, { density, corners, text: textSize })
+  return settings
+}
+
+/** A little longer than in the styles. */
+const GLIDE_MS = 320
+
 export function useSettingsStore(): [Settings, ChangeSettings] {
-  const [settings, setSettings] = useState(read)
-  const { theme, palette, accent, density, corners, textSize, motion } = settings
-  const colors = useRef({ theme, palette, accent, seen: '' })
-  // The colours change together, and glide if the window can do that.
+  const [settings, setSettings] = useState(() => withSizes(read()))
+  const { theme, palette, accent, motion } = settings
+  const before = useRef('')
+  // The colours glide to the next theme.
   useLayoutEffect(() => {
     const root = document.documentElement
-    const { seen } = colors.current
-    colors.current = { theme, palette, accent, seen: `${theme} ${palette}` }
-    const change = () => {
-      // It can run later, and then the newest choice counts.
-      const { theme, palette, accent } = colors.current
-      root.dataset.theme = theme
-      root.dataset.palette = palette
-      if (accent) root.dataset.accent = 'own'
-      else delete root.dataset.accent
-      root.style.setProperty('--own-light', accent && fitAccent(accent, 'light'))
-      root.style.setProperty('--own-dark', accent && fitAccent(accent, 'dark'))
-    }
+    const now = `${theme} ${palette}`
     // The accent follows the pointer in the colour field, so it must not wait.
-    const still = !seen || seen === colors.current.seen || !motion || !document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (still) change()
-    else document.startViewTransition(change).ready.catch(() => {})
+    const glides = motion && before.current !== '' && before.current !== now
+    before.current = now
+    if (glides) root.dataset.gliding = ''
+    root.dataset.theme = theme
+    root.dataset.palette = palette
+    if (accent) root.dataset.accent = 'own'
+    else delete root.dataset.accent
+    root.style.setProperty('--own-light', accent && fitAccent(accent, 'light'))
+    root.style.setProperty('--own-dark', accent && fitAccent(accent, 'dark'))
+    if (!glides) return
+    const end = () => delete root.dataset.gliding
+    const timer = setTimeout(end, GLIDE_MS)
+    return () => {
+      clearTimeout(timer)
+      end()
+    }
   }, [theme, palette, accent])
-  useLayoutEffect(() => {
-    Object.assign(document.documentElement.dataset, { density, corners, text: textSize })
-  }, [density, corners, textSize])
   useEffect(() => {
     setWindowTheme(theme === 'system' ? null : theme).catch(() => {})
   }, [theme])
@@ -276,7 +285,7 @@ export function useSettingsStore(): [Settings, ChangeSettings] {
   }, [motion])
   // Another window may have changed them, for example turned updates off.
   useEffect(() => {
-    const again = () => setSettings(read())
+    const again = () => setSettings(withSizes(read()))
     window.addEventListener('storage', again)
     window.addEventListener('focus', again)
     return () => {
@@ -288,7 +297,7 @@ export function useSettingsStore(): [Settings, ChangeSettings] {
     const now = read()
     const next = { ...now, ...(typeof part === 'function' ? part(now) : part) }
     localStorage.setItem(KEY, JSON.stringify(next))
-    setSettings(next)
+    setSettings(withSizes(next))
   }
   return [settings, change]
 }

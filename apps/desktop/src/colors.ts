@@ -23,10 +23,10 @@ export const mix = (a: string, b: string, part: number): string => {
 }
 
 /** How much of the accent is behind the current item. The same as in the styles. */
-export const SOFT = 0.12
+export const SOFT = 0.09
 const PANEL = { light: '#ffffff', dark: '#1a1d24' }
 /** The backgrounds of all palettes on which it is hardest to read. */
-const HARDEST = { light: '#e9ede9', dark: '#24201d' }
+const HARDEST = { light: ['#e9ede9', '#ece5da'], dark: ['#1d2c30', '#29231c'] }
 
 /** The colour of the user, darker or lighter until it can be read on every palette. */
 export function fitAccent(hex: string, scheme: 'light' | 'dark'): string {
@@ -34,7 +34,7 @@ export function fitAccent(hex: string, scheme: 'light' | 'dark'): string {
   for (let part = 0; part < 1; part += 0.02) {
     const color = mix(hex, end, part)
     const soft = mix(PANEL[scheme], color, SOFT)
-    if (contrast(color, HARDEST[scheme]) >= 4.6 && contrast(color, soft) >= 4.6) return color
+    if (HARDEST[scheme].every((back) => contrast(color, back) >= 4.6) && contrast(color, soft) >= 4.6) return color
   }
   return end
 }

@@ -31,15 +31,16 @@ test.each(PALETTES)('texts can be read in %s', (palette) => {
   }
 })
 
-test.each(['#ffff00', '#000000', '#ffffff', '#808080', '#ff0000', '#0000ff', '#4f46e5'])('%s as the accent can be read in all palettes', (hex) => {
+test.each(['#ffff00', '#000000', '#ffffff', '#808080', '#ff0000', '#0000ff', '#4f46e5', '#f0a578', '#ff00e1'])('%s as the accent can be read in all palettes', (hex) => {
   for (const scheme of ['light', 'dark'] as const) {
     const accent = fitAccent(hex, scheme)
     for (const palette of PALETTES) {
       const colors = colorsOf(palette)
       const panel = colors.panel![scheme]
-      for (const back of [colors.base![scheme], panel, colors.raised![scheme], mix(panel, accent, SOFT)]) {
+      for (const back of [colors.base![scheme], panel, colors.raised![scheme], colors.hover![scheme], mix(panel, accent, SOFT)]) {
         expect(contrast(accent, back), `${palette} ${scheme} ${back}`).toBeGreaterThan(4.5)
       }
+      expect(contrast(colors.muted![scheme], mix(panel, accent, SOFT)), `muted, ${palette} ${scheme}`).toBeGreaterThan(4.3)
     }
   }
 })
