@@ -5333,3 +5333,13 @@ fieldset.found small {
   background: var(--amber-soft);
   border-radius: calc(10 * var(--r));
 }
+/* A long reason must not push the rest out of the row. */
+.task-row small > * {
+  flex: none;
+}
+.task-row small > .note {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
