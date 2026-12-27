@@ -1,5 +1,5 @@
 import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from 'react'
-import type { Spot } from '../sidebar'
+import { END, type Spot } from '../sidebar'
 
 /** Less than this is a click by a hand that is not quite still. */
 const SLOP = 6
@@ -18,9 +18,10 @@ function spotAt(key: string, x: number, y: number): Spot | null {
   const { top, height } = over.getBoundingClientRect()
   const part = (y - top) / height
   if (isPlace(target) !== isPlace(key)) return null
+  if (target === END) return { key: END, where: 'before' }
   if (isFolder(target) && !isFolder(key)) {
     if (part < 0.3) return { key: target, where: 'before' }
-    // Below the name of an open folder is its first project, not the end of it.
+    // Right below the name of an open folder is still inside it.
     return { key: target, where: part > 0.7 && over.dataset.open === undefined ? 'after' : 'into' }
   }
   // A folder goes next to another one, and never into it.
@@ -44,6 +45,8 @@ export function useDrag(onDrop: (key: string, spot: Spot) => void) {
     let given = false
     let spot: Spot | null = null
     const move = (e: PointerEvent) => {
+      // The button was let go where this window did not see it.
+      if (given && e.buttons === 0) return stop.current()
       if (given || (!dragged && Math.hypot(e.clientX - x, e.clientY - y) < SLOP)) return
       dragged = true
       spot = spotAt(key, e.clientX, e.clientY)
@@ -70,7 +73,7 @@ export function useDrag(onDrop: (key: string, spot: Spot) => void) {
       setTimeout(() => window.removeEventListener('click', swallow, true))
       if (!given && spot) drop.current(key, spot)
     }
-    const all = { pointermove: move, pointerup: end, pointercancel: cancel, keydown: press, blur: cancel }
+    const all = { pointermove: move, pointerup: end, pointercancel: cancel, keydown: press, blur: giveUp }
     function cancel() {
       giveUp()
       stop.current()
@@ -89,5 +92,7 @@ export function useDrag(onDrop: (key: string, spot: Spot) => void) {
     'data-spot': now?.spot?.key === key ? now.spot.where : undefined,
     onPointerDown: (e: ReactPointerEvent) => begin(e, key),
   })
-  return { item, dragging: now !== undefined }
+  /** What the space below all items needs. */
+  const end = { 'data-drag': END, 'data-spot': now?.spot?.key === END ? now.spot.where : undefined }
+  return { item, end, dragging: now !== undefined }
 }

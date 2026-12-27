@@ -53,14 +53,14 @@ export function leftOver(limits: Limit[]): number | null {
 export function UsageRings({ usage, onOpen }: { usage: Usage; onOpen: () => void }) {
   const t = useTexts()
   const rings = SUBSCRIPTIONS.flatMap((s) => {
-    const limits = usage.answers[s]?.limits ?? []
+    const { limits = [], error } = usage.answers[s] ?? {}
     const left = leftOver(limits)
-    return left === null ? [] : [{ s, limits, left }]
+    return left === null ? [] : [{ s, limits, left, error }]
   })
   if (rings.length === 0) return null
   return (
     <div className="rings" role="group" aria-label={t.usageRings}>
-      {rings.map(({ s, limits, left }) => {
+      {rings.map(({ s, limits, left, error }) => {
         const lines = limits.filter(isKnown).map((limit) =>
           [
             limit.name ? `${t.windows[limit.window]} (${limit.name})` : t.windows[limit.window],
@@ -68,9 +68,11 @@ export function UsageRings({ usage, onOpen }: { usage: Usage; onOpen: () => void
             ...(limit.resets_at === null ? [] : [t.resets(resetTime(limit.resets_at, t))]),
           ].join(' · '),
         )
-        const label = [t.programs[s], ...lines].join('\n')
+        // The last numbers stay, but not as if they were new.
+        const old = error !== undefined
+        const label = [t.programs[s], ...lines, ...(old ? [describeError(error, t)] : [])].join('\n')
         return (
-          <button key={s} className={`ring ${levelOf(100 - left)}`} aria-label={label} title={label} onClick={onOpen}>
+          <button key={s} className={`ring ${levelOf(100 - left)} ${old ? 'old' : ''}`} aria-label={label} title={label} onClick={onOpen}>
             <i style={{ '--part': left / 100 } as CSSProperties} />
             <Icon name={s} size={12} />
           </button>

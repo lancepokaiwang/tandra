@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { Now } from '../agents'
 import { type Conversation, listConversations, listFiles, listTasks, type Project, type Task } from '../api'
 import { useLoaded } from '../hooks'
@@ -44,6 +44,8 @@ export function useQuickKeys(open: () => void) {
   }, [])
 }
 
+const keyOf = ({ tool, id }: Conversation) => `conversation ${tool} ${id}`
+
 /** One field that finds projects, files, tasks, conversations and actions. */
 export function QuickOpen(props: {
   projects: Project[]
@@ -77,26 +79,37 @@ export function QuickOpen(props: {
     ])
     return { files, tasks }
   })
-  const [chats, setChats] = useState<Chat[]>([])
+  const [read, setRead] = useState<Chat[]>([])
   /** How many projects are still to be read. */
   const [unread, setUnread] = useState(props.places.length)
   useEffect(() => {
     let gone = false
     // What the user looks at comes first.
     const waiting = props.places.toSorted((a, b) => Number(b.id === project?.id) - Number(a.id === project?.id))
-    const read = async () => {
+    const readNext = async () => {
       for (let one = waiting.shift(); one && !gone; one = waiting.shift()) {
         const { id } = one
         const tools = await listConversations(id).catch(() => [])
         if (gone) return
-        setChats((all) => [...all, ...tools.flatMap((tool) => tool.conversations).map((conversation) => ({ project: id, conversation }))])
+        setRead((all) => [...all, ...tools.flatMap((tool) => tool.conversations).map((conversation) => ({ project: id, conversation }))])
         setUnread((count) => count - 1)
       }
     }
     // The records of three tools are read for each, so not all at once.
-    for (let i = 0; i < AT_ONCE; i++) read()
+    for (let i = 0; i < AT_ONCE; i++) readNext()
     return () => void (gone = true)
   }, [])
+  /** A project inside another one shares its conversations with it. They belong to the inner one, with the longer path. */
+  const chats = useMemo(() => {
+    const depth = (chat: Chat) => props.places.find((p) => p.id === chat.project)?.path.length ?? 0
+    const all = new Map<string, Chat>()
+    for (const chat of read) {
+      const key = keyOf(chat.conversation)
+      const other = all.get(key)
+      if (!other || depth(chat) > depth(other)) all.set(key, chat)
+    }
+    return [...all.values()]
+  }, [read, props.places])
   const titleOf = (c: Conversation) => nameIn(names, c) ?? (c.title ? shortTitle(c.title) : t.untitled)
   const projectName = (id: number) => props.places.find((p) => p.id === id)?.name
   const wanted = query.trim().toLowerCase()
@@ -137,9 +150,10 @@ export function QuickOpen(props: {
       const recent = chats
         .filter(({ conversation: c }) => !isArchived(archived, c) && !waiting.some((agent) => agent.tool === c.tool && agent.id === c.id))
         .sort((a, b) => b.conversation.at - a.conversation.at)
-      for (const { project, conversation } of recent.slice(0, RECENT)) {
+      // The chosen one stays when newer ones push it down.
+      for (const { project, conversation } of recent.filter((chat, i) => i < RECENT || keyOf(chat.conversation) === chosen)) {
         all.push({
-          key: `conversation ${conversation.tool} ${conversation.id}`,
+          key: keyOf(conversation),
           group: t.searchRecent,
           icon: conversation.tool,
           label: titleOf(conversation),
@@ -176,7 +190,7 @@ export function QuickOpen(props: {
     }
     for (const { project: id, conversation } of chats) {
       add({
-        key: `conversation ${conversation.tool} ${conversation.id}`,
+        key: keyOf(conversation),
         icon: conversation.tool,
         label: titleOf(conversation),
         where: id === project?.id ? t.conversations : `${t.conversations} · ${projectName(id)}`,

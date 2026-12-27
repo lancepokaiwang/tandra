@@ -319,6 +319,7 @@ export function ProjectList(props: {
             )
           })}
         </ul>
+        <div className="below" {...drag.end} />
       </div>
       <div className="sidebar-end">
         {props.usage && <UsageRings usage={props.usage} onOpen={() => props.onSelect(null)} />}

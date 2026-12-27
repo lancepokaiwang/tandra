@@ -86,8 +86,14 @@ export function useSlider<T extends HTMLElement>() {
     }
     // Without a size the container is hidden, and nobody sees the mark.
     if (item.offsetWidth === 0) return
-    box.style.setProperty('--x', `${item.offsetLeft}px`)
-    box.style.setProperty('--y', `${item.offsetTop}px`)
+    let [x, y] = [0, 0]
+    // Something between the two can have a position of its own.
+    for (let at: Element | null = item; at instanceof HTMLElement && at !== box && box.contains(at); at = at.offsetParent) {
+      x += at.offsetLeft
+      y += at.offsetTop
+    }
+    box.style.setProperty('--x', `${x}px`)
+    box.style.setProperty('--y', `${y}px`)
     box.style.setProperty('--w', `${item.offsetWidth}px`)
     box.style.setProperty('--h', `${item.offsetHeight}px`)
     // The first place is taken without gliding in from the corner.

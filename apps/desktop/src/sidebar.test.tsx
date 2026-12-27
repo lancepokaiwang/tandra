@@ -173,3 +173,102 @@ test('the search shows what waits and the last conversations before a letter is 
   await userEvent.keyboard('{Enter}')
   await waitFor(() => expect(row('two').getAttribute('aria-current')).toBe('page'))
 })
+
+test('a project can be dragged below an open folder at the end', async () => {
+  localStorage.setItem('tandra.settings', JSON.stringify({ projectTree: [1, { id: 'f', name: 'Work', open: true, projects: [2, 3] }] }))
+  await start()
+  const end = document.querySelector<HTMLElement>('[data-drag="end"]')!
+  document.elementsFromPoint = () => [end]
+  fireEvent.pointerDown(row('two'), { button: 0, clientX: 10, clientY: 10 })
+  fireEvent.pointerMove(window, { clientX: 10, clientY: 60 })
+  expect(end.dataset.spot).toBe('before')
+  fireEvent.pointerUp(window)
+  expect(saved().projectTree).toEqual([1, { id: 'f', name: 'Work', open: true, projects: [3] }, 2])
+})
+
+test('a drag that the window lost does not open the project', async () => {
+  await start()
+  document.elementsFromPoint = () => []
+  fireEvent.pointerDown(row('one'), { button: 0, clientX: 10, clientY: 10 })
+  fireEvent.pointerMove(window, { clientX: 10, clientY: 60 })
+  fireEvent.blur(window)
+  fireEvent.pointerUp(window)
+  fireEvent.click(row('one'))
+  expect(row('one').hasAttribute('aria-current')).toBe(false)
+})
+
+test('the mark is behind the current item, however deep that is', async () => {
+  const define = (name: string, get: (this: HTMLElement) => unknown) => {
+    const before = Object.getOwnPropertyDescriptor(HTMLElement.prototype, name)!
+    Object.defineProperty(HTMLElement.prototype, name, { configurable: true, get })
+    return () => Object.defineProperty(HTMLElement.prototype, name, before)
+  }
+  // As in a browser: each item is placed inside its own row.
+  const undo = [
+    define('offsetWidth', () => 100),
+    define('offsetTop', function () {
+      return this.dataset.drag === 'project 2' ? 154 : 0
+    }),
+    define('offsetParent', function () {
+      return this.parentElement?.closest('[data-drag], .places') ?? null
+    }),
+  ]
+  try {
+    await start()
+    const key = row('two').closest<HTMLElement>('[data-drag]')!.dataset.drag
+    expect(key).toBe('project 2')
+    await userEvent.click(row('two'))
+    expect(document.querySelector<HTMLElement>('.places')!.style.getPropertyValue('--y')).toBe('154px')
+  } finally {
+    undo.forEach((one) => one())
+  }
+})
+
+test('a ring says when its numbers could not be read again', async () => {
+  let fails = false
+  backend.answers.subscription_usage = ({ program }) => {
+    if (fails || program !== 'claude') throw new Error('signed out')
+    return [{ window: 'week', name: null, used: 97, resets_at: null }]
+  }
+  await start()
+  const ring = await sidebar().findByRole('button', { name: /^Claude Code/ })
+  expect(ring.className).not.toContain('old')
+  fails = true
+  await userEvent.click(await screen.findByRole('button', { name: /更新.*Claude Code|Claude Code.*更新/ }))
+  await waitFor(() => expect(ring.className).toContain('old'))
+  expect(ring.getAttribute('aria-label')).toContain('signed out')
+})
+
+test('a conversation of a project inside another one is found once, in the inner one', async () => {
+  const inner = { ...PROJECTS[0]!, id: 3, name: 'three', path: `${PROJECTS[0]!.path}\\three` }
+  backend.answers.projects = () => [...PROJECTS, inner]
+  const chat = (id: string, title: string, at: number) => ({ tool: 'claude', id, title, at, origin: 'terminal', resumable: true })
+  backend.answers.project_conversations = ({ projectId }) => [
+    { tool: 'claude', conversations: projectId === 2 ? [] : [chat('a', 'Fix it', 1000), chat('b', 'Plan it', 900)], error: null },
+  ]
+  await start()
+  await click('搜尋')
+  const list = within(await screen.findByRole('listbox', { name: '搜尋' }))
+  await list.findByText('Fix it')
+  const text = () => [...document.querySelectorAll('.quick-open li')].map((one) => one.textContent)
+  await waitFor(() => expect(text().slice(0, 4)).toEqual(['最近的對話', 'Fix itthree', 'Plan itthree', '前往']))
+})
+
+test('what is chosen in the search stays chosen when newer conversations come in', async () => {
+  const chat = (id: string, at: number) => ({ tool: 'claude', id, title: `Chat ${id}`, at, origin: 'terminal', resumable: true })
+  let more = (_: unknown) => {}
+  backend.answers.project_conversations = ({ projectId }) => {
+    if (projectId === 1) return [{ tool: 'claude', conversations: [chat('a', 2), chat('b', 1)], error: null }]
+    if (projectId === 2) return new Promise((done) => (more = done))
+    return []
+  }
+  await start()
+  await click('搜尋')
+  await screen.findByText('Chat b')
+  await userEvent.type(screen.getByRole('combobox', { name: '搜尋' }), '{ArrowDown}')
+  const chosen = () => document.querySelector('.quick-open [aria-selected=true]')!.textContent
+  expect(chosen()).toContain('Chat b')
+  more([{ tool: 'claude', conversations: Array.from({ length: 9 }, (_, i) => chat(`n${i}`, 100 + i)), error: null }])
+  await screen.findByText('Chat n8')
+  expect(chosen()).toContain('Chat b')
+})

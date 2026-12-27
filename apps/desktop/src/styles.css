@@ -325,7 +325,7 @@ main {
   position: relative;
 }
 .places.slide::before {
-  width: 100%;
+  width: calc(100% - var(--x, 0px));
 }
 .rail .badge,
 .rail .live {
@@ -492,6 +492,9 @@ main {
   touch-action: pan-y;
   border-radius: 8px;
 }
+.places .below {
+  height: 24px;
+}
 .places ul ul {
   padding: 0;
   list-style: none;
@@ -578,6 +581,9 @@ main {
   padding: 0;
   background: none;
   border-color: transparent;
+}
+.ring.old {
+  opacity: 0.45;
 }
 .ring.high {
   --tone: var(--amber);

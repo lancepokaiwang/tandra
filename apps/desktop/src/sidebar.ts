@@ -8,6 +8,8 @@ export type Folder = { id: string; name: string; open: boolean; projects: number
 export type Entry = number | Folder
 
 /** Where something is put: next to another one, or into a folder. */
+/** The key of the space below all entries. */
+export const END = 'end'
 export type Spot = { key: string; where: 'before' | 'after' | 'into' }
 
 export const keyOf = (entry: Entry) => (typeof entry === 'number' ? `project ${entry}` : `folder ${entry.id}`)
@@ -71,6 +73,7 @@ const insert = <T>(all: T[], at: number, ...some: T[]) => [...all.slice(0, at), 
 
 export function move(tree: Entry[], key: string, { key: target, where }: Spot): Entry[] {
   const entry = tree.find((one) => keyOf(one) === key) ?? flat(tree).find((id) => keyOf(id) === key)
+  if (entry !== undefined && target === END) return [...without(tree, key), entry]
   if (entry === undefined || key === target || topOf(tree, target) < 0) return tree
   const rest = without(tree, key)
   const at = topOf(rest, target)
