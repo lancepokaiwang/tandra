@@ -440,3 +440,23 @@ test('a plan that was typed is the mode of the conversation', async () => {
   codex.type('/plan x')
   expect(codex.modes).toEqual([])
 })
+
+test('it tells what it has said once the turn is over, and what it asks', async () => {
+  const { chats, say } = await opened()
+  const said = () => JSON.parse(chats.now())[0].said
+  const text = (text: string): ChatEvent => ({ type: 'text', id: 't', role: 'agent', text, append: false })
+  say(IS_READY, { type: 'working' }, text('**All'))
+  const before = chats.now()
+  say(text('**All** good'))
+  // Else the whole window would be drawn anew with each piece.
+  expect(chats.now()).toBe(before)
+  expect(said()).toBeUndefined()
+  say(REST)
+  expect(said()).toBe('All good')
+  const ask: ChatEvent & { type: 'ask' } = { type: 'ask', id: 'q', title: 'command', detail: 'cargo test', choices: ['allow'], always: [], questions: [], helper: null }
+  say({ type: 'working' }, ask)
+  expect(said()).toBe('cargo test')
+  const other = await opened()
+  other.say(IS_READY, { ...ask, title: 'question', detail: '', questions: [{ id: 'a', text: 'A or B?', options: [], several: false, secret: false }] })
+  expect(JSON.parse(other.chats.now())[0].said).toBe('A or B?')
+})

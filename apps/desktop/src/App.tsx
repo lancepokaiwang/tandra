@@ -154,9 +154,10 @@ export function App() {
   const announce = (news: News[]) => {
     if (news.length === 0) return
     const at = new Date().toISOString()
-    const fresh = news.map((one): Notice => ({ ...one, id: ++lastNotice.current, at, read: sees(one) }))
+    // The words are only for the message of the system, and are not kept.
+    const fresh = news.map(({ text: _, ...one }): Notice => ({ ...one, id: ++lastNotice.current, at, read: sees(one) }))
     setNotices((all) => [...fresh.toReversed(), ...all].slice(0, MOST))
-    const unseen = fresh.filter((one) => !one.read)
+    const unseen = news.filter((_, i) => !fresh[i]!.read)
     if (unseen.length === 0) return
     // One sound for all, and the one that needs the user counts most.
     if (settings.sound) chime(LOOKS[(unseen.find((one) => LOOKS[one.kind] === 'waiting') ?? unseen[0]!).kind])
@@ -164,7 +165,7 @@ export function App() {
     for (const one of unseen) {
       const name = projects?.find((p) => p.id === one.project_id)?.name
       // The notice in the window is still there if the system shows none.
-      notify(noticeText(one, t), [one.title, name].filter(Boolean).join('\n')).catch(() => {})
+      notify([name, one.title].filter(Boolean).join(' · ') || 'Tandra', one.text ?? noticeText(one, t)).catch(() => {})
     }
   }
   /** Undefined until the first list of agents is there. What was before is no news. */

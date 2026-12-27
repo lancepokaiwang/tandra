@@ -6,6 +6,7 @@ import { describeError, timeAgo, useTexts } from '../i18n'
 import { keyOf } from '../panes'
 import { type ConversationOrder, isArchived, nameIn, useSettings } from '../settings'
 import { buildTree, type Node } from '../tree'
+import { shortTitle } from '../words'
 import { AgentState } from './Agents'
 import { Filter } from './Filter'
 import { Icon } from './Icon'
@@ -87,7 +88,7 @@ export function Conversations(props: {
   const t = useTexts()
   const { conversationOrder: order, names, archived } = useSettings()
   const [archiveOpen, setArchiveOpen] = useState(false)
-  const titleOf = (c: Conversation) => nameIn(names, c) ?? c.title
+  const titleOf = (c: Conversation) => nameIn(names, c) ?? (c.title === null ? null : shortTitle(c.title))
   const openMenu = useMenu()
   const { value, error } = useLoaded(
     `${props.projectId}`,
@@ -198,7 +199,7 @@ export function Conversations(props: {
     const label =
       node.type === 'task'
         ? `#${node.id} ${node.title}`
-        : t.chatsFrom(nameIn(names, node.conversation) ?? node.link?.title ?? node.conversation.title ?? t.untitled)
+        : t.chatsFrom(nameIn(names, node.conversation) ?? node.link?.title ?? titleOf(node.conversation) ?? t.untitled)
     const fold = { 'aria-expanded': open, onClick: () => props.onFold(node.key) }
     const arrow = (
       <span className="arrow">
@@ -252,7 +253,7 @@ export function Conversations(props: {
         </span>
         {/* Its own title is what Tandra has told the agent. */}
         {link && <span className="job">{t.jobs[link.kind](link.task_id)}</span>}
-        <span className="name">{nameIn(names, c) ?? link?.title ?? c.title ?? t.untitled}</span>
+        <span className="name">{nameIn(names, c) ?? link?.title ?? titleOf(c) ?? t.untitled}</span>
         {state && state !== 'idle' ? <AgentState state={state} /> : <small>{timeAgo(c.at, t)}</small>}
       </button>
     )

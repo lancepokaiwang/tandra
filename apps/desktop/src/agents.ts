@@ -11,6 +11,8 @@ export type Local = {
   chat?: string
   /** What the user has asked for first. */
   title?: string
+  /** What it asks, or has said last. Missing while it works. */
+  said?: string
   /** How the last turn has ended, if not by itself. */
   end?: 'failed' | 'stopped'
   /** Whether closing it would end something. */

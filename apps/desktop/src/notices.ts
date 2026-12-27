@@ -9,6 +9,8 @@ export type News = {
   /** What a task needs is news, too. */
   kind: 'waiting' | 'done' | 'failed' | Need
   title?: string
+  /** What the agent has said or asks. */
+  text?: string
   /** Names the chat of this window. */
   chat?: string
   /** From a chat of an earlier window, so that it can be opened here again. */
@@ -74,10 +76,10 @@ type Before = { local: Record<number, Local[]>; agents: Now[] }
 export function newsOf(before: Before, now: Before): News[] {
   const news: News[] = []
   for (const [project, chats] of Object.entries(now.local)) {
-    for (const { chat, tool, id, state, title, end } of chats) {
+    for (const { chat, tool, id, state, title, said, end } of chats) {
       if (!chat) continue
       const old = before.local[Number(project)]?.find((one) => one.chat === chat)?.state
-      const what = { project_id: Number(project), tool, title, chat, session: id }
+      const what = { project_id: Number(project), tool, title, text: said, chat, session: id }
       if (state === 'waiting' && old !== 'waiting') news.push({ ...what, kind: 'waiting' })
       // The user knows what they have stopped.
       else if (old === 'busy' && state === 'idle' && end !== 'stopped') {

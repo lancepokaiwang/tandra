@@ -224,12 +224,22 @@ test('a chat that is over tells the user who is elsewhere', async () => {
   say({ type: 'working' })
   await openProject('two')
   vi.spyOn(document, 'hasFocus').mockReturnValue(false)
-  say(IDLE)
-  await waitFor(() => expect(sent('notify')).toEqual([{ title: 'Codex 已完成', body: 'go\none' }]))
+  say({ type: 'text', id: 't', role: 'agent', text: '**All** good', append: false }, IDLE)
+  await waitFor(() => expect(sent('notify')).toEqual([{ title: 'one · go', body: 'All good' }]))
   await userEvent.click(await sidebar().findByRole('button', { name: /^通知 ?1$/ }))
   await userEvent.click(await button(/Codex 已完成/))
   expect((await composer()).closest('[hidden]')).toBeNull()
   expect(sidebar().getByRole('button', { name: '通知' })).toBeTruthy()
+})
+
+test('a notification without words of the agent says what has happened', async () => {
+  await newChat()
+  await userEvent.type(await composer(), 'go{Enter}')
+  say({ type: 'working' })
+  await openProject('two')
+  vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+  say({ type: 'text', id: 't', role: 'agent', text: '```\ncode\n```', append: false }, IDLE)
+  await waitFor(() => expect(sent('notify')).toEqual([{ title: 'one · go', body: 'Codex 已完成' }]))
 })
 
 test('what the user has stopped or sees is no news', async () => {

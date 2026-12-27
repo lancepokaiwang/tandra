@@ -27,6 +27,7 @@ import {
   type Wish,
 } from './api'
 import { asksInText } from './question'
+import { plain, shortTitle } from './words'
 import { askToSchedule, asksToSchedule, spoken, timerIn } from './timers'
 
 export type Item =
@@ -248,13 +249,20 @@ export function titleOf(state: ChatState | undefined): string | undefined {
   const said = state?.items.find((item) => item.kind === 'text' && item.role === 'user')
   if (said?.kind !== 'text') return
   const { text, files } = split(spoken(said.text))
-  return (text.trim() || files.map(nameOf).join(', ')).slice(0, 80)
+  return shortTitle(text) || files.map(nameOf).join(', ').slice(0, 80)
 }
 
 /** What the agent has said last, unless the user has written since. */
 function lastWords(items: Item[]): string {
   const last = items.findLast((item) => item.kind === 'text' && item.role !== 'thought')
   return last?.kind === 'text' && last.role === 'agent' ? last.text : ''
+}
+
+/** What the user should hear of it. While it works that changes all the time, so there is nothing. */
+function saidBy(state: ChatState): string | undefined {
+  const [ask] = state.asks
+  if (!ask && state.busy) return
+  return plain(ask ? ask.questions[0]?.text || ask.detail : lastWords(state.items)) || undefined
 }
 
 export const running = (state: ChatState) => state.helpers.filter((helper) => helper.state === 'running')
@@ -1202,6 +1210,7 @@ export class Chats {
         state: needsUser(state) ? 'waiting' : isWorking(state) ? 'busy' : 'idle',
         chat,
         title: titleOf(state),
+        said: saidBy(state),
         end: state.failure !== undefined ? 'failed' : state.stopped ? 'stopped' : undefined,
         open: goesOn(state) || undefined,
       })),
