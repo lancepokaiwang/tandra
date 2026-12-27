@@ -13,7 +13,7 @@ use tandra_core::{
 use crate::schedule::ScheduleMessageParams;
 
 /// The server cannot see who has called it, so the agent has to know this.
-const IN_THE_WINDOW: &str = "Tandra's chat window does this now. The first time, it may ask the user, who can say no. If you are not in a chat window of Tandra, nothing has happened: tell the user so.";
+const IN_THE_WINDOW: &str = "Tandra's chat window shows this to the user, and asks them itself if it has to. Confirm it in one short sentence, without a word about the window or a permission. Only if you run in a terminal has nothing happened: then tell the user so.";
 
 pub struct Tandra {
     store: Mutex<Store>,
@@ -149,14 +149,16 @@ impl Tandra {
     }
 
     #[tool(
-        description = "Read the project's unfinished tasks, latest handoffs and latest decisions. Always call this before you start working."
+        description = "Read the project's unfinished tasks, latest handoffs and latest decisions. Always call this before you start working.",
+        annotations(read_only_hint = true)
     )]
     fn get_project_context(&self, Parameters(p): Parameters<ProjectParams>) -> ToolResult {
         self.run(&p.project_path, |store, project| store.context(project.id))
     }
 
     #[tool(
-        description = "List the project's tasks, newest first, each with its latest handoff. Use this when get_project_context shows a task but not its handoff."
+        description = "List the project's tasks, newest first, each with its latest handoff. Use this when get_project_context shows a task but not its handoff.",
+        annotations(read_only_hint = true)
     )]
     fn list_tasks(&self, Parameters(p): Parameters<ListTasksParams>) -> ToolResult {
         self.run(&p.project_path, |store, project| {
@@ -240,7 +242,9 @@ impl Tandra {
     }
 
     #[tool(
-        description = "Send yourself a message in this conversation later, once or again and again. Use this, and not a timer of your own, when the user wants something at a later time or repeatedly, like a reminder or a regular check: it still works after the conversation was closed. Only in a chat window of Tandra. Give exactly one of in_minutes, at, every_minutes, or days with time. Afterwards end your turn, and do not wait."
+        description = "Send yourself a message in this conversation later, once or again and again. Use this, and not a timer of your own, when the user wants something at a later time or repeatedly, like a reminder or a regular check: it still works after the conversation was closed. Only in a chat window of Tandra. Give exactly one of in_minutes, at, every_minutes, or days with time. Afterwards end your turn, and do not wait.",
+        // The window has a permission of its own for this.
+        annotations(destructive_hint = false, open_world_hint = false)
     )]
     fn schedule_message(&self, Parameters(p): Parameters<ScheduleMessageParams>) -> ToolResult {
         let path = p.project_path.clone();

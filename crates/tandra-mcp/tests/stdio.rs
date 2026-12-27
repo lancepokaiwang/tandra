@@ -501,3 +501,20 @@ fn plans_messages_for_the_window() {
     let all = s.ok("stop_scheduled_message", json!({ "project_path": PROJECT }));
     assert_eq!(all["stop"], json!({ "id": null }));
 }
+
+/// Tools ask the user before each call that could do harm.
+#[test]
+fn says_which_tools_do_no_harm() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let r = s.request("tools/list", json!({}));
+    let tools = r["result"]["tools"].as_array().unwrap();
+    let hints =
+        |name: &str| tools.iter().find(|t| t["name"] == name).unwrap()["annotations"].clone();
+    for name in ["get_project_context", "list_tasks"] {
+        assert_eq!(hints(name)["readOnlyHint"], true, "{name}");
+    }
+    let plan = hints("schedule_message");
+    assert_eq!(plan["readOnlyHint"], Value::Null);
+    assert_eq!((&plan["destructiveHint"], &plan["openWorldHint"]), (&json!(false), &json!(false)));
+}
