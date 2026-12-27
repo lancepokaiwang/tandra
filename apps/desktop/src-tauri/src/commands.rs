@@ -445,6 +445,12 @@ pub fn chat_set(app: State<App>, id: u32, setting: String, value: String) -> Res
     Ok(app.chats.set(id, &setting, &value)?)
 }
 
+/// What the user wants beside the conversation. May have to start the tool first.
+#[tauri::command]
+pub async fn chat_act(handle: AppHandle, id: u32, act: Act) -> Result<()> {
+    in_background(move || Ok(handle.state::<App>().chats.act(id, &act)?)).await
+}
+
 #[tauri::command(async)]
 pub fn chat_answer(app: State<App>, id: u32, ask: String, answer: Answer) -> Result<()> {
     Ok(app.chats.answer(id, &ask, &answer)?)
