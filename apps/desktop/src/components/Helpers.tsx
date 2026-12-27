@@ -70,8 +70,8 @@ export function Activity(props: {
       <p role="status">
         {(chat.busy || asks || now.length > 0) && (
           <>
-            {asks ? <span className="dot" /> : <span className="spinner" />}
-            <strong>{asks ? t.chatAsks(name) : chat.busy ? t.chatWorking(name) : t.chatBehind(now.length)}</strong>
+            {asks ? <span className="dot" /> : chat.resting ? <Icon name="clock" size={13} /> : <span className="spinner" />}
+            <strong>{asks ? t.chatAsks(name) : chat.resting ? t.chatRests(name) : chat.busy ? t.chatWorking(name) : t.chatBehind(now.length)}</strong>
             {chat.since !== null && <Clock key={chat.since} since={chat.since} />}
           </>
         )}

@@ -1,7 +1,7 @@
 import { mockIPC } from '@tauri-apps/api/mocks'
 import { expect, test } from 'vitest'
 import type { ChatEvent } from './api'
-import { Chats, type ChatState, isWorking, needsUser, reduce, START } from './chats'
+import { canPersist, Chats, type ChatState, goesOn, isPersistent, isWorking, needsUser, reduce, START } from './chats'
 
 const after = (...events: ChatEvent[]) => reduce(START, events)
 
@@ -218,4 +218,175 @@ test('a chat that dispatches work is noted as the one that did', async () => {
   chats.open('c', 'claude', null)
   say([{ type: 'ready', conversation: 'boss', model: null }, { type: 'dispatched', id: 7 }])
   expect(links).toEqual([{ projectId: 3, id: 7, attempt: 0, conversation: 'boss' }])
+})
+
+const EFFORT = (value: string, ...options: string[]): ChatEvent => ({
+  type: 'settings',
+  settings: [{ id: 'effort', kind: 'effort', value, options: options.map((one) => ({ value: one, name: one })) }],
+})
+const CAN = ['low', 'medium', 'high', 'persistent']
+const LIST: ChatEvent = { type: 'commands', commands: [{ name: 'compact', description: null, hint: null, skill: false }] }
+const IS_READY: ChatEvent = { type: 'ready', conversation: 'c', model: null }
+
+/** An open chat, with what has reached the backend. */
+const opened = async (tool: 'codex' | 'claude' = 'codex', effort?: string) => {
+  const calls: [string, Record<string, unknown>][] = []
+  const chosen: unknown[] = []
+  mockIPC((command, args) => {
+    calls.push([command, args as Record<string, unknown>])
+    return command === 'chat_open' ? 1 : null
+  })
+  const chats = new Chats(1, {
+    chosen: () => (effort ? { effort } : {}),
+    choose: (_, what) => void chosen.push(what),
+    mode: () => undefined,
+    keepMode: () => {},
+  })
+  chats.open('k', tool, null)
+  const { events } = calls[0]![1] as { events: { onmessage: (events: ChatEvent[]) => void } }
+  const sent = async (command: string) => {
+    await new Promise((done) => setTimeout(done))
+    return calls.filter(([c]) => c === command).map(([, { id: _, ...args }]) => args)
+  }
+  const type = (text: string) => {
+    chats.write('k', text)
+    chats.submit('k')
+  }
+  return { chats, chosen, sent, type, say: (...all: ChatEvent[]) => events.onmessage(all), state: () => chats.state('k')! }
+}
+
+test('only what the user writes can be a command', async () => {
+  const { chats, sent, type, say } = await opened()
+  say(IS_READY)
+  type('one')
+  type('/compact')
+  say({ type: 'working' }, REST)
+  for (const author of ['start', 'run', 'tandra'] as const) chats.send('k', author, author)
+  expect(await sent('chat_send')).toEqual([
+    { text: 'one', typed: true },
+    { text: '/compact', typed: true },
+    ...['start', 'run', 'tandra'].map((text) => ({ text, typed: false })),
+  ])
+})
+
+test('persistent mode is only for this chat', async () => {
+  const { chats, chosen, sent, say, state } = await opened('codex', 'persistent')
+  expect((await sent('chat_open'))[0]!.wishes).toEqual([{ kind: 'mode', value: 'auto' }])
+  say(EFFORT('high', ...CAN))
+  chats.persist('k', true)
+  expect(isPersistent(state())).toBe(true)
+  chats.persist('k', false)
+  expect(isPersistent(state())).toBe(false)
+  chats.set('k', 'effort', 'persistent')
+  expect(await sent('chat_set')).toEqual(['persistent', 'high', 'persistent'].map((value) => ({ setting: 'effort', value })))
+  expect(chosen).toEqual([])
+  expect(await sent('chat_interrupt')).toEqual([])
+})
+
+test.each([[CAN, 'medium'], [['low', 'persistent'], 'low']])('without an earlier effort, %j ends with %s', async (options, value) => {
+  const { chats, sent, say } = await opened()
+  say(EFFORT('persistent', ...options))
+  chats.persist('k', false)
+  expect(await sent('chat_set')).toEqual([{ setting: 'effort', value }])
+})
+
+test('a model without persistent mode does not offer it', async () => {
+  const { chats, sent, say, state } = await opened()
+  say(EFFORT('low', 'low'))
+  expect(canPersist(state())).toBe(false)
+  chats.persist('k', true)
+  expect(await sent('chat_set')).toEqual([])
+})
+
+test('ending persistent mode stops its turn, but no other one', async () => {
+  const { chats, sent, type, say } = await opened()
+  say(IS_READY, EFFORT('high', ...CAN))
+  type('go')
+  say({ type: 'working' })
+  chats.persist('k', true)
+  chats.persist('k', false)
+  expect(await sent('chat_interrupt')).toHaveLength(0)
+  say(REST)
+  chats.persist('k', true)
+  type('go')
+  say({ type: 'working' })
+  chats.persist('k', false)
+  expect(await sent('chat_interrupt')).toHaveLength(1)
+})
+
+test('an agent that rests hears the user at once', async () => {
+  const { sent, type, say, state } = await opened()
+  say(IS_READY, LIST)
+  type('go')
+  say({ type: 'working' })
+  type('early')
+  expect(state().queue).toHaveLength(1)
+  say({ type: 'resting', until: 5 })
+  expect(goesOn(state())).toBe(true)
+  type('hello')
+  expect(await sent('chat_steer')).toEqual([{ text: 'early' }, { text: 'hello' }])
+  expect(state().queue).toEqual([])
+  expect(state().items.at(-1)).toMatchObject({ role: 'user', text: 'hello' })
+  say({ type: 'awake' })
+  type('later')
+  expect(state().queue).toHaveLength(1)
+})
+
+test('a command ends the rest first', async () => {
+  const { sent, type, say } = await opened()
+  say(IS_READY, LIST)
+  type('go')
+  say({ type: 'working' }, { type: 'resting', until: null })
+  type('/compact')
+  expect(await sent('chat_interrupt')).toHaveLength(1)
+  expect(await sent('chat_send')).toHaveLength(1)
+  say(REST)
+  expect((await sent('chat_send')).at(-1)).toEqual({ text: '/compact', typed: true })
+  expect(await sent('chat_steer')).toEqual([])
+})
+
+test('a message that cannot be steered comes back', async () => {
+  const { type, say, state } = await opened()
+  say(IS_READY, { type: 'working' }, { type: 'resting', until: null })
+  mockIPC(() => {
+    throw { code: 'chat', detail: 'gone' }
+  })
+  type('hello')
+  await new Promise((done) => setTimeout(done))
+  expect(state()).toMatchObject({ draft: 'hello', items: [], error: { detail: 'gone' } })
+})
+
+test.each<ChatEvent>([REST, { type: 'closed', error: null }, { type: 'unsent' }])('after %j nothing rests', (event) => {
+  expect(after({ type: 'working' }, { type: 'resting', until: 1 }, event).resting).toBeNull()
+})
+
+test('the goal of Codex is controlled without a message', async () => {
+  const { sent, type, say, state } = await opened()
+  say(IS_READY, { type: 'working' })
+  for (const what of ['pause', 'resume', 'clear']) type(`/goal ${what}`)
+  expect(await sent('chat_goal')).toEqual(['pause', 'resume', 'clear'].map((action) => ({ action })))
+  expect(state()).toMatchObject({ items: [], queue: [], draft: '' })
+  const claude = await opened('claude')
+  claude.type('/goal clear')
+  expect(await claude.sent('chat_send')).toEqual([{ text: '/goal clear', typed: true }])
+})
+
+test('a goal that Codex cannot take stays in the draft', async () => {
+  const { sent, type, say, state } = await opened()
+  say(IS_READY, EFFORT('low', 'low'))
+  type('/goal')
+  expect(state()).toMatchObject({ draft: '/goal', error: { code: 'goal_missing' } })
+  type('/persistent fix it')
+  expect(state()).toMatchObject({ draft: '/persistent fix it', error: { code: 'no_persistent' } })
+  expect(await sent('chat_send')).toEqual([])
+})
+
+test('between the turns of a goal the agent still works', () => {
+  const goal = (status: 'active' | 'complete'): ChatEvent => ({ type: 'goal', goal: { objective: 'x', status, seconds: 1 } })
+  const between = after({ type: 'working' }, goal('active'), REST)
+  expect(isWorking(between)).toBe(true)
+  expect(isWorking(reduce(between, [goal('complete')]))).toBe(false)
+  // One from before that nobody works on.
+  expect(isWorking(after(goal('active')))).toBe(false)
+  expect(isWorking(after({ type: 'working' }, goal('active'), { type: 'idle', error: 'no quota' }))).toBe(false)
 })

@@ -492,6 +492,15 @@ export type Setting = {
 /** What a new chat should start with, if the tool offers it. */
 export type Wish = { kind: Setting['kind']; value: string }
 export type Answer = { choice: Choice; answers: Record<string, string[]> }
+/** What the user can call with a slash. The window describes those without a description. */
+export type Command = { name: string; description: string | null; hint: string | null; skill: boolean }
+
+export type Goal = {
+  objective: string
+  status: 'active' | 'paused' | 'blocked' | 'usage_limited' | 'budget_limited' | 'complete'
+  seconds: number
+}
+
 export type ChatEvent =
   | { type: 'ready'; conversation: string | null; model: string | null }
   | ({ type: 'text'; append: boolean } & ChatText)
@@ -505,6 +514,11 @@ export type ChatEvent =
   | { type: 'dispatched'; id: number }
   | { type: 'output'; id: string; text: string }
   | { type: 'settings'; settings: Setting[] }
+  | { type: 'commands'; commands: Command[] }
+  | { type: 'goal'; goal: Goal | null }
+  /** The agent waits in the middle of a turn, until this time in milliseconds. */
+  | { type: 'resting'; until: number | null }
+  | { type: 'awake' }
   | { type: 'problem'; error: string }
   | { type: 'suggested'; text: string }
   | ({ type: 'ask' } & Ask)

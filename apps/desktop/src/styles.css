@@ -2858,6 +2858,39 @@ header h2 {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.slash .group {
+  padding: 6px 9px 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.slash .group:hover {
+  background: none;
+}
+.slash code {
+  color: var(--muted);
+  font-size: 11px;
+}
+.goal-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 9px;
+  padding: 7px 14px 0;
+  font-size: 12px;
+}
+.goal-bar .name {
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.goal-bar small {
+  color: var(--muted);
+}
+.goal-bar button {
+  padding: 3px 9px;
+  font-size: 12px;
+}
 .queue {
   padding: 8px 14px 0;
 }

@@ -8,6 +8,9 @@ import {
   type ChatEvent,
   type ChatText,
   type ChatTool,
+  type Command,
+  type Goal,
+  type GoalAction,
   linkDispatch,
   openChat,
   type Setting,
@@ -33,6 +36,16 @@ export type ChatState = {
   failure: unknown
   conversation: string | null
   settings: Setting[]
+  /** What can be called with a slash. `null` until the tool has said it. */
+  commands: Command[] | null
+  /** What the agent works towards, turn after turn. */
+  goal: Goal | null
+  /** The agent waits in the middle of its turn, and goes on by itself. */
+  resting: { until: number | null } | null
+  /** The last effort before persistent mode. */
+  calmEffort: string | null
+  /** The turn has begun in persistent mode, and may have no end. */
+  endless: boolean
   /** What the user has written but not sent. */
   draft: string
   /** The full paths of the files that go with the draft. */
@@ -98,6 +111,11 @@ export const START: ChatState = {
   failure: undefined,
   conversation: null,
   settings: [],
+  commands: null,
+  goal: null,
+  resting: null,
+  calmEffort: null,
+  endless: false,
   draft: '',
   files: [],
   queue: [],
@@ -127,7 +145,28 @@ const UNKNOWN: Helper = {
   inside: START,
 }
 
-export const isWorking = (state: ChatState) => state.busy || running(state).length > 0
+/** The next turn for the goal begins by itself, right after this one. */
+const pursues = (state: ChatState) => state.goal?.status === 'active' && state.rested && !state.closed
+
+export const isWorking = (state: ChatState) => state.busy || running(state).length > 0 || pursues(state)
+
+/** The effort with which Codex works on by itself. It has a button of its own. */
+export const PERSISTENT = 'persistent'
+
+const effortOf = (state: ChatState) => state.settings.find((setting) => setting.kind === 'effort')
+
+export const isPersistent = (state: ChatState) => effortOf(state)?.value === PERSISTENT
+
+export const canPersist = (state: ChatState) =>
+  effortOf(state)?.options.some((option) => option.value === PERSISTENT) ?? false
+
+/** The name after a slash at the beginning, and what follows it. */
+const commandIn = (text: string) => {
+  const [, name, rest] = /^\/(\S+)\s*([\s\S]*)$/.exec(text) ?? []
+  return name === undefined ? null : { name, rest: rest!.trim() }
+}
+
+const isGoalAction = (word: string): word is GoalAction => ['pause', 'resume', 'clear'].includes(word)
 
 /** Whether closing it would end something. */
 export const goesOn = (state: ChatState) => isWorking(state) || state.asks.length > 0
@@ -194,6 +233,7 @@ export function reduce(before: ChatState, events: ChatEvent[], cut = false): Cha
    */
   const rest = (finished: boolean) => {
     state.busy = false
+    state.resting = null
     state.since = null
     state.asks = state.asks.filter((ask) => ask.helper !== null)
     items.forEach((item, i) => {
@@ -222,6 +262,7 @@ export function reduce(before: ChatState, events: ChatEvent[], cut = false): Cha
         break
       case 'working':
         state.busy = true
+        state.endless = isPersistent(state)
         state.asking = state.stuck = state.rested = false
         state.suggested = null
         state.since ??= Date.now()
@@ -284,6 +325,19 @@ export function reduce(before: ChatState, events: ChatEvent[], cut = false): Cha
         break
       case 'settings':
         state.settings = event.settings
+        if (!isPersistent(state)) state.calmEffort = effortOf(state)?.value ?? state.calmEffort
+        break
+      case 'commands':
+        state.commands = event.commands
+        break
+      case 'goal':
+        state.goal = event.goal
+        break
+      case 'resting':
+        state.resting = { until: event.until }
+        break
+      case 'awake':
+        state.resting = null
         break
       case 'problem':
         state.error = event.error
@@ -356,7 +410,8 @@ export type Memory = {
 /** What a model offers depends on it, so it comes first. */
 const wishesOf = ({ model, effort }: Chosen): Wish[] => [
   ...(model === undefined ? [] : [{ kind: 'model' as const, value: model }]),
-  ...(effort === undefined ? [] : [{ kind: 'effort' as const, value: effort }]),
+  // Persistent mode can use much more, so it never begins by itself.
+  ...(effort === undefined || effort === PERSISTENT ? [] : [{ kind: 'effort' as const, value: effort }]),
 ]
 
 /**
@@ -475,9 +530,46 @@ export class Chats {
     if (!state || state.closed) return
     const text = compose(state.draft, state.files)
     if (!text.trim()) return
+    if (this.all.get(key)?.tool === 'codex' && this.steersGoal(key, state, text)) return
     if (!state.busy) return this.send(key, text)
     const id = ++this.queued
-    this.change(key, (state) => ({ ...state, draft: '', files: [], queue: [...state.queue, { id, text }] }))
+    this.together(() => {
+      this.change(key, (state) => ({ ...state, draft: '', files: [], queue: [...state.queue, { id, text }] }))
+      if (state.resting) this.goOn(key)
+    })
+  }
+
+  /** Whether the text was no message, but about the goal of Codex. */
+  private steersGoal(key: string, state: ChatState, text: string): boolean {
+    const { name, rest } = commandIn(text) ?? {}
+    if (name !== 'goal' && name !== PERSISTENT) return false
+    const refuse = (code: string) => {
+      this.report(key, { code, detail: '' })
+      return true
+    }
+    if (!rest) return refuse('goal_missing')
+    if (name === PERSISTENT) return state.settings.length > 0 && !canPersist(state) && refuse('no_persistent')
+    if (!isGoalAction(rest)) return false
+    this.change(key, (state) => ({ ...state, draft: '', files: [] }))
+    this.goal(key, rest)
+    return true
+  }
+
+  goal(key: string, action: GoalAction) {
+    const entry = this.all.get(key)
+    entry?.chat.goal(action).catch((error) => this.trouble(key, entry.chat, error))
+  }
+
+  /** Turns persistent mode on or off, only for this chat. */
+  persist(key: string, on: boolean) {
+    const state = this.state(key)
+    const effort = state && effortOf(state)
+    if (!state || !effort || !canPersist(state)) return
+    const calm = effort.options.map((option) => option.value).filter((value) => value !== PERSISTENT)
+    const value = on ? PERSISTENT : ([state.calmEffort, 'medium'].find((one) => one && calm.includes(one)) ?? calm[0])
+    if (value) this.set(key, effort.id, value, false)
+    // It could go on for hours.
+    if (!on && state.busy && state.endless) this.interrupt(key)
   }
 
   /** Takes one out of the queue. With `edit` it comes back to the draft. */
@@ -516,12 +608,36 @@ export class Chats {
   /** Sends the next one from the queue once the agent rests. */
   private goOn(key: string) {
     const state = this.state(key)
-    if (!state || state.busy || state.closed || state.queue.length === 0) return
+    if (!state || state.closed || state.queue.length === 0) return
+    if (state.busy) return this.interject(key, state)
     const { pushed, queue } = state
     if (pushed === null && (state.stopped || state.failure !== undefined || !state.ready)) return
     const next = queue.find((one) => one.id === pushed) ?? queue[0]!
     this.change(key, (state) => ({ ...state, pushed: null, queue: queue.filter((one) => one !== next) }))
     this.send(key, next.text, 'user', true)
+  }
+
+  /** An agent that rests can hear the user, but only a new turn runs a command. */
+  private interject(key: string, state: ChatState) {
+    const next = state.queue[0]!
+    if (!state.resting || state.pushed !== null || state.stopped) return
+    const command = commandIn(next.text)?.name
+    if (command && state.commands?.some(({ name }) => name === command)) return this.push(key, next.id)
+    const { chat } = this.all.get(key)!
+    const id = `${SENT}${++this.sent}`
+    const item: Item = { kind: 'text', id, role: 'user', text: next.text }
+    this.change(key, (state) => ({
+      ...state,
+      author: 'user',
+      queue: state.queue.filter((one) => one !== next),
+      items: [...state.items, item],
+    }))
+    chat.steer(next.text).catch((error) => {
+      if (!this.isOpen(key, chat)) return
+      this.change(key, (state) => withdraw({ ...state, items: [...state.items] }, id))
+      this.report(key, error)
+    })
+    this.goOn(key)
   }
 
   attach(key: string, paths: string[]) {
@@ -592,14 +708,14 @@ export class Chats {
     entry.chat.prepare().catch((error) => this.trouble(key, entry.chat, error))
   }
 
-  /** The tool says afterwards what it has really become. */
-  set(key: string, id: string, value: string) {
+  /** The tool says afterwards what it has really become. `keep` is for new chats, too. */
+  set(key: string, id: string, value: string, keep = value !== PERSISTENT) {
     const entry = this.all.get(key)
     if (!entry) return
     const settings = entry.state.settings.map((s) => (s.id === id ? { ...s, value } : s))
     const kind = settings.find((s) => s.id === id)?.kind
     // Every new chat starts with the same mode, so that one only counts for this conversation.
-    if (kind === 'model' || kind === 'effort') {
+    if (keep && (kind === 'model' || kind === 'effort')) {
       this.memory.choose(entry.tool, { ...this.memory.chosen(entry.tool), [kind]: value })
     }
     if (kind === 'mode') {

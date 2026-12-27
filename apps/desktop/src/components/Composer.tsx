@@ -1,11 +1,13 @@
 import { type ClipboardEvent, type KeyboardEvent, type RefObject, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { chooseFiles, keepPicture, listFiles, onFilesDropped, type Project } from '../api'
+import { chooseFiles, type Command, keepPicture, listFiles, onFilesDropped, type Project } from '../api'
 import { nameOf, split } from '../attachments'
 import { type Chats, type ChatState, isHeld } from '../chats'
 import { useTexts } from '../i18n'
 import { complete, mentionAt, search, withFolders } from '../mentions'
+import { findCommands, slashAt } from '../slash'
 import { Attachments } from './Attachments'
 import { fileIcon, Icon } from './Icon'
+import { SlashMenu } from './SlashMenu'
 import { Suggestions } from './Suggestions'
 import { TypingWith } from './TypingWith'
 
@@ -54,6 +56,25 @@ export function Composer(props: {
       over = true
     }
   }, [open, start, project.id])
+  /** The user does not want to complete the command. */
+  const [plain, setPlain] = useState(false)
+  const slash = missing || plain ? null : slashAt(text, cursor)
+  const commands = useMemo(
+    () => (slash === null ? [] : chat.commands && findCommands(chat.commands, slash)),
+    [chat.commands, slash],
+  )
+  /** Without one that fits, it is a text like any other. */
+  const calls = slash !== null && commands?.length !== 0
+  const [called, setCalled] = useState(0)
+  useEffect(() => setCalled(0), [slash])
+  const call = ({ name }: Command) => {
+    const start = `/${name} `
+    chats.write(id, start + text.slice(cursor).trimStart())
+    goal.current = start.length
+    setCursor(start.length)
+    input.current?.focus()
+    props.onUse()
+  }
   const query = mention?.query
   const found = useMemo(() => (open && paths ? search(paths, query ?? '') : []), [open, paths, query])
   useEffect(() => setChosen(0), [query, open])
@@ -130,6 +151,23 @@ export function Composer(props: {
       e.preventDefault()
       return setDismissed(start)
     }
+    if (calls && e.key === 'Escape') {
+      e.preventDefault()
+      return setPlain(true)
+    }
+    if (calls && commands) {
+      const step = { ArrowDown: 1, ArrowUp: -1 }[e.key]
+      if (step) {
+        e.preventDefault()
+        return setCalled((called + step + commands.length) % commands.length)
+      }
+      const command = commands[called] ?? commands[0]!
+      // One that is there already needs no completion.
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && command.name !== slash)) {
+        e.preventDefault()
+        return call(command)
+      }
+    }
     if (open && found.length > 0) {
       const step = { ArrowDown: 1, ArrowUp: -1 }[e.key]
       if (step) {
@@ -148,6 +186,7 @@ export function Composer(props: {
   return (
     <div className="composing" ref={box}>
       <Queue chats={chats} id={id} chat={chat} missing={missing} onEdit={() => input.current?.focus()} />
+      {calls && focused && <SlashMenu id={listId} commands={commands} chosen={called} onPick={call} />}
       {open && paths && (
         <div className="mentions">
           <small>{found.length > 0 ? t.filesFound : t.noFilesFound}</small>
@@ -201,8 +240,10 @@ export function Composer(props: {
           rows={1}
           aria-label={t.message}
           aria-autocomplete="list"
-          aria-controls={open && paths ? listId : undefined}
-          aria-activedescendant={open && found.length > 0 ? `${listId}-${chosen}` : undefined}
+          aria-controls={(open && paths) || (calls && commands) ? listId : undefined}
+          aria-activedescendant={
+            calls && commands ? `${listId}-${called}` : open && found.length > 0 ? `${listId}-${chosen}` : undefined
+          }
           placeholder={t.messageHint(name)}
           value={text}
           disabled={chat.closed}
@@ -214,6 +255,7 @@ export function Composer(props: {
             chats.write(id, e.target.value)
             setCursor(e.target.selectionStart)
             setDismissed(undefined)
+            setPlain(false)
             props.onUse()
           }}
           onSelect={(e) => setCursor(e.currentTarget.selectionStart)}

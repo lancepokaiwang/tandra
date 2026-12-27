@@ -10,13 +10,14 @@ import {
 } from 'react'
 import { type Answer, type Ask, type Project, type Subscription, type Task } from '../api'
 import { split } from '../attachments'
-import { type Chats, type Helper, type Item, isWorking, type Offer, START } from '../chats'
+import { canPersist, type Chats, type Helper, isPersistent, type Item, isWorking, type Offer, PERSISTENT, START } from '../chats'
 import { describeError, useTexts } from '../i18n'
 import { groupSteps } from '../steps'
 import { Attachments } from './Attachments'
 import { Composer } from './Composer'
 import { Activity, HelperBar } from './Helpers'
 import { CopyButton } from './CopyButton'
+import { GoalBar } from './GoalBar'
 import { Icon } from './Icon'
 import { useMenu } from './Menu'
 import { MarkdownPage } from './Preview'
@@ -232,6 +233,7 @@ export function ChatView(props: {
         </div>
       )}
       <Activity chat={chat} name={name} shown={helper?.id ?? null} onShow={show} />
+      <GoalBar chats={chats} id={id} chat={chat} />
       <Composer
         chats={chats}
         id={id}
@@ -248,8 +250,12 @@ export function ChatView(props: {
         {chat.settings.map(({ id: setting, kind, value, options }) => (
           <label key={setting}>
             {t.settingKinds[kind]}
-            <select value={value} onChange={(e) => chats.set(id, setting, e.target.value)}>
-              {options.map((option) => (
+            <select
+              value={value}
+              disabled={kind === 'effort' && isPersistent(chat)}
+              onChange={(e) => chats.set(id, setting, e.target.value)}
+            >
+              {options.filter((option) => option.value === value || kind !== 'effort' || option.value !== PERSISTENT).map((option) => (
                 <option key={option.value} value={option.value}>
                   {(kind !== 'model' && t.settingValues[option.value]) || option.name}
                 </option>
@@ -257,6 +263,17 @@ export function ChatView(props: {
             </select>
           </label>
         ))}
+        {canPersist(chat) && (
+          <button
+            className="persist"
+            aria-pressed={isPersistent(chat)}
+            title={t.persistentHint}
+            disabled={chat.closed}
+            onClick={() => chats.persist(id, !isPersistent(chat))}
+          >
+            <span aria-hidden="true">∞</span> {t.persistent}
+          </button>
+        )}
         <button
           aria-haspopup="menu"
           title={t.passOnHint}
