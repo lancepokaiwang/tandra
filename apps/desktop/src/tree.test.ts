@@ -6,7 +6,7 @@ const talk = (id: string, at: number, tool: Subscription = 'claude'): Conversati
   tool, id, title: id, at, origin: 'unknown', resumable: true,
 })
 const link = (conversation: string, parent: string | null, more: Partial<DispatchLink> = {}): DispatchLink => ({
-  dispatch_id: 1, task_id: 21, title: 'Login API', kind: 'work', agent: 'codex', conversation,
+  dispatch_id: 1, task_id: 21, title: 'Login API', kind: 'work', agent: 'codex', conversation, status: 'todo',
   parent: parent === null ? null : { agent: 'claude-code' as Agent, conversation: parent },
   ...more,
 })

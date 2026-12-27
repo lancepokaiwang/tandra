@@ -1480,6 +1480,24 @@ const showChats = async () => {
 }
 const below = (name: string) => screen.queryByRole('list', { name: `「${name}」派出的對話` })
 
+test('unfinished conversations are marked, and can be shown alone', async () => {
+  dispatchedChats()
+  const links = answers.dispatch_links as () => object[]
+  let status = 'in_progress'
+  answers.dispatch_links = () => links().map((link) => ({ ...link, status }))
+  await showChats()
+  const row = (await screen.findByText('Plan the login')).closest('button')!
+  expect(within(row).getByRole('img', { name: '完成 0/1' })).toBeTruthy()
+  await click('未完成')
+  expect(screen.getByText('Plan the login')).toBeTruthy()
+  expect(screen.queryByText('Fonts')).toBeNull()
+  status = 'done'
+  await click('重新整理')
+  expect(await screen.findByText('沒有未完成的對話')).toBeTruthy()
+  await click('未完成')
+  expect(await screen.findByText('Fonts')).toBeTruthy()
+})
+
 test('dispatched conversations are below the one that dispatched them, and unfold', async () => {
   dispatchedChats()
   await showChats()

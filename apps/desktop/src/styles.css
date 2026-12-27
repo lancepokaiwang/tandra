@@ -2543,6 +2543,45 @@ header h2 {
   color: var(--text);
   background: var(--active);
 }
+.order > div {
+  display: flex;
+  gap: 4px;
+}
+.order .only {
+  margin-left: auto;
+}
+.left {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.left i {
+  width: 11px;
+  height: 11px;
+  background: conic-gradient(var(--accent) calc(var(--part) * 1turn), var(--line-strong) 0);
+  border-radius: 50%;
+  mask: radial-gradient(circle, transparent 3px, #000 3.5px);
+}
+.volume {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.volume button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.volume input {
+  width: 130px;
+  accent-color: var(--accent);
+}
 .confirm p {
   margin-top: 8px;
   color: var(--muted);

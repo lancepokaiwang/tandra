@@ -1,10 +1,11 @@
-import { type MouseEvent, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, type MouseEvent, useEffect, useRef, useState } from 'react'
 import type { Now } from '../agents'
-import { type Conversation, copyText, type DispatchLink, listConversations, listDispatchLinks, resumeCommand, type Subscription } from '../api'
+import { type Conversation, copyText, listConversations, listDispatchLinks, resumeCommand, type Subscription } from '../api'
 import { useLoaded } from '../hooks'
 import { describeError, timeAgo, useTexts } from '../i18n'
 import { keyOf } from '../panes'
 import { type ConversationOrder, isArchived, nameIn, useSettings } from '../settings'
+import { type Progress, progressOf } from '../progress'
 import { buildTree, type Node } from '../tree'
 import { shortTitle } from '../words'
 import { AgentState } from './Agents'
@@ -52,6 +53,20 @@ function pathTo(nodes: Node[], key: string): string[] | undefined {
   }
 }
 
+/** What is left of the work, or nothing. */
+function Left({ progress }: { progress: Progress | null }) {
+  const t = useTexts()
+  if (!progress) return null
+  const { done, total } = progress
+  const label = t.doneOf(done, total)
+  return (
+    <span className="left" role="img" aria-label={label} title={label}>
+      <i style={{ '--part': done / total } as CSSProperties} />
+      {done}/{total}
+    </span>
+  )
+}
+
 /** Past conversations of one project. Reads them only while it is on screen. */
 export function Conversations(props: {
   projectId: number
@@ -60,6 +75,8 @@ export function Conversations(props: {
   asked: number
   /** What the agents do now in this project. */
   agents: Now[]
+  /** How far the open ones are, by the tool and the id. */
+  todos: Record<string, Progress>
   /** The id of the one that is shown. */
   selected: string | undefined
   /** The keys of those that were deleted here. */
@@ -97,6 +114,7 @@ export function Conversations(props: {
     () => Promise.all([listConversations(props.projectId), listDispatchLinks(props.projectId).catch(() => [])]),
   )
   const [wanted, setWanted] = useState('')
+  const [onlyOpen, setOnlyOpen] = useState(false)
   /** The one that was asked for last. A new object for each request. */
   const [asked, setAsked] = useState<{ key: string }>()
   const lit = asked?.key
@@ -110,11 +128,13 @@ export function Conversations(props: {
     const stored = readable(value).some((c) => isArchived(archived, c) && c.tool === reveal.tool && c.id === reveal.id)
     if (stored) {
       setWanted('')
+      setOnlyOpen(false)
       setArchiveOpen(true)
       setAsked({ key: `${reveal.tool} ${reveal.id}` })
       props.onRevealed(true)
     } else if (path) {
       setWanted('')
+      setOnlyOpen(false)
       setAsked({ key: path.at(-1)! })
       props.onUnfold(path.slice(0, -1))
       props.onRevealed(true)
@@ -188,9 +208,11 @@ export function Conversations(props: {
       (child) => (child.type === 'conversation' && stateOf(child.conversation) === 'waiting') || waits(child),
     )
   const query = wanted.trim().toLowerCase()
-  const found = query
-    ? [...tree.flatMap(within), ...stored.map(nodeOf)].filter((node) => `${nameOf(node)} ${node.conversation.title ?? ''}`.toLowerCase().includes(query))
-    : []
+  const leftOf = (node: Node) => progressOf(node, props.todos[node.key])
+  const found = [...tree.flatMap(within), ...(onlyOpen ? [] : stored.map(nodeOf))].filter(
+    (node) =>
+      (!onlyOpen || leftOf(node)) && `${nameOf(node)} ${node.conversation.title ?? ''}`.toLowerCase().includes(query),
+  )
   const away = lit && props.agents.find((a) => `${a.tool} ${a.id}` === lit && a.state !== 'idle' && !a.chat)
   const row = (node: Node, depth = 0) => {
     const open = props.unfolded.includes(node.key)
@@ -213,6 +235,7 @@ export function Conversations(props: {
             {arrow}
             <Icon name="task" size={13} />
             <span className="name">{label}</span>
+            <Left progress={leftOf(node)} />
             {hides && <AgentState state="waiting" />}
           </button>
         ) : (
@@ -222,7 +245,7 @@ export function Conversations(props: {
                 {arrow}
               </button>
             )}
-            {conversation(node.conversation, node.link, hides)}
+            {conversation(node, hides)}
           </div>
         )}
         {open && node.children.length > 0 && (
@@ -233,7 +256,8 @@ export function Conversations(props: {
       </li>
     )
   }
-  const conversation = (c: Conversation, link: DispatchLink | null, hides: boolean) => {
+  const conversation = (node: Node & { type: 'conversation' }, hides: boolean) => {
+    const { conversation: c, link } = node
     const current = props.selected === c.id
     const state = hides ? 'waiting' : stateOf(c)
     return (
@@ -254,6 +278,7 @@ export function Conversations(props: {
         {/* Its own title is what Tandra has told the agent. */}
         {link && <span className="job">{t.jobs[link.kind](link.task_id)}</span>}
         <span className="name">{nameIn(names, c) ?? link?.title ?? titleOf(c) ?? t.untitled}</span>
+        <Left progress={leftOf(node)} />
         {state && state !== 'idle' ? <AgentState state={state} /> : <small>{timeAgo(c.at, t)}</small>}
       </button>
     )
@@ -274,26 +299,33 @@ export function Conversations(props: {
       {value && tree.length + stored.length === 0 && failed.length === 0 && (
         <p className="hint">{t.noConversations}</p>
       )}
-      {tree.length > 0 && !query && (
-        <div className="order" role="group" aria-label={t.order}>
-          {ORDERS.map((o) => (
-            <button key={o} aria-pressed={o === order} onClick={() => props.onOrder(o)}>
-              {t.orders[o]}
-            </button>
-          ))}
+      {tree.length > 0 && (
+        <div className="order">
+          {!query && !onlyOpen && (
+            <div role="group" aria-label={t.order}>
+              {ORDERS.map((o) => (
+                <button key={o} aria-pressed={o === order} onClick={() => props.onOrder(o)}>
+                  {t.orders[o]}
+                </button>
+              ))}
+            </div>
+          )}
+          <button className="only" aria-pressed={onlyOpen} onClick={() => setOnlyOpen(!onlyOpen)}>
+            {t.unfinished}
+          </button>
         </div>
       )}
-      {query ? (
+      {query || onlyOpen ? (
         found.length > 0 ? (
           <ul aria-label={t.conversations}>
             {found.map((node) => (
               <li key={node.key} onContextMenu={(e) => menu(e, node)}>
-                {conversation(node.conversation, node.link, false)}
+                {conversation(node, false)}
               </li>
             ))}
           </ul>
         ) : (
-          <p className="empty">{t.nothingFound}</p>
+          <p className="empty">{onlyOpen && !query ? t.noUnfinished : t.nothingFound}</p>
         )
       ) : order === 'time' ? (
         <ul aria-label={t.conversations}>{tree.map((node) => row(node))}</ul>
@@ -309,7 +341,7 @@ export function Conversations(props: {
           )
         })
       )}
-      {!query && stored.length > 0 && (
+      {!query && !onlyOpen && stored.length > 0 && (
         <section className="task-group archive">
           <button className="row folder" aria-expanded={archiveOpen} onClick={() => setArchiveOpen(!archiveOpen)}>
             <span className="arrow">
@@ -322,7 +354,7 @@ export function Conversations(props: {
             <ul aria-label={t.archived(stored.length)}>
               {stored.map((c) => (
                 <li key={`${c.tool} ${c.id}`} onContextMenu={(e) => menu(e, nodeOf(c))}>
-                  {conversation(c, null, false)}
+                  {conversation(nodeOf(c), false)}
                 </li>
               ))}
             </ul>

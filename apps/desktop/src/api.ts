@@ -326,6 +326,8 @@ export type DispatchLink = {
   conversation: string
   /** Null if the work was dispatched outside of the window. */
   parent: { agent: Agent; conversation: string } | null
+  /** Of the task. Null if it is only known from the first words. */
+  status: Task['status'] | null
 }
 export const listDispatchLinks = (projectId: number) =>
   invoke<DispatchLink[]>('dispatch_links', { projectId })

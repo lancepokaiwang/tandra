@@ -248,10 +248,37 @@ export function SettingsDialog(props: {
                   onChange={(e) => onChange({ sound: e.target.checked })}
                 />
               </div>
+              <div className="setting">
+                <label htmlFor="volume">{t.volume}</label>
+                <span className="volume">
+                  {(['waiting', 'done'] as const).map((kind) => (
+                    <button
+                      key={kind}
+                      aria-label={t.hear(t.sounds[kind])}
+                      title={t.hear(t.sounds[kind])}
+                      disabled={!settings.sound}
+                      onClick={() => chime(kind, settings.volume)}
+                    >
+                      <Icon name="bell" size={12} />
+                      {t.sounds[kind]}
+                    </button>
+                  ))}
+                  <input
+                    id="volume"
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={settings.volume}
+                    disabled={!settings.sound}
+                    onChange={(e) => onChange({ volume: Number(e.target.value) })}
+                  />
+                </span>
+              </div>
               <div>
                 <button
                   onClick={() => {
-                    if (settings.sound) chime('waiting')
+                    if (settings.sound) chime('waiting', settings.volume)
                     if (settings.notify) notify('Tandra', t.noticeExample).then(() => setProblem(undefined), setProblem)
                   }}
                 >

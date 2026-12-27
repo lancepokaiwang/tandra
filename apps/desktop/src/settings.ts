@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState } from 'react'
 import { setWindowTheme, type Subscription } from './api'
 import type { Chosen } from './chats'
 import type { Language } from './i18n'
+import { VOLUME } from './sound'
 
 export type ConversationOrder = 'time' | 'tool'
 
@@ -39,6 +40,8 @@ export type Settings = {
   /** Whether the system shows a message when a chat needs the user or is done. */
   notify: boolean
   sound: boolean
+  /** From 0 to 100. */
+  volume: number
   /** The program that opened a project last. */
   opener: string
   /** The order and the size of what the overview shows. */
@@ -86,6 +89,7 @@ const DEFAULTS: Settings = {
   knowsForks: false,
   notify: true,
   sound: true,
+  volume: VOLUME,
   opener: 'vscode',
   widgets: DEFAULT_WIDGETS,
 }
@@ -185,6 +189,10 @@ function read(): Settings {
     knowsForks: choose(saved.knowsForks, [true, false], DEFAULTS.knowsForks),
     notify: choose(saved.notify, [true, false], DEFAULTS.notify),
     sound: choose(saved.sound, [true, false], DEFAULTS.sound),
+    volume:
+      typeof saved.volume === 'number' && Number.isFinite(saved.volume)
+        ? Math.max(0, Math.min(saved.volume, 100))
+        : DEFAULTS.volume,
     opener: typeof saved.opener === 'string' ? saved.opener : DEFAULTS.opener,
     widgets: readWidgets(saved.widgets),
   }

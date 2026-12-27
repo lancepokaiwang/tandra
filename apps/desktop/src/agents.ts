@@ -1,3 +1,4 @@
+import type { Progress } from './progress'
 import type { Agent, Claimed, Session, Subscription } from './api'
 
 /** What this window knows about its own chats and terminals. */
@@ -13,6 +14,8 @@ export type Local = {
   title?: string
   /** What it asks, or has said last. Missing while it works. */
   said?: string
+  /** How far its list of steps is, unless all are done. */
+  todo?: Progress
   /** How the last turn has ended, if not by itself. */
   end?: 'failed' | 'stopped'
   /** Whether closing it would end something. */

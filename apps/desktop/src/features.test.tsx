@@ -620,3 +620,35 @@ test('each piece of code can be copied, also while the message goes on', async (
   const copied = sent('plugin:clipboard-manager|write_text').map((args) => args.text)
   expect(copied).toEqual(['npm ci', 'const a = "<b>"\n\nrun(a)'])
 })
+
+test('the sounds have a volume, and can be heard at once', async () => {
+  const peaks: number[] = []
+  const node = () => ({ connect: (to: unknown) => to, start: () => {}, stop: () => {}, frequency: {}, type: '' })
+  const gain = { setValueAtTime: () => {}, linearRampToValueAtTime: (to: number) => void peaks.push(to), exponentialRampToValueAtTime: () => {} }
+  vi.stubGlobal('AudioContext', class {
+    currentTime = 0
+    destination = {}
+    resume = async () => {}
+    createOscillator = node
+    createDynamicsCompressor = node
+    createGain = () => ({ ...node(), gain })
+  })
+  // From another version.
+  localStorage.setItem('tandra.settings', JSON.stringify({ volume: 'loud' }))
+  render(<App />)
+  await click('設定')
+  const volume = await screen.findByRole<HTMLInputElement>('slider', { name: '音量' })
+  expect(volume.value).toBe('70')
+  await click('試聽「等你處理」')
+  const waiting = peaks.splice(0)
+  await click('試聽「完成」')
+  expect(waiting.length).toBeGreaterThan(peaks.length)
+  expect(peaks[0]).toBeCloseTo(0.42)
+  fireEvent.change(volume, { target: { value: '0' } })
+  expect(JSON.parse(localStorage.getItem('tandra.settings')!).volume).toBe(0)
+  peaks.length = 0
+  await click('試聽「完成」')
+  expect(peaks).toEqual([])
+  localStorage.removeItem('tandra.settings')
+  vi.unstubAllGlobals()
+})

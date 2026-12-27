@@ -40,6 +40,7 @@ export function guessLink({ tool, id, title }: Conversation): DispatchLink | nul
     agent: AGENTS[tool],
     conversation: id,
     parent: null,
+    status: null,
   }
 }
 

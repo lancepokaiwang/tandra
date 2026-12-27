@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -387,6 +388,10 @@ export function ProjectView(props: {
     })
   }
   const now = useSyncExternalStore(chats.subscribe, chats.now)
+  const todos = useMemo(
+    () => Object.fromEntries((JSON.parse(now) as Local[]).flatMap(({ tool, id, todo }) => (id && todo ? [[`${tool} ${id}`, todo]] : []))),
+    [now],
+  )
   /** The programs in terminals that need an answer, as JSON. */
   const [blocked, setBlocked] = useState('[]')
   const tellBlocked = useCallback((programs: Local[]) => setBlocked(JSON.stringify(programs)), [])
@@ -953,6 +958,7 @@ export function ProjectView(props: {
                 }
                 agents={props.agents.filter((agent) => agent.project_id === project.id)}
                 projectId={project.id}
+                todos={todos}
                 refresh={refresh}
                 asked={turns + removed}
                 onResume={(conversation) => {

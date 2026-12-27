@@ -26,6 +26,7 @@ import {
   type Usage,
   type Wish,
 } from './api'
+import type { Progress } from './progress'
 import { asksInText } from './question'
 import { plain, shortTitle } from './words'
 import { askToSchedule, asksToSchedule, spoken, timerIn } from './timers'
@@ -263,6 +264,12 @@ function saidBy(state: ChatState): string | undefined {
   const [ask] = state.asks
   if (!ask && state.busy) return
   return plain(ask ? ask.questions[0]?.text || ask.detail : lastWords(state.items)) || undefined
+}
+
+/** Nothing if there is no list, or nothing is left of it. */
+function leftOf({ todo }: ChatState): Progress | undefined {
+  const done = todo.filter((step) => step.state === 'done').length
+  return done < todo.length ? { done, total: todo.length } : undefined
 }
 
 export const running = (state: ChatState) => state.helpers.filter((helper) => helper.state === 'running')
@@ -1211,6 +1218,7 @@ export class Chats {
         chat,
         title: titleOf(state),
         said: saidBy(state),
+        todo: leftOf(state),
         end: state.failure !== undefined ? 'failed' : state.stopped ? 'stopped' : undefined,
         open: goesOn(state) || undefined,
       })),

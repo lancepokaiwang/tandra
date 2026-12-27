@@ -4,7 +4,7 @@ use rusqlite::{Row, params};
 use serde::Serialize;
 
 use crate::dispatch::find_dispatch;
-use crate::{Agent, DispatchKind, Error, Result, Store};
+use crate::{Agent, DispatchKind, Error, Result, Status, Store};
 
 /// A conversation that a dispatch has started.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -18,6 +18,8 @@ pub struct DispatchLink {
     pub conversation: String,
     /// `None` if the work was dispatched outside of the window.
     pub parent: Option<LinkParent>,
+    /// Of the task.
+    pub status: Status,
 }
 
 /// The conversation that has dispatched the work, also for its review.
@@ -58,7 +60,7 @@ impl Store {
     /// oldest first.
     pub fn dispatch_links(&self, project_id: i64) -> Result<Vec<DispatchLink>> {
         let mut stmt = self.conn.prepare(
-            "SELECT run.id, run.task_id, tasks.title, run.kind, run.to_agent, own.conversation,
+            "SELECT run.id, run.task_id, tasks.title, tasks.status, run.kind, run.to_agent, own.conversation,
                     work.from_agent, parent.conversation AS parent
              FROM dispatch_conversations AS own
              JOIN dispatches AS run ON run.id = own.dispatch_id
@@ -85,5 +87,6 @@ fn from_row(row: &Row) -> rusqlite::Result<DispatchLink> {
         agent: row.get("to_agent")?,
         conversation: row.get("conversation")?,
         parent: parent.map(|conversation| LinkParent { agent, conversation }),
+        status: row.get("status")?,
     })
 }

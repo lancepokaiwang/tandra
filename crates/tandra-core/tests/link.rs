@@ -29,6 +29,8 @@ fn link(d: &Dispatch, conversation: &str, parent: Option<&str>) -> DispatchLink 
         agent: d.to,
         conversation: conversation.into(),
         parent,
+        // The review begins when the task is done.
+        status: if d.kind == DispatchKind::Review { Status::Done } else { Status::Todo },
     }
 }
 
@@ -41,6 +43,18 @@ fn a_link_names_the_task_the_kind_and_the_parent() {
     assert_eq!(s.dispatch_links(p).unwrap(), []);
     s.link_dispatch(p, d.id, 1, "worker").unwrap();
     assert_eq!(s.dispatch_links(p).unwrap(), [link(&d, "worker", Some("boss"))]);
+}
+
+#[test]
+fn a_link_tells_how_far_the_task_is() {
+    let (s, p) = store_with_project();
+    let d = running(&s, p);
+    s.link_dispatch(p, d.id, 1, "worker").unwrap();
+    for status in [Status::Waiting, Status::Done] {
+        let patch = TaskPatch { status: Some(status), ..Default::default() };
+        s.update_task(p, d.task_id, patch).unwrap();
+        assert_eq!(s.dispatch_links(p).unwrap()[0].status, status);
+    }
 }
 
 #[test]
