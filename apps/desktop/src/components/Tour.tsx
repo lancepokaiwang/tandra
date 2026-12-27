@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useTexts } from '../i18n'
 
 type Box = { left: number; top: number; width: number; height: number }
@@ -42,7 +42,8 @@ export function place(box: Box | undefined, card: { width: number; height: numbe
   if (box.left - GAP * 2 >= card.width) return at(box.left - GAP - card.width, box.top)
   if (below + card.height + GAP <= window.height) return at(box.left, below)
   if (box.top - GAP * 2 >= card.height) return at(box.left, box.top - GAP - card.height)
-  return at(middle.left, middle.top)
+  // No side has room, so it covers as little as it can.
+  return at(box.left > window.width - right ? 0 : window.width, box.top)
 }
 
 /** Shows the parts of the window one after the other. It changes nothing. */
@@ -62,7 +63,8 @@ export function Tour(props: {
 
   const [box, setBox] = useState<Box>()
   const [spot, setSpot] = useState<{ left: number; top: number }>()
-  useEffect(() => dialog.current?.showModal(), [])
+  // Before the first step, because the browser moves the focus when it opens.
+  useLayoutEffect(() => dialog.current?.showModal(), [])
   useLayoutEffect(() => {
     props.onStep(step.project)
     const look = () => {

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, test } from 'vitest'
 import { App } from './App'
 import { GUIDE, topicsFor } from './guide'
+import { place } from './components/Tour'
 import { texts } from './i18n'
 import { button, click, fakeBackend, openProject, PROJECTS, sidebar } from './test-app'
 
@@ -121,6 +122,24 @@ test('without a project, the tour leaves out what needs one', async () => {
   expect((await tour()).textContent).toContain('1/3')
   await userEvent.click(within(await tour()).getByRole('button', { name: '略過' }))
   expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+test('the card of the tour is next to its place, and always in the window', () => {
+  const card = { width: 340, height: 220 }
+  const small = { width: 820, height: 560 }
+  expect(place({ left: 8, top: 520, width: 48, height: 38 }, card, small)).toEqual({ left: 68, top: 328 })
+  expect(place({ left: 300, top: 40, width: 510, height: 100 }, card, small)).toEqual({ left: 300, top: 152 })
+  // No side has room for it.
+  expect(place({ left: 350, top: 47, width: 460, height: 464 }, card, small)).toEqual({ left: 12, top: 47 })
+  expect(place(undefined, card, small)).toEqual({ left: 240, top: 170 })
+  expect(place(undefined, card, { width: 300, height: 150 })).toEqual({ left: 12, top: 12 })
+})
+
+test('the first button of the tour goes on', async () => {
+  render(<App />)
+  await openHelp()
+  await click('開始導覽')
+  expect(document.activeElement?.textContent).toBe('下一步')
 })
 
 test('the tour is offered once, after the first steps', async () => {

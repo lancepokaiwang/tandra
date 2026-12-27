@@ -5518,3 +5518,10 @@ fieldset.found small {
 .tour-card footer .ghost {
   margin-right: auto;
 }
+
+/* It is below the others, where no mark glides. */
+.sidebar-end .place[aria-current] {
+  font-weight: 600;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
