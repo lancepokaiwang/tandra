@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { arrange, change, dissolve, type Entry, flat, intoNew, move, readPlaces, readTree, step, takeOut } from './sidebar'
+import { arrange, change, dissolve, type Entry, flat, intoNew, move, PLACES, readShown, readTree, step, takeOut } from './sidebar'
 
 const folder = (id: string, ...projects: number[]) => ({ id, name: id.toUpperCase(), open: true, projects })
 const TREE: Entry[] = [1, folder('a', 2, 3), 4, folder('b')]
@@ -42,8 +42,8 @@ test('folders are made, changed and dissolved without losing a project', () => {
 })
 
 test('each place is there once, also one of a later version', () => {
-  const ids = (saved: unknown) => readPlaces(saved).map(({ id }) => id)
+  const ids = (saved: unknown) => readShown(PLACES, saved).map(({ id }) => id)
   expect(ids(undefined)).toEqual(['overview', 'report', 'schedules', 'chats', 'notices', 'search'])
   expect(ids([{ id: 'search' }, { id: 'gone' }, { id: 'search' }])).toEqual(['search', 'overview', 'report', 'schedules', 'chats', 'notices'])
-  expect(readPlaces([{ id: 'report', hidden: true }])[0]).toEqual({ id: 'report', hidden: true })
+  expect(readShown(PLACES, [{ id: 'report', hidden: true }])[0]).toEqual({ id: 'report', hidden: true })
 })

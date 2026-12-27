@@ -35,11 +35,13 @@ import { Comments, CommentsContext, describeComments, type Reader } from '../com
 import { Chats, type From, goesOn, needsUser, titleOf } from '../chats'
 import { Drafts } from '../drafts'
 import type { Runner } from '../dispatch'
-import { useLoaded, useRefresh, useSlider } from '../hooks'
+import { useLoaded, useRefresh } from '../hooks'
 import { describeError, useTexts } from '../i18n'
 import { openerIcon, openerName, useOpeners } from '../openers'
 import { EMPTY, forget, keep, keyOf, open, openBehind, type Panes, show as front, type Shown } from '../panes'
+import type { TabId } from '../sidebar'
 import { readTabs, saveTabs } from '../tabs'
+import { BrowseTabs, firstTab } from './BrowseTabs'
 import { addTaskChat, readTaskChats } from '../taskChats'
 import { fromPlan, type Schedule, type Schedules } from '../schedules'
 import { needOf } from '../tasks'
@@ -122,7 +124,8 @@ export function ProjectView(props: {
   const there = useRef(exists)
   there.current = exists
   const t = useTexts()
-  const [tab, setTab] = useState<'files' | 'changes' | 'tasks' | 'conversations' | 'pulls'>(project.general ? 'conversations' : 'files')
+  const settings = useSettings()
+  const [tab, setTab] = useState<TabId>(() => firstTab(settings.tabs, !!project.general))
   const [drafts] = useState(() => new Drafts(project.id))
   const [chatDrafts] = useState(() => new ChatDrafts(project.id))
   // The tabs are open again after a restart, and so is what was not saved.
@@ -144,7 +147,6 @@ export function ProjectView(props: {
   /** What is in front on the side that is in use. */
   const shown = groups[focus]?.tabs.find((tab) => tab.key === groups[focus]!.current)?.item
   const show = (item: Shown) => setPanes((p) => open(p, item))
-  const settings = useSettings()
   const keepName = (one: { tool: Subscription; id: string }, name: string) =>
     latest.current.onSettings(({ names }) => ({ names: withName(names, one, name) }))
   const [comments] = useState(() => new Comments(project.id))
@@ -654,7 +656,6 @@ export function ProjectView(props: {
   const live = running + working
   useEffect(() => onLive(project.id, live), [onLive, project.id, live])
 
-  const slider = useSlider<HTMLDivElement>()
   const openMenu = useMenu()
   const pathItems = usePathItems()
 
@@ -790,9 +791,14 @@ export function ProjectView(props: {
           {project.path}
         </span>
         <div className="open-in">
-          <button disabled={!exists} onClick={openProject}>
+          <button
+            disabled={!exists}
+            aria-label={t.openWith(openerName(opener, t))}
+            title={t.openWith(openerName(opener, t))}
+            onClick={openProject}
+          >
             <Icon name={openerIcon(opener)} />
-            {t.openWith(openerName(opener, t))}
+            {settings.tabNames && t.openWith(openerName(opener, t))}
           </button>
           <button
             aria-label={t.openOther}
@@ -838,57 +844,17 @@ export function ProjectView(props: {
             setPanes((p) => keep(p, p.focus, p.groups[p.focus]?.current ?? ''))
           }}
         >
-          <div className="tabs slide" ref={slider}>
-            <button
-              aria-pressed={tab === 'files'}
-              data-current={tab === 'files' ? '' : undefined}
-              onClick={() => setTab('files')}
-            >
-              {t.files}
-            </button>
-            {!project.general && (<><button
-              aria-pressed={tab === 'changes'}
-              data-current={tab === 'changes' ? '' : undefined}
-              onClick={() => setTab('changes')}
-            >
-              {t.changes}
-              {changeCount > 0 && (
-                <span className="count" key={changeCount}>
-                  {changeCount}
-                </span>
-              )}
-            </button>
-            <button
-              aria-pressed={tab === 'tasks'}
-              data-current={tab === 'tasks' ? '' : undefined}
-              onClick={() => setTab('tasks')}
-            >
-              {t.tasks}
-              {openTasks > 0 && (
-                <span className={needy > 0 ? 'count needs' : 'count'} title={needy > 0 ? t.needsYou(needy) : undefined} key={openTasks}>
-                  {openTasks}
-                </span>
-              )}
-            </button></>)}
-            <button
-              aria-pressed={tab === 'conversations'}
-              data-current={tab === 'conversations' ? '' : undefined}
-              onClick={() => setTab('conversations')}
-            >
-              {t.conversations}
-            </button>
-            {!project.general && <button
-              aria-pressed={tab === 'pulls'}
-              data-current={tab === 'pulls' ? '' : undefined}
-              onClick={() => setTab('pulls')}
-            >
-              {t.pulls}
-              {openPulls > 0 && (
-                <span className="count" key={openPulls}>
-                  {openPulls}
-                </span>
-              )}
-            </button>}
+          <BrowseTabs
+            tab={tab}
+            general={!!project.general}
+            counts={{
+              changes: { count: changeCount },
+              tasks: { count: openTasks, needs: needy > 0 ? t.needsYou(needy) : undefined },
+              pulls: { count: openPulls },
+            }}
+            onTab={setTab}
+            onTabs={(tabs) => props.onSettings({ tabs })}
+          >
             <button
               className="refresh"
               aria-label={t.refresh}
@@ -903,7 +869,7 @@ export function ProjectView(props: {
                 <Icon name="refresh" />
               </span>
             </button>
-          </div>
+          </BrowseTabs>
           <div className="scroll" hidden={tab !== 'files' || !exists}>
             <FileSearch
               project={project}

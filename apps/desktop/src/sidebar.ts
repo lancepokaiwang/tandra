@@ -1,35 +1,42 @@
 /** What the sidebar shows above the projects. The settings are below them, always. */
 export const PLACES = ['overview', 'report', 'schedules', 'chats', 'notices', 'search'] as const
 export type PlaceId = (typeof PLACES)[number]
-export type PlaceSetting = { id: PlaceId; hidden: boolean }
+/** The lists of a project. */
+export const TABS = ['files', 'changes', 'tasks', 'conversations', 'pulls'] as const
+export type TabId = (typeof TABS)[number]
+/** One of several that the user can put in order and hide. */
+export type Shown<T extends string> = { id: T; hidden: boolean }
+export type PlaceSetting = Shown<PlaceId>
+export type TabSetting = Shown<TabId>
 
 export type Folder = { id: string; name: string; open: boolean; projects: number[] }
 /** A project by its number, or a folder with some. */
 export type Entry = number | Folder
 
-/** Where something is put: next to another one, or into a folder. */
 /** The key of the space below all entries. */
 export const END = 'end'
+/** Where something is put: next to another one, or into a folder. */
 export type Spot = { key: string; where: 'before' | 'after' | 'into' }
 
 export const keyOf = (entry: Entry) => (typeof entry === 'number' ? `project ${entry}` : `folder ${entry.id}`)
 const listOf = (saved: unknown): unknown[] => (Array.isArray(saved) ? saved : [])
 
 /** Each one exactly once, also those that a later version has added. */
-export function readPlaces(saved: unknown): PlaceSetting[] {
-  const all: PlaceSetting[] = []
+export function readShown<T extends string>(names: readonly T[], saved: unknown): Shown<T>[] {
+  const all: Shown<T>[] = []
   for (const one of listOf(saved) as ({ id?: unknown; hidden?: unknown } | null)[]) {
-    const id = PLACES.find((place) => place === one?.id)
-    if (id && !all.some((place) => place.id === id)) all.push({ id, hidden: one!.hidden === true })
+    const id = names.find((name) => name === one?.id)
+    if (id && !all.some((other) => other.id === id)) all.push({ id, hidden: one!.hidden === true })
   }
-  return [...all, ...PLACES.filter((id) => !all.some((one) => one.id === id)).map((id) => ({ id, hidden: false }))]
+  return [...all, ...names.filter((id) => !all.some((one) => one.id === id)).map((id) => ({ id, hidden: false }))]
 }
 
-export function movePlace(places: PlaceSetting[], id: PlaceId, { key, where }: Spot): PlaceSetting[] {
-  const one = places.find((place) => place.id === id)
-  const rest = places.filter((place) => place !== one)
-  const at = rest.findIndex((place) => `place ${place.id}` === key)
-  return one && at >= 0 ? insert(rest, where === 'after' ? at + 1 : at, one) : places
+/** `key` ends with the name of another one, as in `place report`. */
+export function moveShown<T extends string>(all: Shown<T>[], id: T, { key, where }: Spot): Shown<T>[] {
+  const one = all.find((other) => other.id === id)
+  const rest = all.filter((other) => other !== one)
+  const at = rest.findIndex((other) => other.id === key.split(' ')[1])
+  return one && at >= 0 ? insert(rest, where === 'after' ? at + 1 : at, one) : all
 }
 
 /** Takes over only what is valid. A project is where it is named first. */

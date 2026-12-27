@@ -1,11 +1,29 @@
 import { type KeyboardEvent, type PointerEvent, type ReactNode, useRef, useState } from 'react'
 import { useTexts } from '../i18n'
-import { type Widget, WIDGET_SIZE } from '../settings'
+import { DEFAULT_WIDGETS, type Widget, WIDGET_SIZE } from '../settings'
 import { Icon } from './Icon'
 
 /** The same as in the styles. */
 const ROW = 36
 const GAP = 12
+/** The height of a line in which all are empty. */
+const LOW = 3
+
+/** Widgets without anything take less room, if that leaves no hole next to them. The size that the user gave stays. */
+export function lowered(widgets: Widget[], isEmpty: (id: Widget['id']) => boolean): Widget[] {
+  const lines: Widget[][] = []
+  let wide = Infinity
+  for (const widget of widgets) {
+    if (wide + widget.w > 12) {
+      lines.push([])
+      wide = 0
+    }
+    lines.at(-1)!.push(widget)
+    wide += widget.w
+  }
+  const isLow = ({ id, h }: Widget) => isEmpty(id) && h === DEFAULT_WIDGETS.find((one) => one.id === id)!.h
+  return lines.flatMap((line) => (line.every(isLow) ? line.map((widget) => ({ ...widget, h: LOW })) : line))
+}
 
 /** Moves one to the place of another one. */
 export function moved(widgets: Widget[], id: Widget['id'], to: number): Widget[] {
@@ -27,7 +45,7 @@ export function sized(widgets: Widget[], id: Widget['id'], w: number, h: number)
 export function Widgets(props: {
   widgets: Widget[]
   /** Those without content are left out, and keep their place. */
-  content: Partial<Record<Widget['id'], { title: string; view: ReactNode }>>
+  content: Partial<Record<Widget['id'], { title: string; view: ReactNode; empty?: boolean }>>
   onChange: (widgets: Widget[]) => void
 }) {
   const t = useTexts()
@@ -39,6 +57,8 @@ export function Widgets(props: {
   const passed = useRef<string>(undefined)
   const widgets = draft ?? props.widgets
   const shown = widgets.filter(({ id }) => props.content[id])
+  // While one is dragged, all have their own sizes.
+  const sizes = draft ? shown : lowered(shown, (id) => !!props.content[id]!.empty)
 
   const begin = (e: PointerEvent, id: Widget['id']) => {
     if (e.button !== 0) return
@@ -60,8 +80,10 @@ export function Widgets(props: {
   const stretch = (e: PointerEvent, id: Widget['id']) => {
     if (dragged !== id || !e.currentTarget.hasPointerCapture(e.pointerId)) return
     const { left, top } = e.currentTarget.closest('[data-widget]')!.getBoundingClientRect()
-    const column = (grid.current!.clientWidth + GAP) / 12
-    setDraft(sized(widgets, id, (e.clientX - left + GAP) / column, (e.clientY - top + GAP) / (ROW + GAP)))
+    // The gap depends on the density.
+    const gap = parseFloat(getComputedStyle(grid.current!).columnGap) || GAP
+    const column = (grid.current!.clientWidth + gap) / 12
+    setDraft(sized(widgets, id, (e.clientX - left + gap) / column, (e.clientY - top + gap) / (ROW + gap)))
   }
   const drop = () => {
     if (draft && JSON.stringify(draft) !== JSON.stringify(props.widgets)) props.onChange(draft)
@@ -80,8 +102,9 @@ export function Widgets(props: {
   }
   return (
     <div className={dragged ? 'widgets busy' : 'widgets'} ref={grid}>
-      {shown.map((widget) => {
-        const { id, w, h } = widget
+      {shown.map((widget, i) => {
+        const { id, w } = widget
+        const { h } = sizes[i]!
         const { title, view } = props.content[id]!
         return (
           <div

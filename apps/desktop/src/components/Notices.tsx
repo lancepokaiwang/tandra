@@ -4,6 +4,7 @@ import type { Project } from '../api'
 import { type Texts, timeAgo, useTexts } from '../i18n'
 import type { News, Notice } from '../notices'
 import { AgentsPanel } from './Agents'
+import { Empty } from './Empty'
 import { Icon } from './Icon'
 
 /** Buttons with this open and close the center themselves. */
@@ -68,7 +69,7 @@ export function Notices(props: {
             </button>
           )}
         </h3>
-        {props.notices.length === 0 && <p className="empty">{t.noNotices}</p>}
+        {props.notices.length === 0 && <Empty icon="bell" text={t.noNotices} />}
         <ul className="notice-list">
           {props.notices.map((notice) => {
             const project = props.projects.find((one) => one.id === notice.project_id)

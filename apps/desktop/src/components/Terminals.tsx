@@ -495,6 +495,22 @@ const TERMINAL_THEMES: Record<Palette, { dark: ITheme; light: ITheme }> = {
     dark: { background: '#141a18', foreground: '#dfe5e1', cursor: '#e8a33d', selectionBackground: '#3d5a51' },
     light: { background: '#ffffff', foreground: '#26302c', cursor: '#a8620c', selectionBackground: '#c5dbd3', ...LIGHT_ANSI },
   },
+  rose: {
+    dark: { background: '#191315', foreground: '#ece2e5', cursor: '#f78bab', selectionBackground: '#54303d' },
+    light: { background: '#ffffff', foreground: '#2a1f23', cursor: '#be2558', selectionBackground: '#f8d6e0', ...LIGHT_ANSI },
+  },
+  ocean: {
+    dark: { background: '#0f181b', foreground: '#dce9ec', cursor: '#5cc8da', selectionBackground: '#1d4a55' },
+    light: { background: '#ffffff', foreground: '#18292e', cursor: '#0b6675', selectionBackground: '#c4e8ee', ...LIGHT_ANSI },
+  },
+  graphite: {
+    dark: { background: '#151515', foreground: '#e6e6e6', cursor: '#d6d6d6', selectionBackground: '#444444' },
+    light: { background: '#ffffff', foreground: '#222222', cursor: '#3a3a3a', selectionBackground: '#dadada', ...LIGHT_ANSI },
+  },
+  coffee: {
+    dark: { background: '#181410', foreground: '#e8dfd4', cursor: '#d9ab76', selectionBackground: '#4e3c28' },
+    light: { background: '#ffffff', foreground: '#2e251d', cursor: '#855019', selectionBackground: '#ecdcc4', ...LIGHT_ANSI },
+  },
 }
 
 function terminalTheme(palette: Palette, dark: boolean): ITheme {

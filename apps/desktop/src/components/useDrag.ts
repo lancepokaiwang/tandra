@@ -5,19 +5,20 @@ import { END, type Spot } from '../sidebar'
 const SLOP = 6
 
 const isFolder = (key: string) => key.startsWith('folder ')
-const isPlace = (key: string) => key.startsWith('place ')
+/** Places and tabs stay among themselves. */
+const groupOf = (key: string) => key.match(/^(place|tab) /)?.[1]
 
 /** Where the pointer would put it, by the elements with `data-drag`. */
-function spotAt(key: string, x: number, y: number): Spot | null {
+function spotAt(key: string, x: number, y: number, across: boolean): Spot | null {
   const over = document
     .elementsFromPoint(x, y)
     .map((element) => element.closest<HTMLElement>('[data-drag]'))
     .find((element) => element !== null)
   if (!over) return null
   const target = over.dataset.drag!
-  const { top, height } = over.getBoundingClientRect()
-  const part = (y - top) / height
-  if (isPlace(target) !== isPlace(key)) return null
+  const { left, top, width, height } = over.getBoundingClientRect()
+  const part = across ? (x - left) / width : (y - top) / height
+  if (groupOf(target) !== groupOf(key)) return null
   if (target === END) return { key: END, where: 'before' }
   if (isFolder(target) && !isFolder(key)) {
     if (part < 0.3) return { key: target, where: 'before' }
@@ -30,7 +31,7 @@ function spotAt(key: string, x: number, y: number): Spot | null {
 }
 
 /** Lets items be moved with the pointer. The page of the window gets no drag events of the system. */
-export function useDrag(onDrop: (key: string, spot: Spot) => void) {
+export function useDrag(onDrop: (key: string, spot: Spot) => void, across = false) {
   const [now, setNow] = useState<{ key: string; spot: Spot | null }>()
   const drop = useRef(onDrop)
   drop.current = onDrop
@@ -49,7 +50,7 @@ export function useDrag(onDrop: (key: string, spot: Spot) => void) {
       if (given && e.buttons === 0) return stop.current()
       if (given || (!dragged && Math.hypot(e.clientX - x, e.clientY - y) < SLOP)) return
       dragged = true
-      spot = spotAt(key, e.clientX, e.clientY)
+      spot = spotAt(key, e.clientX, e.clientY, across)
       setNow({ key, spot })
     }
     const giveUp = () => {

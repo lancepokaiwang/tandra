@@ -4,6 +4,7 @@ import { useLoaded } from '../hooks'
 import { describeError, type Texts, timeAgo, useTexts } from '../i18n'
 import { EVERY_DAY, nextRun, type Rule, type Schedule, type Schedules } from '../schedules'
 import { ConfirmDialog, Dialog, Form } from './Dialogs'
+import { Empty } from './Empty'
 import { Icon } from './Icon'
 
 const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
@@ -51,7 +52,7 @@ export function SchedulesPage(props: {
           {t.newSchedule}
         </button>
       </header>
-      {schedules.all.length === 0 && <p className="empty">{t.noSchedules}</p>}
+      {schedules.all.length === 0 && <Empty icon="clock" text={t.noSchedules} />}
       <ul>
         {schedules.all.map((one) => {
           const project = projects.find((p) => p.id === one.project)

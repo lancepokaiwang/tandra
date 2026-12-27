@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { openLink, type Project, type Pull, type Pulls, readPulls } from '../api'
 import { describeError, timeAgo, useTexts } from '../i18n'
+import { Empty } from './Empty'
 import { Icon } from './Icon'
 
 /** Each time asks GitHub, so not often. */
@@ -98,8 +99,8 @@ export function PullList({ answer }: { answer: Answer | undefined }) {
           {missing ? t.ghMissing : describeError(error, t)}
         </p>
       )}
-      {value === null && error === undefined && <p className="empty">{t.notOnGitHub}</p>}
-      {value?.pulls.length === 0 && error === undefined && <p className="empty">{t.noPulls}</p>}
+      {value === null && error === undefined && <Empty icon="pull" text={t.notOnGitHub} />}
+      {value?.pulls.length === 0 && error === undefined && <Empty icon="pull" text={t.noPulls} />}
       {value && value.pulls.length > 0 && (
         <div className="pulls narrow">
           <ul>

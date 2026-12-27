@@ -4,6 +4,7 @@ import { useLoaded } from '../hooks'
 import { describeError, timeAgo, type Texts, useTexts } from '../i18n'
 import { DEFAULT_WIDGETS, useSettings, type Widget } from '../settings'
 import { needOf } from '../tasks'
+import { Empty } from './Empty'
 import { Icon, type IconName } from './Icon'
 import { useMenu } from './Menu'
 import { OPENS_NOTICES } from './Notices'
@@ -37,6 +38,7 @@ export function Overview(props: {
     const mine = tasks.filter((task) => (needOf(task) ? 'waiting' : task.status) === status)
     return {
       title,
+      empty: !!props.tasks.value && mine.length === 0,
       view: (
         <section className={`lane ${status}`} aria-label={title}>
           <h3>
@@ -135,7 +137,7 @@ export function Overview(props: {
             view: (
               <section aria-label={t.recentActivity}>
                 <h3>{t.recentActivity}</h3>
-                {props.activity?.length === 0 && <p className="empty">{t.noActivity}</p>}
+                {props.activity?.length === 0 && <Empty icon="clock" text={t.noActivity} />}
                 <ol className="activity">
                   {props.activity?.map((item, i) => (
                     <ActivityRow

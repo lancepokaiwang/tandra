@@ -1,11 +1,13 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { notify, type Project } from '../api'
 import { describeError, useTexts } from '../i18n'
-import { FONT_SIZES, PALETTES, type Palette, type Settings } from '../settings'
-import { PLACES } from '../sidebar'
+import { useSlider } from '../hooks'
+import { CORNERS, DENSITIES, FONT_SIZES, PALETTES, type Palette, type Settings, TEXT_SIZES } from '../settings'
+import { PLACES, TABS } from '../sidebar'
 import { chime } from '../sound'
 import type { Updates } from '../updates'
 import { Accounts } from './Accounts'
+import { TAB_ICONS, tabNames } from './BrowseTabs'
 import { Icon, type IconName } from './Icon'
 import { placeNames } from './ProjectList'
 import { Records } from './Records'
@@ -16,12 +18,16 @@ const PALETTE_SWATCH: Record<Palette, { bg: string; dot: string }> = {
   steel: { bg: '#161f2c', dot: '#58a6ff' },
   violet: { bg: '#221c35', dot: '#c4b5fd' },
   forest: { bg: '#1f5145', dot: '#e8a33d' },
+  rose: { bg: '#3a1a26', dot: '#f78bab' },
+  ocean: { bg: '#0c3a44', dot: '#5cc8da' },
+  graphite: { bg: '#262626', dot: '#b5b5b5' },
+  coffee: { bg: '#3a2a1c', dot: '#d9ab76' },
 }
 
 type Page = 'general' | 'looks' | 'accounts' | 'records' | 'notices' | 'terminal' | 'updates'
 const ICONS: Record<Page, IconName> = {
   general: 'settings',
-  looks: 'image',
+  looks: 'palette',
   accounts: 'plug',
   records: 'task',
   notices: 'bell',
@@ -32,12 +38,51 @@ const ICONS: Record<Page, IconName> = {
 /** A click scrolls for so long. */
 const GLIDE_MS = 1000
 
-const Section = (props: { id: Page; title: string; children: ReactNode }) => (
-  <section id={`settings-${props.id}`} aria-label={props.title}>
-    <h3>{props.title}</h3>
+const Section = (props: { id: Page; title: string; now: Page; children: ReactNode }) => (
+  <section id={`settings-${props.id}`} aria-label={props.title} data-now={props.id === props.now ? '' : undefined}>
+    <h3>
+      <span className="tile">
+        <Icon name={ICONS[props.id]} />
+      </span>
+      {props.title}
+    </h3>
     {props.children}
   </section>
 )
+
+const Group = (props: { icon: IconName; title: string; children: ReactNode }) => (
+  <fieldset>
+    <legend>
+      <Icon name={props.icon} size={14} />
+      {props.title}
+    </legend>
+    {props.children}
+  </fieldset>
+)
+
+/** A few choices next to each other. */
+function Choice<T extends string>(props: {
+  icon: IconName
+  title: string
+  names: Record<T, string>
+  all: readonly T[]
+  value: T
+  onChange: (value: T) => void
+}) {
+  const slider = useSlider<HTMLDivElement>()
+  return (
+    <Group icon={props.icon} title={props.title}>
+      <div className="choice slide" ref={slider}>
+        {props.all.map((one) => (
+          <label key={one} data-current={one === props.value ? '' : undefined}>
+            <input type="radio" name={props.title} checked={one === props.value} onChange={() => props.onChange(one)} />
+            {props.names[one]}
+          </label>
+        ))}
+      </div>
+    </Group>
+  )
+}
 
 export function SettingsDialog(props: {
   settings: Settings
@@ -55,6 +100,8 @@ export function SettingsDialog(props: {
   useEffect(() => dialog.current?.showModal(), [])
   const [problem, setProblem] = useState<unknown>()
   const pages = useRef<HTMLDivElement>(null)
+  const slider = useSlider<HTMLElement>()
+  const tabsShown = settings.tabs.filter((tab) => !tab.hidden).length
   const [current, setCurrent] = useState<Page>('general')
   const titles = {
     general: t.general,
@@ -97,11 +144,12 @@ export function SettingsDialog(props: {
           </button>
         </header>
         <div className="settings-pages">
-          <nav aria-label={t.settings}>
+          <nav className="slide" aria-label={t.settings} ref={slider}>
             {(Object.keys(titles) as Page[]).filter((id) => id !== 'updates' || status).map((id) => (
               <button
                 key={id}
                 aria-current={id === current ? 'true' : undefined}
+                data-current={id === current ? '' : undefined}
                 onClick={() => {
                   setCurrent(id)
                   clicked.current = performance.now()
@@ -114,8 +162,9 @@ export function SettingsDialog(props: {
             ))}
           </nav>
           <div className="pages" ref={pages} onScroll={follow}>
-            <Section id="general" title={titles.general}>
+            <Section id="general" now={current} title={titles.general}>
               <label className="setting">
+                <Icon name="globe" />
                 <span>{t.language}</span>
                 <select
                   value={settings.language}
@@ -127,6 +176,7 @@ export function SettingsDialog(props: {
                 </select>
               </label>
               <div className="setting">
+                <Icon name="spark" />
                 <span>
                   <label htmlFor="motion">{t.motion}</label>
                   <small>{t.motionHint}</small>
@@ -140,6 +190,7 @@ export function SettingsDialog(props: {
                 />
               </div>
               <div className="setting">
+                <Icon name="clock" />
                 <span>
                   <label htmlFor="self-schedule">{t.selfSchedule}</label>
                   <small>{t.selfScheduleHint}</small>
@@ -153,6 +204,7 @@ export function SettingsDialog(props: {
                 />
               </div>
               <div className="setting">
+                <Icon name="edit" />
                 <span>
                   <label htmlFor="auto-title">{t.autoTitle}</label>
                   <small>{t.autoTitleHint}</small>
@@ -166,9 +218,8 @@ export function SettingsDialog(props: {
                 />
               </div>
             </Section>
-            <Section id="looks" title={titles.looks}>
-              <fieldset>
-                <legend>{t.appearance}</legend>
+            <Section id="looks" now={current} title={titles.looks}>
+              <Group icon="half" title={t.appearance}>
                 <div className="themes">
                   {(['system', 'light', 'dark'] as const).map((theme) => (
                     <label key={theme} className="theme">
@@ -186,9 +237,8 @@ export function SettingsDialog(props: {
                     </label>
                   ))}
                 </div>
-              </fieldset>
-              <fieldset>
-                <legend>{t.palette}</legend>
+              </Group>
+              <Group icon="palette" title={t.palette}>
                 <div className="palettes">
                   {PALETTES.map((palette) => (
                     <label key={palette} className="palette-option">
@@ -214,9 +264,30 @@ export function SettingsDialog(props: {
                     </label>
                   ))}
                 </div>
-              </fieldset>
-              <fieldset>
-                <legend>{t.sidebarSection}</legend>
+                <div className="accent">
+                  <label>
+                    <input
+                      type="color"
+                      value={settings.accent ?? PALETTE_SWATCH[settings.palette].dot}
+                      onChange={(e) => onChange({ accent: e.target.value })}
+                    />
+                    <span>
+                      {t.ownAccent}
+                      <small>{t.ownAccentHint}</small>
+                    </span>
+                  </label>
+                  {settings.accent && (
+                    <button onClick={() => onChange({ accent: null })}>
+                      <Icon name="refresh" size={14} />
+                      {t.resetAccent}
+                    </button>
+                  )}
+                </div>
+              </Group>
+              <Choice icon="spacing" title={t.density} names={t.densities} all={DENSITIES} value={settings.density} onChange={(density) => onChange({ density })} />
+              <Choice icon="corner" title={t.corners} names={t.cornerNames} all={CORNERS} value={settings.corners} onChange={(corners) => onChange({ corners })} />
+              <Choice icon="letter" title={t.textSize} names={t.textSizes} all={TEXT_SIZES} value={settings.textSize} onChange={(textSize) => onChange({ textSize })} />
+              <Group icon="panel" title={t.sidebarSection}>
                 <div className="shown-places">
                   {PLACES.map((id) => (
                     <label key={id}>
@@ -235,17 +306,42 @@ export function SettingsDialog(props: {
                     {t.usageRings}
                   </label>
                 </div>
-              </fieldset>
+              </Group>
+              <Group icon="browse" title={t.tabsSection}>
+                <div className="shown-places">
+                  {TABS.map((id) => {
+                    const { hidden } = settings.tabs.find((tab) => tab.id === id)!
+                    return (
+                      <label key={id}>
+                        <input
+                          type="checkbox"
+                          checked={!hidden}
+                          // One must stay.
+                          disabled={!hidden && tabsShown === 1}
+                          onChange={(e) => onChange({ tabs: settings.tabs.map((tab) => (tab.id === id ? { id, hidden: !e.target.checked } : tab)) })}
+                        />
+                        <Icon name={TAB_ICONS[id]} size={14} />
+                        {tabNames(t)[id]}
+                      </label>
+                    )
+                  })}
+                  <label>
+                    <input type="checkbox" checked={settings.tabNames} onChange={(e) => onChange({ tabNames: e.target.checked })} />
+                    {t.tabNames}
+                  </label>
+                </div>
+              </Group>
             </Section>
-            <Section id="accounts" title={titles.accounts}>
+            <Section id="accounts" now={current} title={titles.accounts}>
               <p className="hint">{t.aiAccountsHint}</p>
               <Accounts />
             </Section>
-            <Section id="records" title={titles.records}>
+            <Section id="records" now={current} title={titles.records}>
               <Records projects={props.projects} />
             </Section>
-            <Section id="notices" title={titles.notices}>
+            <Section id="notices" now={current} title={titles.notices}>
               <div className="setting">
+                <Icon name="bell" />
                 <span>
                   <label htmlFor="notify">{t.notify}</label>
                   <small>{t.notifyHint}</small>
@@ -259,6 +355,7 @@ export function SettingsDialog(props: {
                 />
               </div>
               <div className="setting">
+                <Icon name="sound" />
                 <span>
                   <label htmlFor="sound">{t.sound}</label>
                   <small>{t.soundHint}</small>
@@ -272,6 +369,7 @@ export function SettingsDialog(props: {
                 />
               </div>
               <div className="setting">
+                <Icon name="sound" />
                 <label htmlFor="volume">{t.volume}</label>
                 <span className="volume">
                   {(['waiting', 'done'] as const).map((kind) => (
@@ -315,8 +413,9 @@ export function SettingsDialog(props: {
                 </p>
               )}
             </Section>
-            <Section id="terminal" title={titles.terminal}>
+            <Section id="terminal" now={current} title={titles.terminal}>
               <label className="setting">
+                <Icon name="letter" />
                 <span>{t.terminalFontSize}</span>
                 <select
                   value={settings.fontSize}
@@ -329,9 +428,10 @@ export function SettingsDialog(props: {
               </label>
             </Section>
             {status && (
-            <Section id="updates" title={titles.updates}>
+            <Section id="updates" now={current} title={titles.updates}>
               {status?.supported && (
                 <div className="setting">
+                  <Icon name="refresh" />
                   <span>
                     <label htmlFor="auto-update">{t.autoUpdate}</label>
                     <small>{t.autoUpdateHint}</small>
@@ -347,6 +447,7 @@ export function SettingsDialog(props: {
               )}
               {status && (
                 <div className="setting">
+                  <Icon name="check" />
                   <span>
                     {t.version} <span>{status.version}</span>
                     <small role="status">

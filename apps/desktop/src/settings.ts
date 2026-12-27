@@ -1,19 +1,30 @@
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { setWindowTheme, type Subscription } from './api'
 import type { Chosen } from './chats'
+import { fitAccent, isColor } from './colors'
 import type { Language } from './i18n'
-import { type Entry, type PlaceSetting, readPlaces, readTree } from './sidebar'
+import { type Entry, PLACES, type PlaceSetting, readShown, readTree, TABS, type TabSetting } from './sidebar'
 import { VOLUME } from './sound'
 
 export type ConversationOrder = 'time' | 'tool'
 
-export const PALETTES = ['indigo', 'terracotta', 'steel', 'violet', 'forest'] as const
+export const PALETTES = ['indigo', 'terracotta', 'steel', 'violet', 'forest', 'rose', 'ocean', 'graphite', 'coffee'] as const
+export const DENSITIES = ['loose', 'normal', 'compact'] as const
+export const CORNERS = ['sharp', 'normal', 'round'] as const
+export const TEXT_SIZES = ['small', 'normal', 'large', 'huge'] as const
 export type Palette = (typeof PALETTES)[number]
 
 export type Settings = {
   language: 'system' | Language
   theme: 'system' | 'light' | 'dark'
   palette: Palette
+  /** The colour of the user, as `#rrggbb`, instead of the one of the palette. */
+  accent: string | null
+  /** How much space there is around everything. */
+  density: (typeof DENSITIES)[number]
+  corners: (typeof CORNERS)[number]
+  /** The size of all texts but those in terminals. */
+  textSize: (typeof TEXT_SIZES)[number]
   fontSize: number
   motion: boolean
   /** Whether the list of projects stays wide. Otherwise it is only wide under the mouse. */
@@ -47,6 +58,10 @@ export type Settings = {
   opener: string
   /** The order of what the sidebar shows above the projects. */
   places: PlaceSetting[]
+  /** The order of the lists of a project. */
+  tabs: TabSetting[]
+  /** Whether all of them show their names, not only their icons. */
+  tabNames: boolean
   /** Whether the sidebar shows what is left of each subscription. */
   usageRings: boolean
   /** The projects in the order of the user, some of them in folders. It can lack new ones. */
@@ -80,6 +95,10 @@ const DEFAULTS: Settings = {
   language: 'system',
   theme: 'system',
   palette: 'indigo',
+  accent: null,
+  density: 'normal',
+  corners: 'normal',
+  textSize: 'normal',
   fontSize: 13,
   motion: true,
   sidebarPinned: false,
@@ -98,7 +117,9 @@ const DEFAULTS: Settings = {
   sound: true,
   volume: VOLUME,
   opener: 'vscode',
-  places: readPlaces(undefined),
+  places: readShown(PLACES, undefined),
+  tabs: readShown(TABS, undefined),
+  tabNames: false,
   usageRings: true,
   projectTree: [],
   widgets: DEFAULT_WIDGETS,
@@ -180,6 +201,10 @@ function read(): Settings {
     language: choose(saved.language, ['system', 'zh-TW', 'en'], DEFAULTS.language),
     theme: choose(saved.theme, ['system', 'light', 'dark'], DEFAULTS.theme),
     palette: choose(saved.palette, PALETTES, DEFAULTS.palette),
+    accent: isColor(saved.accent) ? saved.accent : null,
+    density: choose(saved.density, DENSITIES, DEFAULTS.density),
+    corners: choose(saved.corners, CORNERS, DEFAULTS.corners),
+    textSize: choose(saved.textSize, TEXT_SIZES, DEFAULTS.textSize),
     fontSize: choose(saved.fontSize, FONT_SIZES, DEFAULTS.fontSize),
     motion: choose(saved.motion, [true, false], DEFAULTS.motion),
     sidebarPinned: choose(saved.sidebarPinned, [true, false], DEFAULTS.sidebarPinned),
@@ -204,7 +229,9 @@ function read(): Settings {
         ? Math.max(0, Math.min(saved.volume, 100))
         : DEFAULTS.volume,
     opener: typeof saved.opener === 'string' ? saved.opener : DEFAULTS.opener,
-    places: readPlaces(saved.places),
+    places: readShown(PLACES, saved.places),
+    tabs: readShown(TABS, saved.tabs),
+    tabNames: choose(saved.tabNames, [true, false], DEFAULTS.tabNames),
     usageRings: choose(saved.usageRings, [true, false], DEFAULTS.usageRings),
     projectTree: readTree(saved.projectTree),
     widgets: readWidgets(saved.widgets),
@@ -216,14 +243,34 @@ export type ChangeSettings = (change: Partial<Settings> | ((now: Settings) => Pa
 
 export function useSettingsStore(): [Settings, ChangeSettings] {
   const [settings, setSettings] = useState(read)
-  const { theme, palette, motion } = settings
+  const { theme, palette, accent, density, corners, textSize, motion } = settings
+  const colors = useRef({ theme, palette, accent, seen: '' })
+  // The colours change together, and glide if the window can do that.
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    const { seen } = colors.current
+    colors.current = { theme, palette, accent, seen: `${theme} ${palette}` }
+    const change = () => {
+      // It can run later, and then the newest choice counts.
+      const { theme, palette, accent } = colors.current
+      root.dataset.theme = theme
+      root.dataset.palette = palette
+      if (accent) root.dataset.accent = 'own'
+      else delete root.dataset.accent
+      root.style.setProperty('--own-light', accent && fitAccent(accent, 'light'))
+      root.style.setProperty('--own-dark', accent && fitAccent(accent, 'dark'))
+    }
+    // The accent follows the pointer in the colour field, so it must not wait.
+    const still = !seen || seen === colors.current.seen || !motion || !document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (still) change()
+    else document.startViewTransition(change).ready.catch(() => {})
+  }, [theme, palette, accent])
+  useLayoutEffect(() => {
+    Object.assign(document.documentElement.dataset, { density, corners, text: textSize })
+  }, [density, corners, textSize])
   useEffect(() => {
-    document.documentElement.dataset.theme = theme
     setWindowTheme(theme === 'system' ? null : theme).catch(() => {})
   }, [theme])
-  useEffect(() => {
-    document.documentElement.dataset.palette = palette
-  }, [palette])
   useEffect(() => {
     document.documentElement.dataset.motion = motion ? 'on' : 'off'
   }, [motion])

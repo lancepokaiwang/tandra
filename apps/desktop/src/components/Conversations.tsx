@@ -10,6 +10,7 @@ import { buildTree, type Node } from '../tree'
 import { shortTitle } from '../words'
 import { AgentState } from './Agents'
 import { Filter } from './Filter'
+import { Empty } from './Empty'
 import { Icon } from './Icon'
 import { useMenu } from './Menu'
 
@@ -297,7 +298,7 @@ export function Conversations(props: {
         </p>
       ))}
       {value && tree.length + stored.length === 0 && failed.length === 0 && (
-        <p className="hint">{t.noConversations}</p>
+        <Empty icon="chat" text={t.noConversations} />
       )}
       {tree.length > 0 && (
         <div className="order">

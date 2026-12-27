@@ -12,7 +12,7 @@ import {
   intoNew,
   keyOf,
   move,
-  movePlace,
+  moveShown,
   type PlaceId,
   type PlaceSetting,
   type Spot,
@@ -116,7 +116,7 @@ export function ProjectList(props: {
   const shown = places.filter((place) => !place.hidden)
   const drag = useDrag((key, spot) => {
     const place = shown.find(({ id }) => `place ${id}` === key)
-    if (place) props.onPlaces(movePlace(places, place.id, spot))
+    if (place) props.onPlaces(moveShown(places, place.id, spot))
     else onTree((tree) => move(tree, key, spot))
   })
   // It must not fold away under what is dragged.
@@ -131,7 +131,7 @@ export function ProjectList(props: {
     const at = shown.findIndex((place) => place.id === id)
     const to = (next: PlaceSetting | undefined, where: Spot['where']) => ({
       disabled: !next,
-      run: () => next && props.onPlaces(movePlace(places, id, { key: `place ${next.id}`, where })),
+      run: () => next && props.onPlaces(moveShown(places, id, { key: `place ${next.id}`, where })),
     })
     return [
       { label: t.moveUp, icon: 'up', ...to(shown[at - 1], 'before') },

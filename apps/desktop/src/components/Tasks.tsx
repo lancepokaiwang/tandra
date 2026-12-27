@@ -5,6 +5,7 @@ import { before, blockers, inOrder, isOver, needOf, partsOf, wholeOf } from '../
 import { Filter } from './Filter'
 import { Decisions, TaskTimeline } from './History'
 import { type DispatchAct, DispatchView, dispatchLabel, isActive } from './Dispatch'
+import { Empty } from './Empty'
 import { Icon } from './Icon'
 import { useMenu } from './Menu'
 import { useTaskActions } from './TaskActions'
@@ -68,8 +69,12 @@ export function Tasks(props: {
   if (value.length === 0) {
     return (
       <>
-        {head}
-        <p className="hint">{t.noTasks}</p>
+        <Empty icon="task" text={t.noTasks}>
+          <button onClick={() => actions.add(props.projectId, props.onOpen)}>
+            <Icon name="plus" size={14} />
+            {t.newTask}
+          </button>
+        </Empty>
         {decisions}
       </>
     )
