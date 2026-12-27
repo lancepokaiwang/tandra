@@ -2769,6 +2769,8 @@ header h2 {
   padding: 3px 8px;
   font-size: 13px;
   color: var(--muted);
+  /* Chinese could break after each character. Only the name gets shorter. */
+  white-space: nowrap;
   background: none;
   border-color: transparent;
 }

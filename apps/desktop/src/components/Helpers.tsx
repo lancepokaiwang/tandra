@@ -39,7 +39,7 @@ export function Activity(props: {
   const chip = (helper: Helper) => (
     <li key={helper.id}>
       <button
-        className={`helper ${helper.kind} ${helper.state}`}
+        className={`helper ${helper.state}`}
         aria-pressed={helper.id === shown}
         title={helper.title ?? undefined}
         onClick={() => props.onShow(helper.id === shown ? null : helper.id)}
