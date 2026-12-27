@@ -48,7 +48,7 @@ pub fn list(paths: &[PathBuf]) -> String {
 
 type Result<T> = std::result::Result<T, SetupError>;
 /// Returns the new text, or a description of what is wrong with the old one.
-type Edit<'a> = &'a dyn Fn(&str) -> std::result::Result<String, String>;
+pub(crate) type Edit<'a> = &'a dyn Fn(&str) -> std::result::Result<String, String>;
 
 /// The file of each agent that names its MCP servers.
 fn server_files(home: &Path) -> [(&'static str, PathBuf); 3] {
@@ -268,7 +268,7 @@ pub fn reformats(change: &Change) -> bool {
     pretty_json(before).is_some_and(|p| p.trim_end() != plain.trim_end())
 }
 
-fn pretty_json(text: &str) -> Option<String> {
+pub(crate) fn pretty_json(text: &str) -> Option<String> {
     serde_json::from_str(text.trim_start_matches('\u{feff}')).ok().map(|v: Value| pretty(&v))
 }
 
@@ -301,7 +301,7 @@ fn toml_values(text: &str) -> Vec<String> {
     found
 }
 
-fn read(path: &Path) -> Result<Option<String>> {
+pub(crate) fn read(path: &Path) -> Result<Option<String>> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -325,7 +325,7 @@ fn backup_path(path: &Path) -> PathBuf {
 
 /// Swaps in the new text in one step, so a crash cannot leave half a file.
 /// Follows links and keeps the file's permissions.
-fn replace(path: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn replace(path: &Path, text: &str) -> io::Result<()> {
     let path = fs::canonicalize(path)?;
     let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
@@ -338,7 +338,7 @@ fn replace(path: &Path, text: &str) -> io::Result<()> {
 
 /// Runs `edit` on plain LF text, then restores the file's byte order mark and
 /// line endings.
-fn edit_text(text: &str, edit: Edit) -> std::result::Result<String, String> {
+pub(crate) fn edit_text(text: &str, edit: Edit) -> std::result::Result<String, String> {
     let (bom, body) = match text.strip_prefix('\u{feff}') {
         Some(body) => ("\u{feff}", body),
         None => ("", text),
@@ -352,7 +352,7 @@ fn edit_text(text: &str, edit: Edit) -> std::result::Result<String, String> {
     Ok(format!("{bom}{edited}"))
 }
 
-fn pretty(value: &Value) -> String {
+pub(crate) fn pretty(value: &Value) -> String {
     format!("{value:#}\n")
 }
 
@@ -397,7 +397,7 @@ fn allow(text: &str, rules: &[&str]) -> std::result::Result<String, String> {
     Ok(pretty(&new))
 }
 
-fn object_entry<'a>(
+pub(crate) fn object_entry<'a>(
     map: &'a mut Map<String, Value>,
     key: &str,
 ) -> std::result::Result<&'a mut Map<String, Value>, String> {
