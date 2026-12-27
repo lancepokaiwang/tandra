@@ -2,6 +2,8 @@ import { type FormEvent, type ReactNode, useEffect, useState } from 'react'
 import { chooseFolder, type Subscription } from '../api'
 import {
   applyChange,
+  argsIn,
+  argsOut,
   type Candidate,
   type Change,
   compareSkill,
@@ -10,7 +12,6 @@ import {
   fetchSkills,
   type FoundServer,
   installSkill,
-  linesIn,
   type Offer,
   openSkills,
   pairsIn,
@@ -149,6 +150,7 @@ export function Extensions() {
           texts={[
             open.skill.link ? t.ext.deleteLink : t.ext.deleteSkillText,
             ...(open.skill.place === 'shared' ? [t.ext.sharedText] : []),
+            ...(open.skill.also.length ? [t.ext.alsoText(open.skill.also.map((one) => t.ext.places[one]).join(t.ext.comma))] : []),
           ]}
           act={t.ext.delete}
           onAct={async () => {
@@ -233,7 +235,7 @@ function ServerRow(props: { name: string; all: FoundServer[]; onOpen: (open: Ope
                     <button onClick={() => change(t.ext.removeTitle(name, t.programs[tool]), { kind: 'remove', tool, name })}>{t.ext.delete}</button>
                   </>
                 ) : (
-                  <button onClick={() => change(t.ext.copyTitle(name, t.programs[tool]), { kind: 'copy', from: all[0]!.tool, to: tool, name })}>
+                  <button onClick={() => change(t.ext.copyTitle(name, t.programs[all[0]!.tool], t.programs[tool]), { kind: 'copy', from: all[0]!.tool, to: tool, name })}>
                     {t.ext.copyHere}
                   </button>
                 )}
@@ -346,7 +348,8 @@ function Look(props: { change: Change; plan?: Plan; onDone: () => void; onBack?:
               try {
                 await applyChange(change, plan!.digest)
               } catch (e) {
-                // The files may have changed since the look.
+                // The files may have changed since the look, or some of them are written.
+                props.onDone()
                 setPlan(await planChange(change).catch(() => undefined))
                 throw e
               }
@@ -370,7 +373,7 @@ function ServerDialog(props: { found?: FoundServer; onDone: () => void; onClose:
   const [tools, setTools] = useState<Subscription[]>(found ? [found.tool] : [])
   const [far, setFar] = useState(!!old?.url)
   const [command, setCommand] = useState(old?.command ?? '')
-  const [args, setArgs] = useState(old?.args.join('\n') ?? '')
+  const [args, setArgs] = useState(argsOut(old?.args ?? []))
   const [env, setEnv] = useState(pairsOut(old?.env ?? {}, '='))
   const [url, setUrl] = useState(old?.url ?? '')
   const [headers, setHeaders] = useState(pairsOut(old?.headers ?? {}, ': '))
@@ -389,7 +392,7 @@ function ServerDialog(props: { found?: FoundServer; onDone: () => void; onClose:
       new: !found,
       server: far
         ? { command: null, args: [], env: {}, url: url.trim(), headers: fields! }
-        : { command: command.trim(), args: linesIn(args), env: variables!, url: null, headers: {} },
+        : { command: command.trim(), args: argsIn(args), env: variables!, url: null, headers: {} },
     }
     work(async () => setLooking({ change, plan: await planChange(change) }))
   }
@@ -450,7 +453,7 @@ function ServerDialog(props: { found?: FoundServer; onDone: () => void; onClose:
                 <label className="field">
                   {t.ext.args}
                   <textarea rows={3} value={args} onChange={(e) => setArgs(e.target.value)} />
-                  <small>{t.ext.perLine}</small>
+                  <small>{t.ext.argsHint}</small>
                 </label>
                 <label className="field">
                   {t.ext.env}
@@ -458,6 +461,11 @@ function ServerDialog(props: { found?: FoundServer; onDone: () => void; onClose:
                   <small>{t.ext.perLine}</small>
                 </label>
               </>
+            )}
+            {(far ? !fields : !variables) && (
+              <p role="alert" className="error">
+                {far ? t.ext.badHeaders : t.ext.badEnv}
+              </p>
             )}
             {found && <p className="hint">{t.ext.masked}</p>}
             <Problem error={error} />
@@ -517,8 +525,8 @@ function SkillDialog(props: { folder?: string; update?: Skill; onDone: () => voi
   }, [])
   const install = () =>
     work(async () => {
-      await installSkill(folder, chosen!, places, !!update)
-      props.onDone()
+      // One of the places can be done even if another one fails.
+      await installSkill(folder, chosen!, places, !!update).finally(props.onDone)
     })
   const title = update ? t.ext.updateTitle(update.name) : t.ext.addSkill
   return (

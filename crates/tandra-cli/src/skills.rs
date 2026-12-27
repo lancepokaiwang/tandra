@@ -23,6 +23,8 @@ const MAX_FILES: usize = 2000;
 const MAX_TEXT: u64 = 1 << 20;
 const MAX_FOUND: usize = 200;
 const MAX_DEPTH: usize = 6;
+/// Of folders to look into.
+const MAX_LOOKS: usize = 20_000;
 const GIT_TIME: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +84,8 @@ pub struct Skill {
     pub path: PathBuf,
     /// The folder is only a link to another one.
     pub link: bool,
+    /// Other places whose folder is really the same one.
+    pub also: Vec<Place>,
     /// How the tool's own switch calls it, or nothing if there is none.
     pub key: Option<String>,
     pub source: Option<Record>,
@@ -181,6 +185,14 @@ fn plain(value: &str) -> String {
     value.split(" #").next().unwrap_or_default().trim().to_owned()
 }
 
+/// The places that lead to the same folder through a link.
+fn same_folder(places: &Places, place: Place) -> Vec<Place> {
+    let real = |place: Place| fs::canonicalize(place.folder(&places.home)).ok();
+    let here = real(place);
+    let others = Place::ALL.into_iter().filter(|other| *other != place);
+    others.filter(|other| here.is_some() && real(*other) == here).collect()
+}
+
 pub fn list(places: &Places) -> Vec<Skill> {
     let (names_off, files_off) = skills_off(places);
     let records = records(places);
@@ -209,6 +221,7 @@ pub fn list(places: &Places) -> Vec<Skill> {
                 description,
                 on: live && !off,
                 link: is_link(&path),
+                also: if live { same_folder(places, place) } else { Vec::new() },
                 key,
                 source: records.get(&record_key(place, &id)).cloned(),
                 id,
@@ -360,13 +373,33 @@ fn copy_files(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Everything, or an error: what is left out here would be gone.
+fn copy_all(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let (about, to) = (fs::symlink_metadata(entry.path())?, to.join(entry.file_name()));
+        if about.is_dir() {
+            copy_all(&entry.path(), &to)?;
+        } else if about.is_file() {
+            fs::copy(entry.path(), to)?;
+        } else {
+            return Err(Error::Io(format!("{} is a link", entry.path().display())));
+        }
+    }
+    Ok(())
+}
+
 fn move_folder(from: &Path, to: &Path) -> Result<()> {
     if let Some(folder) = to.parent() {
         fs::create_dir_all(folder)?;
     }
     match fs::rename(from, to) {
         Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
-            copy_files(from, to)?;
+            if let Err(e) = copy_all(from, to) {
+                fs::remove_dir_all(to).ok();
+                return Err(e);
+            }
             Ok(fs::remove_dir_all(from)?)
         }
         done => Ok(done?),
@@ -624,8 +657,12 @@ fn candidates(root: &Path, start: &str, root_name: &str) -> Result<Vec<Candidate
     let none = || Error::NotFound(FILE.into());
     let first = below(root, start).filter(|p| p.is_dir()).ok_or_else(none)?;
     let mut open = vec![(start.to_owned(), first, 0)];
-    let mut found = Vec::new();
+    let (mut found, mut looks) = (Vec::new(), 0);
     while let Some((path, folder, depth)) = open.pop() {
+        looks += 1;
+        if looks > MAX_LOOKS {
+            return Err(Error::TooBig);
+        }
         if fs::symlink_metadata(folder.join(FILE)).is_ok_and(|m| m.is_file()) {
             let id = path.rsplit('/').next().filter(|id| !id.is_empty()).unwrap_or(root_name);
             found.push(candidate(&folder, id.to_owned(), path.clone()));
@@ -710,7 +747,14 @@ pub fn install(places: &Places, what: &Install) -> Result<()> {
         }
     };
     let incoming = ours(places).join("incoming");
+    let mut written: Vec<Place> = Vec::new();
     for (place, old, live) in targets {
+        // The one before has written to the same folder.
+        if same_folder(places, place).iter().any(|other| written.contains(other)) {
+            set_record(places, place, id, record.clone())?;
+            continue;
+        }
+        written.push(place);
         clear(&incoming)?;
         copy_files(&from, &incoming)?;
         if hash_folder(&incoming)? != what.hash {
@@ -840,4 +884,19 @@ pub fn forget(places: &Places, place: Place, id: &str) -> Result<()> {
         return Err(Error::Exists(id.to_owned()));
     }
     set_record(places, place, id, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_to_another_drive_has_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("a"), dir.path().join("b"));
+        fs::create_dir_all(from.join(".git")).unwrap();
+        fs::write(from.join(".git").join("HEAD"), "x").unwrap();
+        copy_all(&from, &to).unwrap();
+        assert_eq!(fs::read_to_string(to.join(".git").join("HEAD")).unwrap(), "x");
+    }
 }

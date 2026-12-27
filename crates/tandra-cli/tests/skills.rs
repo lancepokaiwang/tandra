@@ -302,3 +302,30 @@ fn removing_gives_the_folder_and_forgets_the_source() {
         assert_eq!(code(home.ask(request)), "not_found", "{id}");
     }
 }
+
+fn link_folder(from: &Path, to: &Path) {
+    fs::create_dir_all(from.parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, from).unwrap();
+    #[cfg(windows)]
+    {
+        let made = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(from).arg(to).output();
+        assert!(made.unwrap().status.success());
+    }
+}
+
+#[test]
+fn one_folder_for_two_tools_is_one_skill() {
+    let home = home();
+    fs::create_dir_all(home.at(".agents").join("skills")).unwrap();
+    link_folder(&home.at(".claude").join("skills"), &home.at(".agents").join("skills"));
+    let folder = home.dir.path().join("mine");
+    write(&folder.join("SKILL.md"), &skill("mine", "x"));
+    let found = home.ask(json!({"do": "skill_open", "folder": folder})).unwrap();
+    let mut request = install(&found["found"][0], json!(["claude", "shared"]), false);
+    request["folder"] = json!(folder);
+    home.ask(request).unwrap();
+    let all = home.ask(json!({"do": "list"})).unwrap();
+    assert_eq!(all["skills"][0]["also"], json!(["shared"]));
+    assert_eq!(all["skills"][1]["also"], json!(["claude"]));
+}

@@ -46,7 +46,7 @@ export function GitHubAccount() {
   return (
     <div className="accounts">
       <AccountRow icon="github" name="GitHub" install="https://cli.github.com" read={readGitHub} open={openGitHub}>
-        {(state) => state !== 'signed_in' && state !== undefined && (
+        {(state) => (state === 'not_installed' || state === 'signed_out') && (
           <ol className="steps-to">
             <li className={state === 'not_installed' ? 'now' : 'done'}>{t.githubInstall}</li>
             <li className={state === 'not_installed' ? '' : 'now'}>{t.githubSignIn}</li>

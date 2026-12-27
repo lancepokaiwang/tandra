@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use similar::{ChangeTag, TextDiff};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, value};
 
-use crate::setup::{edit_text, object_entry, pretty, pretty_json, read, replace};
+use crate::setup::{edit_text, object_entry, parse_toml, pretty, pretty_json, read, replace};
 
 /// Stands for what is not shown. In a change it means that the old value stays.
 pub const MASK: &str = "••••";
@@ -201,8 +201,7 @@ fn entries(path: &Path) -> Result<Map<String, Value>> {
     let text = text.trim_start_matches('\u{feff}');
     let bad = |detail: String| Error::Malformed { path: path.to_owned(), detail };
     if is_toml(path) {
-        let doc: DocumentMut =
-            text.parse().map_err(|e: toml_edit::TomlError| bad(e.to_string()))?;
+        let doc = parse_toml(text).map_err(bad)?;
         return match doc.get("mcp_servers") {
             None => Ok(Map::new()),
             Some(item) => match json_of(item) {
@@ -316,8 +315,20 @@ pub fn list(places: &Places) -> (Vec<Found>, Vec<Problem>) {
 
 // ---- Secrets ----
 
-const SECRET_WORDS: [&str; 9] =
-    ["key", "token", "secret", "password", "passwd", "auth", "bearer", "credential", "pat"];
+const SECRET_WORDS: [&str; 12] = [
+    "key",
+    "token",
+    "secret",
+    "pass",
+    "pwd",
+    "passwd",
+    "auth",
+    "bearer",
+    "credential",
+    "pat",
+    "cookie",
+    "session",
+];
 
 fn names_secret(name: &str) -> bool {
     let lower = name.to_lowercase();
@@ -338,35 +349,71 @@ fn looks_secret(text: &str) -> bool {
         && !text.contains('/')
         && text.chars().any(|c| c.is_ascii_digit())
         && text.chars().filter(char::is_ascii_digit).count() >= 4;
-    STARTS.iter().any(|s| text.starts_with(s) && text.len() > s.len() + 6) || long
+    let one_word = text.len() >= 20 && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    STARTS.iter().any(|s| text.starts_with(s) && text.len() > s.len() + 6) || long || one_word
 }
 
 fn mask_args(args: &[String]) -> Vec<String> {
     let mut hides_next = false;
-    args.iter()
-        .map(|arg| {
-            let hidden = std::mem::replace(&mut hides_next, false);
-            if arg.contains("://") {
-                return mask_url(arg);
-            }
-            if let Some((name, value)) = arg.split_once('=')
-                && (names_secret(name) || looks_secret(value))
-            {
-                return format!("{name}={MASK}");
-            }
-            // As in `--header "Authorization: Bearer x"`.
-            if let Some((name, _)) = arg.split_once(':')
-                && names_secret(name)
-            {
-                return format!("{name}: {MASK}");
-            }
-            if arg.starts_with('-') {
-                hides_next = names_secret(arg);
-                return arg.clone();
-            }
-            if hidden || looks_secret(arg) { MASK.into() } else { arg.clone() }
-        })
-        .collect()
+    args.iter().map(|arg| mask_next(arg, &mut hides_next)).collect()
+}
+
+/// `hides` says that the option before this one takes a secret.
+fn mask_next(arg: &str, hides: &mut bool) -> String {
+    let hidden = std::mem::replace(hides, false);
+    if arg.starts_with('-') && !arg.contains(|c: char| c == '=' || c.is_whitespace()) {
+        *hides = names_secret(arg);
+        return arg.to_owned();
+    }
+    if hidden { MASK.into() } else { mask_text(arg) }
+}
+
+/// Also finds secrets in a whole command line or in a connection string.
+fn mask_text(text: &str) -> String {
+    let spaces = text.contains(char::is_whitespace);
+    if !spaces && text.contains("://") {
+        return mask_url(text);
+    }
+    if let Some((name, _)) = text.split_once('=')
+        && !name.contains(char::is_whitespace)
+        && !name.contains(';')
+        && !text.contains(';')
+        && names_secret(name)
+    {
+        return format!("{name}={MASK}");
+    }
+    // As in `--header "Authorization: Bearer x"`.
+    if let Some((name, _)) = text.split_once(':')
+        && !name.contains(char::is_whitespace)
+        && names_secret(name)
+    {
+        return format!("{name}: {MASK}");
+    }
+    if text.contains(';') && text.contains('=') {
+        let part = |part: &str| match part.split_once('=') {
+            Some((name, _)) if names_secret(name) => format!("{name}={MASK}"),
+            _ => mask_text(part),
+        };
+        return text.split(';').map(part).collect::<Vec<_>>().join(";");
+    }
+    if spaces {
+        let mut hides = false;
+        return text
+            .split_inclusive(char::is_whitespace)
+            .map(|word| {
+                let plain = word.trim_end();
+                if plain.is_empty() {
+                    return word.to_owned();
+                }
+                format!("{}{}", mask_next(plain, &mut hides), &word[plain.len()..])
+            })
+            .collect();
+    }
+    match text.split_once('=') {
+        Some((name, value)) if looks_secret(value) => format!("{name}={MASK}"),
+        _ if looks_secret(text) => MASK.into(),
+        _ => text.to_owned(),
+    }
 }
 
 /// Hides a password, the values of the query and parts that look like keys.
@@ -398,7 +445,7 @@ fn masked(server: &Server) -> Server {
         all.keys().map(|k| (k.clone(), MASK.to_owned())).collect()
     };
     Server {
-        command: server.command.clone(),
+        command: server.command.as_deref().map(mask_text),
         args: mask_args(&server.args),
         env: hide(&server.env),
         url: server.url.as_deref().map(mask_url),
@@ -437,18 +484,18 @@ fn unmasked(new: &Server, old: Option<&Server>) -> Result<Server> {
         from = at + 1;
         Ok(old.args[at].clone())
     });
-    let url = match &new.url {
-        Some(url) if url.contains(MASK) => match &old.url {
-            Some(old) if mask_url(old) == *url => Some(old.clone()),
-            _ => return Err(Error::Hidden(url.clone())),
+    let whole = |new: &Option<String>, old: &Option<String>, mask: fn(&str) -> String| match new {
+        Some(new) if new.contains(MASK) => match old {
+            Some(old) if mask(old) == *new => Ok(Some(old.clone())),
+            _ => Err(Error::Hidden(new.clone())),
         },
-        other => other.clone(),
+        other => Ok(other.clone()),
     };
     Ok(Server {
-        command: new.command.clone(),
+        command: whole(&new.command, &old.command, mask_text)?,
         args: args.collect::<Result<_>>()?,
         env: fill(&new.env, &old.env)?,
-        url,
+        url: whole(&new.url, &old.url, mask_url)?,
         headers: fill(&new.headers, &old.headers)?,
     })
 }
@@ -463,8 +510,37 @@ fn check_name(name: &str) -> Result<()> {
     if name == OWN { Err(Error::Managed(name.into())) } else { Ok(()) }
 }
 
+/// What fits a program as well as an address.
+const FOR_BOTH: [&str; 12] = [
+    "command",
+    "url",
+    "serverUrl",
+    "type",
+    "enabled",
+    "disabled",
+    "startup_timeout_sec",
+    "startup_timeout_ms",
+    "tool_timeout_sec",
+    "timeout",
+    "enabled_tools",
+    "disabled_tools",
+];
+/// These are in the form, so the user sees them go.
+const IN_FORM: [&str; 4] = ["args", "env", "headers", "http_headers"];
+
+/// The settings that do not fit any more when a program becomes an address or the other way.
+fn unfit(old: &Server, new: &Server, keys: impl Iterator<Item = String>) -> Vec<String> {
+    let changes = (old.command.is_some() && new.url.is_some())
+        || (old.url.is_some() && new.command.is_some());
+    keys.filter(|key| changes && !FOR_BOTH.contains(&key.as_str())).collect()
+}
+
 /// Changes only what the form shows. Other fields of the entry stay.
 fn write_json(tool: Tool, entry: &mut Map<String, Value>, server: &Server) {
+    let old = server_in(tool, &Value::Object(entry.clone()));
+    for key in unfit(&old, server, entry.keys().cloned()) {
+        entry.shift_remove(&key);
+    }
     let mut put = |key: &str, value: Value, there: bool| {
         if there {
             entry.insert(key.to_owned(), value);
@@ -493,12 +569,28 @@ fn write_json(tool: Tool, entry: &mut Map<String, Value>, server: &Server) {
     }
 }
 
+/// Keeps the comment behind the old value.
+fn put_value(entry: &mut dyn toml_edit::TableLike, key: &str, mut new: toml_edit::Value) {
+    match entry.get_mut(key).and_then(Item::as_value_mut) {
+        Some(old) => {
+            *new.decor_mut() = old.decor().clone();
+            *old = new;
+        }
+        None => drop(entry.insert(key, value(new))),
+    }
+}
+
 fn write_toml(entry: &mut dyn toml_edit::TableLike, server: &Server) {
+    let there: Map<String, Value> = entry.iter().map(|(k, v)| (k.to_owned(), json_of(v))).collect();
+    let old = server_in(Tool::Codex, &Value::Object(there.clone()));
+    for key in unfit(&old, server, there.keys().cloned()) {
+        entry.remove(&key);
+    }
     fn put(entry: &mut dyn toml_edit::TableLike, key: &str, new: Option<&str>) {
         match new {
             None => drop(entry.remove(key)),
             Some(new) if entry.get(key).and_then(Item::as_str) == Some(new) => {}
-            Some(new) => drop(entry.insert(key, value(new))),
+            Some(new) => put_value(entry, key, new.into()),
         }
     }
     fn put_all(entry: &mut dyn toml_edit::TableLike, key: &str, all: &BTreeMap<String, String>) {
@@ -527,7 +619,8 @@ fn write_toml(entry: &mut dyn toml_edit::TableLike, server: &Server) {
     if server.command.is_none() || server.args.is_empty() {
         entry.remove("args");
     } else if old != server.args {
-        entry.insert("args", value(server.args.iter().map(String::as_str).collect::<Array>()));
+        let args = server.args.iter().map(String::as_str).collect::<Array>();
+        put_value(entry, "args", args.into());
     }
     put_all(entry, "env", &server.env);
     put_all(entry, "http_headers", &server.headers);
@@ -564,17 +657,63 @@ fn on_text(
 /// What happens to one entry of one file.
 enum Act<'a> {
     Write(&'a Server),
+    /// The same, but switched off. Not for Claude Code, which has no switch.
+    WriteOff(&'a Server),
     /// The whole entry as it was in the same tool.
     Restore(&'a Value),
     Turn(bool),
     Remove,
 }
 
+/// Calls `act` for the table and all below it.
+fn each_table(table: &mut Table, act: &mut dyn FnMut(&mut Table)) {
+    act(table);
+    for (_, item) in table.iter_mut() {
+        match item {
+            Item::Table(inner) => each_table(inner, act),
+            Item::ArrayOfTables(all) => all.iter_mut().for_each(|inner| each_table(inner, act)),
+            _ => {}
+        }
+    }
+}
+
+/// What stands above a table may be about something else, so it goes to the next one.
+fn keep_comments(doc: &mut DocumentMut, mut gone: Table) {
+    let (mut comments, mut at) = (String::new(), None);
+    each_table(&mut gone, &mut |table| {
+        let above = table.decor().prefix().and_then(|p| p.as_str()).unwrap_or_default();
+        if above.contains('#') {
+            comments.push_str(above);
+        }
+        at = at.max(table.position());
+    });
+    if comments.is_empty() {
+        return;
+    }
+    let mut next = None;
+    each_table(doc.as_table_mut(), &mut |table| {
+        if table.position() > at && (next.is_none() || table.position() < next) {
+            next = table.position();
+        }
+    });
+    if next.is_none() {
+        let end = doc.trailing().as_str().unwrap_or_default().to_owned();
+        doc.set_trailing(comments + &end);
+        return;
+    }
+    each_table(doc.as_table_mut(), &mut |table| {
+        if table.position() == next {
+            let above = table.decor().prefix().and_then(|p| p.as_str()).unwrap_or_default();
+            let above = format!("{comments}{above}");
+            table.decor_mut().set_prefix(above);
+        }
+    });
+}
+
 fn edit_entry(tool: Tool, path: &Path, name: &str, act: &Act) -> Result<(Option<String>, String)> {
     if is_toml(path) {
         return on_text(path, &|text| {
-            let mut doc: DocumentMut =
-                text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+            let mut doc = parse_toml(text)?;
             let mut parent = Table::new();
             parent.set_implicit(true);
             let servers = doc
@@ -583,7 +722,10 @@ fn edit_entry(tool: Tool, path: &Path, name: &str, act: &Act) -> Result<(Option<
                 .as_table_like_mut()
                 .ok_or("`mcp_servers` is not a table")?;
             if matches!(act, Act::Remove) {
-                servers.remove(name);
+                let gone = servers.remove(name);
+                if let Some(Item::Table(gone)) = gone {
+                    keep_comments(&mut doc, gone);
+                }
                 return Ok(doc.to_string());
             }
             let entry = servers
@@ -593,6 +735,10 @@ fn edit_entry(tool: Tool, path: &Path, name: &str, act: &Act) -> Result<(Option<
                 .ok_or_else(|| format!("`mcp_servers.{name}` is not a table"))?;
             match act {
                 Act::Write(server) => write_toml(entry, server),
+                Act::WriteOff(server) => {
+                    write_toml(entry, server);
+                    entry.insert("enabled", value(false));
+                }
                 Act::Turn(true) => drop(entry.remove("enabled")),
                 Act::Turn(false) => drop(entry.insert("enabled", value(false))),
                 Act::Restore(_) | Act::Remove => unreachable!("only for files in JSON"),
@@ -606,6 +752,11 @@ fn edit_entry(tool: Tool, path: &Path, name: &str, act: &Act) -> Result<(Option<
             Act::Remove => drop(servers.shift_remove(name)),
             Act::Restore(entry) => drop(servers.insert(name.to_owned(), (*entry).clone())),
             Act::Write(server) => write_json(tool, object_entry(servers, name)?, server),
+            Act::WriteOff(server) => {
+                let entry = object_entry(servers, name)?;
+                write_json(tool, entry, server);
+                entry.insert("disabled".into(), true.into());
+            }
             Act::Turn(on) => {
                 let entry = object_entry(servers, name)?;
                 if *on {
@@ -626,7 +777,9 @@ fn words(tool: Tool, name: &str, entry: Option<&Value>, old: Option<&Value>) -> 
     let shown = masked(&server);
     let mut lines = vec![format!("[{name}]")];
     if let Some(command) = &shown.command {
-        lines.push(format!("command: {command}"));
+        let new =
+            command.contains(MASK) && before.as_ref().is_none_or(|b| b.command != server.command);
+        lines.push(format!("command: {command}{}", if new { " (new)" } else { "" }));
     }
     let old_args = before.as_ref().map(|b| b.args.clone()).unwrap_or_default();
     for (arg, real) in shown.args.iter().zip(&server.args) {
@@ -692,7 +845,7 @@ fn edits(places: &Places, change: &Change) -> Result<(Vec<Edit>, Vec<String>)> {
     let mut lost = Vec::new();
     let all = match change {
         Change::Set { tools, name, server, new } => {
-            check_name(name)?;
+            if *new { check_name(name) } else { managed(name) }?;
             if server.command.is_none() == server.url.is_none() {
                 return Err(Error::Empty);
             }
@@ -708,6 +861,12 @@ fn edits(places: &Places, change: &Change) -> Result<(Vec<Edit>, Vec<String>)> {
                 }
                 let before = old.as_ref().or(off.as_ref()).map(|old| server_in(tool, old));
                 let server = unmasked(server, before.as_ref())?;
+                if let (Some(Value::Object(entry)), Some(before)) =
+                    (old.as_ref().or(off.as_ref()), &before)
+                {
+                    let gone = unfit(before, &server, entry.keys().cloned());
+                    lost.extend(gone.into_iter().filter(|k| !IN_FORM.contains(&k.as_str())));
+                }
                 all.push(match (&old, &off) {
                     // It stays switched off.
                     (None, Some(off)) => {
@@ -741,7 +900,27 @@ fn edits(places: &Places, change: &Change) -> Result<(Vec<Edit>, Vec<String>)> {
             known.extend(url_keys(*from));
             let others = entry.as_object().into_iter().flatten().map(|(k, _)| k.clone());
             lost = others.filter(|k| !known.contains(&k.as_str())).collect();
-            vec![edit(*to, name, Act::Write(&server_in(*from, &entry)))?]
+            let server = server_in(*from, &entry);
+            if *from == Tool::Claude && *to == Tool::Codex {
+                if entry["type"] == "sse" {
+                    lost.push("type: sse".into());
+                }
+                if entry.to_string().contains("${") {
+                    lost.push("${…}".into());
+                }
+            }
+            let on = is_on(*from, &entry) && entry_of(*from, name)?.is_some();
+            match (on, to) {
+                (true, _) => vec![edit(*to, name, Act::Write(&server))?],
+                (false, Tool::Claude) => {
+                    let mut edit = shelf(name, Act::Write(&server))?;
+                    let now = entry_in(&edit.path, &edit.after, name)?;
+                    edit.preview = difference("", &words(*to, name, now.as_ref(), None));
+                    edit.quiet = false;
+                    vec![edit]
+                }
+                (false, _) => vec![edit(*to, name, Act::WriteOff(&server))?],
+            }
         }
         Change::Turn { tool: Tool::Claude, name, on } => {
             managed(name)?;
@@ -755,7 +934,7 @@ fn edits(places: &Places, change: &Change) -> Result<(Vec<Edit>, Vec<String>)> {
             } else {
                 let entry =
                     entry_of(Tool::Claude, name)?.ok_or_else(|| Error::NotFound(name.clone()))?;
-                vec![shelf(name, Act::Restore(&entry))?, edit(Tool::Claude, name, Act::Remove)?]
+                vec![put_away(places, name, &entry)?, edit(Tool::Claude, name, Act::Remove)?]
             }
         }
         Change::Turn { tool, name, on } => {
@@ -783,13 +962,34 @@ fn edits(places: &Places, change: &Change) -> Result<(Vec<Edit>, Vec<String>)> {
     Ok((all, lost))
 }
 
+/// Another one that was put away with this name gets a new name.
+fn put_away(places: &Places, name: &str, entry: &Value) -> Result<Edit> {
+    let path = places.shelf();
+    let (live, away) = (entries(&Tool::Claude.file(&places.home))?, entries(&path)?);
+    let other = away.get(name).filter(|old| *old != entry).cloned();
+    let free = |n: &u32| {
+        let name = format!("{name}-{n}");
+        !live.contains_key(&name) && !away.contains_key(&name)
+    };
+    let moved = other.map(|old| (format!("{name}-{}", (2..).find(free).unwrap_or(2)), old));
+    let (before, after) = on_json(&path, &|root| {
+        let servers = object_entry(root, "mcpServers")?;
+        if let Some((name, old)) = &moved {
+            servers.insert(name.clone(), old.clone());
+        }
+        servers.insert(name.to_owned(), entry.clone());
+        Ok(())
+    })?;
+    let preview = moved.as_ref().map(|(new, _)| format!("- [{name}]\n+ [{new}]\n"));
+    Ok(Edit { path, before, after, quiet: preview.is_none(), preview: preview.unwrap_or_default() })
+}
+
 /// The entry in a text that is not written yet.
 fn entry_in(path: &Path, text: &str, name: &str) -> Result<Option<Value>> {
     let text = text.trim_start_matches('\u{feff}');
     let bad = |detail: String| Error::Malformed { path: path.to_owned(), detail };
     if is_toml(path) {
-        let doc: DocumentMut =
-            text.parse().map_err(|e: toml_edit::TomlError| bad(e.to_string()))?;
+        let doc = parse_toml(text).map_err(bad)?;
         return Ok(doc.get("mcp_servers").and_then(|s| s.get(name)).map(json_of));
     }
     if text.trim().is_empty() {
@@ -846,8 +1046,7 @@ fn turn_skill(places: &Places, tool: Tool, skill: &str, on: bool) -> Result<Edit
         Tool::Codex => {
             let path = Tool::Codex.file(&places.home);
             let texts = on_text(&path, &|text| {
-                let mut doc: DocumentMut =
-                    text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+                let mut doc = parse_toml(text)?;
                 let mut parent = Table::new();
                 parent.set_implicit(true);
                 let skills = doc

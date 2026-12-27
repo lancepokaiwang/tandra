@@ -21,6 +21,8 @@ export type Skill = {
   on: boolean
   path: string
   link: boolean
+  /** Other places whose folder is really the same one. */
+  also: Place[]
   key: string | null
   source: { url: string; path: string; commit: string; hash: string } | null
 }
@@ -93,4 +95,20 @@ export const pairsOut = (all: Record<string, string>, between: '=' | ': ') =>
     .map(([name, value]) => name + between + value)
     .join('\n')
 
-export const linesIn = (text: string) => text.split('\n').filter((line) => line.trim())
+/** One argument in each line. One that would not fit there is in quotes, as in JSON. */
+export const argsOut = (args: string[]) =>
+  args.map((arg) => (!arg.trim() || /[\r\n]/.test(arg) || arg.startsWith('"') ? JSON.stringify(arg) : arg)).join('\n')
+
+export const argsIn = (text: string) =>
+  text
+    .split('\n')
+    .filter((line) => line.trim())
+    .map((line) => {
+      if (!line.startsWith('"')) return line
+      try {
+        const arg: unknown = JSON.parse(line)
+        return typeof arg === 'string' ? arg : line
+      } catch {
+        return line
+      }
+    })

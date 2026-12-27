@@ -410,7 +410,7 @@ pub(crate) fn object_entry<'a>(
 /// Sets `[mcp_servers.tandra]`, keeping comments and layout. With `keep`, a
 /// server that works stays, too.
 fn edit_toml(text: &str, bin: &str, keep: bool) -> std::result::Result<String, String> {
-    let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let mut doc: DocumentMut = parse_toml(text)?;
     let mut parent = Table::new();
     parent.set_implicit(true);
     let servers = doc
@@ -448,4 +448,13 @@ fn edit_instructions(text: &str) -> std::result::Result<String, String> {
         }
         _ => Err(format!("`{BLOCK_START}` and `{BLOCK_END}` do not form a pair")),
     }
+}
+
+/// The usual message quotes the line, which can hold a secret.
+pub(crate) fn parse_toml(text: &str) -> std::result::Result<DocumentMut, String> {
+    text.parse().map_err(|e: toml_edit::TomlError| {
+        let at = e.span().and_then(|span| text.get(..span.start)).map(|t| t.matches('\n').count());
+        let what = e.message();
+        at.map_or(what.to_owned(), |lines| format!("line {}: {what}", lines + 1))
+    })
 }

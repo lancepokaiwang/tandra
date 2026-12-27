@@ -280,3 +280,131 @@ fn skills_are_switched_in_the_settings_of_their_tool() {
     assert_eq!(home.read(CODEX), TOML);
     assert!(Path::new(home.dir.path()).is_dir());
 }
+
+#[test]
+fn another_kind_of_server_leaves_nothing_of_the_old_one() {
+    let home = home();
+    home.write(
+        CODEX,
+        "[mcp_servers.a]\nurl = \"https://a.io\"\nbearer_token_env_var = \"T\"\nstartup_timeout_sec = 9\n",
+    );
+    let server = json!({"command": "npx"});
+    let plan = home
+        .go(json!({"kind": "set", "tools": ["codex"], "name": "a", "server": server, "new": false}))
+        .unwrap();
+    assert_eq!(plan.lost, ["bearer_token_env_var"]);
+    let text = home.read(CODEX);
+    assert!(!text.contains("bearer") && !text.contains("url"), "{text}");
+    assert!(text.contains("startup_timeout_sec = 9"));
+}
+
+#[test]
+fn a_broken_file_is_not_quoted() {
+    let home = home();
+    home.write(CODEX, "a = 1\n[mcp_servers.a.env]\nTOKEN = \"hunter2-secret\n");
+    let text = all(&home);
+    assert!(!text.contains("hunter2") && text.contains("line 3"), "{text}");
+    let error = home.plan(json!({"kind": "remove", "tool": "codex", "name": "a"})).unwrap_err();
+    assert!(!error.to_string().contains("hunter2"), "{error}");
+}
+
+#[test]
+fn a_server_that_was_put_away_is_not_replaced_by_another_one() {
+    let home = home();
+    let with =
+        |key: &str| json!({"mcpServers": {"a": {"command": "x", "env": {"K": key}}}}).to_string();
+    let turn =
+        |name: &str, on: bool| json!({"kind": "turn", "tool": "claude", "name": name, "on": on});
+    home.write(CLAUDE, &with("first"));
+    home.go(turn("a", false)).unwrap();
+    home.write(CLAUDE, &with("second"));
+    let plan = home.go(turn("a", false)).unwrap();
+    assert!(plan.changes.iter().any(|c| c.preview.contains("a-2")));
+    assert_eq!(home.state().len(), 2);
+    home.go(turn("a", true)).unwrap();
+    assert_eq!(home.json(CLAUDE)["mcpServers"]["a"]["env"]["K"], "second");
+    home.go(turn("a-2", true)).unwrap();
+    assert_eq!(home.json(CLAUDE)["mcpServers"]["a-2"]["env"]["K"], "first");
+}
+
+#[test]
+fn many_forms_of_secrets_are_hidden_and_stay() {
+    let home = home();
+    let args = [
+        "--pass",
+        "zq1",
+        "--pwd=zq2",
+        "DB_PASS=zq3",
+        "Server=a b;Password=zq4 x",
+        "AccountName=me;AccountKey=zq5",
+        "host=db password=zq6",
+        "Cookie: session=zq7",
+        "run --api-key zq8 now",
+        "https://a.io/zqabcdefghijklmnopqrst/mcp",
+        "@scope/plain-package",
+    ];
+    let command = "npx foo --token zq9";
+    let file = json!({"mcpServers": {"a": {"command": command, "args": args}}});
+    home.write(CLAUDE, &file.to_string());
+    let text = all(&home);
+    assert!(!text.contains("zq"), "{text}");
+    assert!(text.contains("@scope/plain-package") && text.contains("npx foo --token"));
+    let server = serde_json::to_value(&list(&home.places).0[0].server).unwrap();
+    home.go(
+        json!({"kind": "set", "tools": ["claude"], "name": "a", "server": server, "new": false}),
+    )
+    .unwrap();
+    assert_eq!(home.json(CLAUDE)["mcpServers"]["a"]["args"], json!(args));
+    assert_eq!(home.json(CLAUDE)["mcpServers"]["a"]["command"], command);
+}
+
+#[test]
+fn comments_around_a_server_stay() {
+    let home = home();
+    let text = "x = 1\n\n# Mine\n# spare = 2\n\n[mcp_servers.a]\ncommand = \"x\" # why\n\n# Next\n[mcp_servers.b]\ncommand = \"y\"\n";
+    home.write(CODEX, text);
+    let server = json!({"command": "z"});
+    home.go(
+        json!({"kind": "set", "tools": ["codex"], "name": "a", "server": server, "new": false}),
+    )
+    .unwrap();
+    assert_eq!(home.read(CODEX), text.replace("\"x\"", "\"z\""));
+    home.go(json!({"kind": "remove", "tool": "codex", "name": "a"})).unwrap();
+    let left = home.read(CODEX);
+    assert!(
+        left.contains("# Mine\n# spare = 2\n") && left.contains("# Next\n[mcp_servers.b]"),
+        "{left}"
+    );
+    home.go(json!({"kind": "remove", "tool": "codex", "name": "b"})).unwrap();
+    let left = home.read(CODEX);
+    assert!(left.contains("# spare = 2\n") && left.contains("# Next"), "{left}");
+}
+
+#[test]
+fn a_copy_of_a_server_that_is_off_is_off() {
+    let home = home();
+    home.write(CODEX, "[mcp_servers.a]\ncommand = \"x\"\nenabled = false\n");
+    for to in ["claude", "antigravity"] {
+        home.go(json!({"kind": "copy", "from": "codex", "to": to, "name": "a"})).unwrap();
+    }
+    assert!(home.state().iter().all(|(_, _, on)| !on), "{:?}", home.state());
+    assert_eq!(home.state().len(), 3);
+}
+
+#[test]
+fn a_copy_names_what_codex_does_not_understand() {
+    let home = home();
+    home.write(CLAUDE, r#"{"mcpServers": {"a": {"type": "sse", "url": "https://a.io", "headers": {"X": "${TOK}"}}}}"#);
+    let plan = home.plan(json!({"kind": "copy", "from": "claude", "to": "codex", "name": "a"}));
+    assert_eq!(plan.unwrap().lost, ["type: sse", "${…}"]);
+}
+
+#[test]
+fn a_server_with_an_unusual_name_can_be_edited() {
+    let home = home();
+    home.write(CLAUDE, r#"{"mcpServers": {"my server": {"command": "x"}}}"#);
+    let server = json!({"command": "y"});
+    home.go(json!({"kind": "set", "tools": ["claude"], "name": "my server", "server": server, "new": false}))
+        .unwrap();
+    assert_eq!(home.json(CLAUDE)["mcpServers"]["my server"]["command"], "y");
+}
