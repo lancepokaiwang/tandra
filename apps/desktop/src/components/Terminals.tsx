@@ -3,7 +3,8 @@ import { FitAddon } from '@xterm/addon-fit'
 import { type ITheme, Terminal as Xterm } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useId, useRef, useState } from 'react'
-import { type Conversation, copyText, openTerminal, pasteText, type Program, type Terminal } from '../api'
+import { type Conversation, copyText, openCloud, openTerminal, pasteText, type Program, type Terminal } from '../api'
+import { type CloudJob, sessionFinder } from '../cloud'
 import { useSlider } from '../hooks'
 import { ConfirmDialog } from './Dialogs'
 import { describeError, useTexts } from '../i18n'
@@ -14,7 +15,15 @@ import { useMenu } from './Menu'
 /** They are used in chats, but some things only work in a terminal. */
 const TOOLS: Program[] = ['claude', 'codex', 'antigravity']
 
-type Tab = { key: number; program: Program; resume?: string; ended: boolean; blocked?: boolean }
+/** Something to do with the chats of Claude in the cloud. */
+export type CloudRequest = {
+  job: CloudJob
+  repo: string
+  /** Gets the id of the new chat when the terminal shows it. */
+  onSession: (id: string) => void
+}
+
+type Tab = { key: number; program: Program; resume?: string; cloud?: CloudRequest; ended: boolean; blocked?: boolean }
 
 export function Terminals(props: {
   projectId: number
@@ -30,6 +39,8 @@ export function Terminals(props: {
   onFront?: (program: Program | null) => void
   /** A conversation to go on with, chosen outside of this panel. */
   resume: { conversation: Conversation } | undefined
+  /** A new object for each request. */
+  cloud?: CloudRequest
   /** Gets the number of programs that run now. */
   onLive: (count: number) => void
   /** Gets the conversations that go on here: the tool and the id. */
@@ -59,9 +70,9 @@ export function Terminals(props: {
     else setEntered(entered + 1)
   }
 
-  const start = (program: Program, resume?: string) => {
+  const start = (program: Program, resume?: string, cloud?: CloudRequest) => {
     const key = nextKey.current++
-    setTabs((all) => [...all, { key, program, resume, ended: false }])
+    setTabs((all) => [...all, { key, program, resume, cloud, ended: false }])
     setCurrent(key)
     onToggle(true)
   }
@@ -120,6 +131,12 @@ export function Terminals(props: {
     } else start(tool, id)
     // Only a new request counts, not a change of the tabs.
   }, [resume])
+
+  const { cloud } = props
+  useEffect(() => {
+    if (cloud) start('claude', undefined, cloud)
+    // Only a new request counts.
+  }, [cloud])
 
   const { attend, onFront } = props
   useEffect(() => {
@@ -271,7 +288,9 @@ export function Terminals(props: {
         <Screen
           key={tab.key}
           start={(...rest) => {
-            const terminal = openTerminal(projectId, tab.program, tab.resume, ...rest)
+            const terminal = tab.cloud
+              ? openInCloud(projectId, tab.cloud, ...rest)
+              : openTerminal(projectId, tab.program, tab.resume, ...rest)
             programs.current.set(tab.key, terminal)
             return terminal
           }}
@@ -293,6 +312,26 @@ export function Terminals(props: {
       )}
     </div>
   )
+}
+
+/** Looks for the new chat in what the terminal shows. */
+function openInCloud(
+  projectId: number,
+  { job, repo, onSession }: CloudRequest,
+  size: Size,
+  onOutput: (bytes: Uint8Array) => void,
+  onExit: (code: number | null) => void,
+): Terminal {
+  const find = job.act === 'send' ? sessionFinder(job.text) : undefined
+  let known: string | undefined
+  const look = (bytes: Uint8Array) => {
+    onOutput(bytes)
+    const session = find?.(bytes)
+    if (!session || session === known) return
+    known = session
+    onSession(session)
+  }
+  return openCloud(projectId, repo, job, size, look, onExit)
 }
 
 type Size = { cols: number; rows: number }

@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { listToolSchedules, type Project, type Subscription } from '../api'
+import { listToolSchedules, openLink, type Project, type Subscription } from '../api'
+import { CLOUD_SCHEDULES } from '../cloud'
 import { useLoaded } from '../hooks'
 import { describeError, type Texts, timeAgo, useTexts } from '../i18n'
 import { EVERY_DAY, nextRun, type Rule, type Schedule, type Schedules } from '../schedules'
@@ -39,6 +40,7 @@ export function SchedulesPage(props: {
   const { schedules, projects } = props
   const [edited, setEdited] = useState<Schedule | 'new'>()
   const [doomed, setDoomed] = useState<Schedule>()
+  const [linkError, setLinkError] = useState<unknown>()
   const foreign = useLoaded('schedules', Math.floor(props.refresh / 5), listToolSchedules)
   return (
     <section className="schedules">
@@ -127,6 +129,19 @@ export function SchedulesPage(props: {
           </li>
         ))}
       </ul>
+      <section aria-label={t.cloudSchedules}>
+        <h3>{t.cloudSchedules}</h3>
+        <p className="hint">{t.cloudSchedulesHint}</p>
+        <button onClick={() => openLink(CLOUD_SCHEDULES).catch(setLinkError)}>
+          <Icon name="external" size={13} />
+          {t.openWeb}
+        </button>
+        {linkError !== undefined && (
+          <p role="alert" className="error">
+            {describeError(linkError, t)}
+          </p>
+        )}
+      </section>
       {edited && (
         <ScheduleDialog
           schedule={edited === 'new' ? undefined : edited}

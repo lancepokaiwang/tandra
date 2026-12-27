@@ -38,6 +38,7 @@ import { TaskActionsProvider } from './components/TaskActions'
 import { useUsage } from './components/Usage'
 import { useDispatches } from './dispatch'
 import { forgetChatDrafts } from './chatDrafts'
+import { forgetSent } from './cloud'
 import { forgetComments } from './comments'
 import { forgetDrafts } from './drafts'
 import { useLoaded, useRefresh } from './hooks'
@@ -349,6 +350,7 @@ export function App() {
     forgetChatDrafts(id)
     forgetTabs(id)
     forgetComments(id)
+    forgetSent(id)
     schedules.forget(id)
   }
 

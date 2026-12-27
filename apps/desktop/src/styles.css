@@ -4740,6 +4740,88 @@ progress::-webkit-progress-value {
   color: var(--accent);
   border-color: var(--accent);
 }
+.to-cloud {
+  display: flex;
+  gap: calc(6 * var(--u));
+  align-items: center;
+  margin-bottom: calc(8 * var(--u));
+}
+.cloud section {
+  margin-top: calc(18 * var(--u));
+  padding-top: calc(14 * var(--u));
+  border-top: 1px solid var(--line);
+}
+.cloud button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.cloud h3 {
+  margin: 0 0 calc(4 * var(--u));
+  font-size: calc(14 * var(--f));
+}
+.cloud .hint {
+  margin: 0 0 calc(8 * var(--u));
+  padding: 0;
+}
+.cloud section > button {
+  margin-top: calc(6 * var(--u));
+}
+.cloud section > button + .hint {
+  margin-top: calc(12 * var(--u));
+}
+.cloud section small {
+  display: block;
+  margin-top: calc(4 * var(--u));
+  color: var(--muted);
+}
+.cloud form {
+  display: flex;
+  gap: calc(8 * var(--u));
+  align-items: end;
+}
+.cloud form .field {
+  flex: 1;
+  min-width: 0;
+}
+.cloud ul {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: calc(10 * var(--u));
+  margin: calc(8 * var(--u)) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.cloud li {
+  display: flex;
+  gap: calc(6 * var(--u));
+  align-items: center;
+}
+.cloud li > div {
+  flex: 1;
+  min-width: 0;
+}
+.cloud li strong {
+  display: block;
+  overflow: hidden;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cloud li button {
+  flex: none;
+}
+/* All of a long text can be read before it is sent. */
+.cloud-text {
+  color: var(--text);
+  max-height: 30vh;
+  padding: calc(8 * var(--u)) calc(12 * var(--u));
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: calc(8 * var(--r));
+}
 .schedules {
   flex: 1;
   max-width: 900px;
@@ -4782,6 +4864,12 @@ progress::-webkit-progress-value {
   margin: calc(10 * var(--u)) 0 0;
   padding: 0;
   list-style: none;
+}
+.schedules section > button {
+  display: flex;
+  gap: calc(6 * var(--u));
+  align-items: center;
+  margin-top: calc(10 * var(--u));
 }
 .schedule {
   display: flex;

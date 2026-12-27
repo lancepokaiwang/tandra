@@ -48,6 +48,7 @@ const en: Topic[] = [
       { id: 'again', title: 'Try another way', text: 'Point at your own message and use “Start again from here” (Claude Code and Codex), or right-click a chat and use “Continue in a copy”. Both open a new chat and leave the old one as it is. All of them work in the same folder.' },
       { id: 'general-chats', title: 'Chat without a project', text: 'For questions that belong to no project. Files of these chats are in a folder of Tandra.', go: { place: 'chats' } },
       { id: 'terminal', title: 'Use a terminal', text: 'The terminal is at the bottom of each project. It goes on when you change to another project.' },
+      { id: 'cloud', title: 'Claude in the cloud', text: 'In the chats of a project, “Cloud…” takes a chat of Claude in the cloud back to this computer, or sends work there. Tandra cannot list the chats in the cloud. It only remembers what was sent from here.', go: { tab: 'conversations' } },
     ],
   },
   {
@@ -71,6 +72,7 @@ const en: Topic[] = [
       { id: 'schedule', title: 'Let an AI work at a certain time', text: 'Use “New schedule” to choose the project, the AI, the time and what to do. It opens a new chat then. Tandra has to be open, and a time that was missed by more than 10 minutes is skipped.', go: { place: 'schedules' } },
       { id: 'reminder', title: 'Come back to a chat later', text: 'Say it in the chat, for example "look again in ten minutes", or type /schedule. The message comes back into the same chat. The AI asks you once whether it may do this.' },
       { id: 'foreign', title: 'Schedules of the other apps', text: 'Schedules that the Codex and Claude apps keep on this computer are listed, too, but you change them in those apps.', go: { place: 'schedules' } },
+      { id: 'cloud-schedules', title: 'Schedules in the cloud', text: 'Those of Claude run even when the computer is off. Tandra cannot list them, so use the button at the end of the page “Schedules” to see them on the web.', go: { place: 'schedules' } },
     ],
   },
   {
@@ -144,6 +146,7 @@ const zh: Topic[] = [
       { id: 'again', title: '試試另一種做法', text: '滑過自己的訊息，按「從這裡重來」（Claude Code 和 Codex 可用）；或在對話上按右鍵，選「分出新對話」。兩種都會開新對話，原本的不變。這些對話共用同一個資料夾。' },
       { id: 'general-chats', title: '不屬於專案的對話', text: '用來問和專案無關的問題。這些對話的檔案放在 Tandra 自己的資料夾。', go: { place: 'chats' } },
       { id: 'terminal', title: '使用終端機', text: '終端機在每個專案的下方。切換到別的專案時，它會繼續執行。' },
+      { id: 'cloud', title: 'Claude 雲端對話', text: '在專案的「對話」分頁按「雲端…」，可以把 Claude 的雲端對話接回這台電腦，或把工作送到雲端執行。Tandra 不能列出雲端對話，只會記得從這裡送出的。', go: { tab: 'conversations' } },
     ],
   },
   {
@@ -167,6 +170,7 @@ const zh: Topic[] = [
       { id: 'schedule', title: '讓 AI 在指定時間工作', text: '按「新增排程」，選擇專案、AI、時間和要做的事，時間到就會開新對話。Tandra 必須開著，錯過超過 10 分鐘就會略過。', go: { place: 'schedules' } },
       { id: 'reminder', title: '晚點再回到對話', text: '直接在對話裡說，例如說十分鐘後再看一次，或輸入 /schedule。時間到時，訊息會送回同一個對話。第一次會問你是否允許。' },
       { id: 'foreign', title: '其他應用程式的排程', text: 'Codex 與 Claude 應用程式存在這台電腦的排程也會列出，要修改請到原本的應用程式。', go: { place: 'schedules' } },
+      { id: 'cloud-schedules', title: '雲端排程', text: 'Claude 的雲端排程在電腦關機時也會執行。Tandra 不能列出它們，請用排程頁最下面的按鈕到網頁查看。', go: { place: 'schedules' } },
     ],
   },
   {

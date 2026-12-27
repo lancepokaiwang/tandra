@@ -31,6 +31,7 @@ import {
   type Task,
 } from '../api'
 import { ChatDrafts } from '../chatDrafts'
+import { SentToCloud } from '../cloud'
 import { Comments, CommentsContext, describeComments, type Reader } from '../comments'
 import { Chats, type From, goesOn, needsUser, titleOf } from '../chats'
 import { Drafts } from '../drafts'
@@ -50,6 +51,7 @@ import { guessLink } from '../tree'
 import { BROWSE_WIDTH, PREVIEW_MIN, type ChangeSettings, nameIn, useSettings, withArchived, withMode, withName } from '../settings'
 import { Changes } from './Changes'
 import type { Restart } from './Chat'
+import { CloudDialog } from './Cloud'
 import { Conversations, DeleteDialog, type Doomed } from './Conversations'
 import { AutoDispatchSwitch, type DispatchAct, isActive, isUnstarted } from './Dispatch'
 import { RenameChatDialog } from './Dialogs'
@@ -59,7 +61,7 @@ import { Icon } from './Icon'
 import { useMenu, usePathItems } from './Menu'
 import { type AllPulls, PullList } from './Pulls'
 import { type ChatOfTask, Tasks } from './Tasks'
-import { Terminals } from './Terminals'
+import { type CloudRequest, Terminals } from './Terminals'
 
 /** Enough for the start of a chat with each agent, and to hand a task over. */
 const WORK_MIN = 215
@@ -151,6 +153,9 @@ export function ProjectView(props: {
   const show = (item: Shown) => setPanes((p) => open(p, item))
   const keepName = (one: { tool: Subscription; id: string }, name: string) =>
     latest.current.onSettings(({ names }) => ({ names: withName(names, one, name) }))
+  const [sent] = useState(() => new SentToCloud(project.id))
+  const [cloudOpen, setCloudOpen] = useState(false)
+  const [cloud, setCloud] = useState<CloudRequest>()
   const [comments] = useState(() => new Comments(project.id))
   /** The conversation that the user wants to call something else. */
   const [renamed, setRenamed] = useState<Conversation>()
@@ -912,6 +917,10 @@ export function ProjectView(props: {
           </div>
           {tab === 'conversations' && (
             <div className="scroll">
+              <button className="to-cloud" disabled={!exists} onClick={() => setCloudOpen(true)}>
+                <Icon name="cloud" size={14} />
+                {t.cloudOpen}
+              </button>
               <Conversations
                 gone={gone}
                 unfolded={unfolded}
@@ -1020,7 +1029,18 @@ export function ProjectView(props: {
         onToggle={setTerminalsOpen}
         attend={attend}
         onFront={setFront}
-        resume={resume} onLive={setRunning} onConversations={setInTerminals} onBlocked={tellBlocked} />
+        resume={resume} cloud={cloud} onLive={setRunning} onConversations={setInTerminals} onBlocked={tellBlocked} />
+      {cloudOpen && (
+        <CloudDialog
+          repositories={git}
+          sent={sent}
+          onRun={(job, repo) => {
+            const entry = job.act === 'send' ? sent.add(job.text, repo) : undefined
+            setCloud({ job, repo, onSession: (id) => entry && sent.found(entry, id) })
+          }}
+          onClose={() => setCloudOpen(false)}
+        />
+      )}
       {renamed && (
         <RenameChatDialog
           name={nameIn(settings.names, renamed) ?? renamed.title ?? ''}

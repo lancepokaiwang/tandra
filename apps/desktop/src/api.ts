@@ -5,6 +5,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { open } from '@tauri-apps/plugin-dialog'
 import { openUrl } from '@tauri-apps/plugin-opener'
+import type { CloudJob } from './cloud'
 
 export type Project = {
   id: number
@@ -729,6 +730,16 @@ export function openTerminal(
 ): Terminal {
   return runTerminal('terminal_open', { projectId, program, resume, ...size }, onOutput, onExit)
 }
+
+/** Runs what Claude offers for its chats in the cloud, in one repository of the project. */
+export const openCloud = (
+  projectId: number,
+  repo: string,
+  job: CloudJob,
+  size: { cols: number; rows: number },
+  onOutput: (bytes: Uint8Array) => void,
+  onExit: (code: number | null) => void,
+) => runTerminal('terminal_cloud', { projectId, repo, job, ...size }, onOutput, onExit)
 
 /** Lets the user sign in to a tool, or out of it, in the way of that tool. */
 export const openAccount = (
