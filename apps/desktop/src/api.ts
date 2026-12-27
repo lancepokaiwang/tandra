@@ -501,6 +501,20 @@ export type Goal = {
   seconds: number
 }
 
+/** What an agent wants to be told later. Times are local. */
+export type Plan = {
+  id: string
+  message: string
+  when:
+    | { kind: 'in'; minutes: number }
+    | { kind: 'at'; time: string }
+    | { kind: 'every'; minutes: number }
+    | { kind: 'weekly'; days: number[]; time: string }
+}
+
+/** One that a tool keeps itself, and that ends with the tool. */
+export type OwnTimer = { id: string; cron: string; message: string; once: boolean }
+
 export type ChatEvent =
   | { type: 'ready'; conversation: string | null; model: string | null }
   | ({ type: 'text'; append: boolean } & ChatText)
@@ -512,6 +526,12 @@ export type ChatEvent =
   | { type: 'unsent' }
   /** The agent has dispatched a task with Tandra. */
   | { type: 'dispatched'; id: number }
+  /** The agent wants to be told something later. */
+  | ({ type: 'schedule' } & Plan)
+  /** It does not need that any more. `null` stands for all of the conversation. */
+  | { type: 'unschedule'; id: string | null }
+  /** The tool has a timer of its own, or no longer. */
+  | { type: 'timer'; id: string; plan: Omit<OwnTimer, 'id'> | null }
   | { type: 'output'; id: string; text: string }
   | { type: 'settings'; settings: Setting[] }
   | { type: 'commands'; commands: Command[] }

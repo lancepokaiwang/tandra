@@ -1638,9 +1638,10 @@ fn planned_in(out: &Out) -> Vec<ChatEvent> {
 
 #[test]
 fn each_tool_tells_what_the_agent_has_scheduled() {
-    let plan = r#"{"schedule":{"message":"look","when":{"kind":"in","minutes":5}},"note":"n"}"#;
+    let plan =
+        r#"{"schedule":{"id":"a","message":"look","when":{"kind":"in","minutes":5}},"note":"n"}"#;
     let when = json!({"kind": "in", "minutes": 5});
-    let scheduled = [ChatEvent::Schedule { message: "look".into(), when }];
+    let scheduled = [ChatEvent::Schedule { id: "a".into(), message: "look".into(), when }];
     let stopped = [ChatEvent::Unschedule { id: Some("a".into()) }];
     for (tool, answer, expected) in [
         ("schedule_message", plan, &scheduled[..]),

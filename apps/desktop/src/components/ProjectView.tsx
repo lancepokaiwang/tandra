@@ -39,7 +39,9 @@ import { openerIcon, openerName, useOpeners } from '../openers'
 import { EMPTY, forget, keep, keyOf, open, openBehind, type Panes, show as front, type Shown } from '../panes'
 import { readTabs, saveTabs } from '../tabs'
 import { addTaskChat, readTaskChats } from '../taskChats'
+import { fromPlan, type Schedule, type Schedules } from '../schedules'
 import { needOf } from '../tasks'
+import { timerText } from '../timers'
 import { guessLink } from '../tree'
 import { BROWSE_WIDTH, PREVIEW_MIN, type Settings, useSettings, withMode } from '../settings'
 import { Changes } from './Changes'
@@ -73,6 +75,8 @@ export type Target =
   | { agent: Now; mine?: boolean }
   | { file: string }
   | { conversation: Conversation }
+  /** A message whose time has come. */
+  | { remind: Schedule; behind: boolean }
   | { begin: { tool: Subscription; message?: string; behind?: boolean } }
 
 /** What the user can see of a project. */
@@ -92,6 +96,7 @@ export function ProjectView(props: {
   /** The dispatches of this project that this window runs. */
   runs: Claimed[]
   runner: Runner
+  schedules: Schedules
   browse: boolean
   onSettings: (change: Partial<Settings>) => void
   onLive: (id: number, count: number) => void
@@ -136,8 +141,8 @@ export function ProjectView(props: {
   const show = (item: Shown) => setPanes((p) => open(p, item))
   const settings = useSettings()
   /** For the chats, which live longer than one render. */
-  const latest = useRef({ settings, onSettings: props.onSettings })
-  latest.current = { settings, onSettings: props.onSettings }
+  const latest = useRef({ settings, onSettings: props.onSettings, schedules: props.schedules })
+  latest.current = { settings, onSettings: props.onSettings, schedules: props.schedules }
   const [chats] = useState(
     () =>
       new Chats(project.id, {
@@ -151,6 +156,14 @@ export function ProjectView(props: {
           latest.current.onSettings({
             chatModes: withMode(latest.current.settings.chatModes, conversation, mode),
           }),
+        maySchedule: () => latest.current.settings.selfSchedule,
+        allowSchedules: () => latest.current.onSettings({ selfSchedule: true }),
+        schedule: (tool, chat, plan) => {
+          const one = fromPlan(plan, { project: project.id, tool, chat }, new Date())
+          if (one) latest.current.schedules.save(one)
+          return one !== null
+        },
+        unschedule: (chat, id) => latest.current.schedules.removeFrom(chat, id),
       }, chatDrafts),
   )
   const working = useSyncExternalStore(chats.subscribe, chats.working)
@@ -441,6 +454,38 @@ export function ProjectView(props: {
       onError(error)
     }
   }
+  /** Goes on with the conversation, in the back if nobody looks at it. */
+  const remind = async (one: Schedule, behind: boolean) => {
+    const { schedules } = latest.current
+    const { tool, chat: id, title } = one
+    let key = chats.find(tool, id!)
+    try {
+      if (!key) {
+        const all = (await listConversations(project.id)).flatMap((group) => group.conversations)
+        const conversation = all.find((c) => c.tool === tool && c.id === id)
+        if (!conversation) {
+          schedules.removeFrom(id!, null)
+          return onError(t.scheduleChatGone(title))
+        }
+        // Two programs would write into one conversation.
+        if (inTerminals.includes(`${tool} ${id}`)) {
+          schedules.miss(one.id)
+          return onError(t.scheduleInTerminal(title))
+        }
+        const item = itemOf(conversation)
+        key = keyOf(item)
+        const found = key
+        chats.open(found, tool, id!)
+        setBehind((all) => ({ ...all, [found]: item }))
+        if (!behind) setPanes((p) => open(p, item))
+      } else if (!behind) bring(key)
+      chats.remind(key, timerText(one))
+      if (one.rule.kind === 'once') schedules.remove(one.id)
+    } catch (error) {
+      schedules.miss(one.id)
+      onError(error)
+    }
+  }
   const chatsOfTask = (task: Task): ChatOfTask[] => {
     const all: ChatOfTask[] = []
     const add = (chat: ChatOfTask) => all.some((one) => one.key === chat.key) || all.push(chat)
@@ -494,6 +539,10 @@ export function ProjectView(props: {
     reached.current = target
     if ('begin' in target) {
       newChat(target.begin.tool, target.begin.message, target.begin.behind)
+      return
+    }
+    if ('remind' in target) {
+      remind(target.remind, target.behind)
       return
     }
     if ('agent' in target) {
@@ -611,6 +660,7 @@ export function ProjectView(props: {
       await chats.close(keyOf(item))
       await deleteConversation(project.id, c)
       chatDrafts.drop(`${c.tool} ${c.id}`)
+      latest.current.schedules.removeFrom(c.id, null)
       leaveBehind([keyOf(item)])
       setPanes((p) => forget(p, item))
       setGone((all) => [...all, keyOf({ type: 'conversation', conversation: c })])

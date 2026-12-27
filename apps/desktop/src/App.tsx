@@ -39,7 +39,7 @@ import { useLoaded, useRefresh } from './hooks'
 import { Icon } from './components/Icon'
 import { describeError, detectLanguage, texts, TextsContext } from './i18n'
 import { MOST, needKey, type News, newsOf, type Notice, readNotices, saveNotices, taskNews } from './notices'
-import { type Schedule, useSchedules } from './schedules'
+import { type Schedule, SchedulesProvider, useSchedules } from './schedules'
 import { needOf } from './tasks'
 import { SettingsContext, useSettingsStore } from './settings'
 import { chime } from './sound'
@@ -256,9 +256,11 @@ export function App() {
   const openGeneral = () =>
     general ? select(general.id) : generalProject().then(enter).catch(setActionError)
   /** Its project works in the back, so the user is not taken away from what they do. */
-  const run = ({ project, tool, prompt }: Schedule, behind: boolean) => {
+  const run = (one: Schedule, behind: boolean) => {
+    const { project, tool, prompt } = one
     setVisited((ids) => (ids.includes(project) ? ids : [...ids, project]))
-    setTarget({ project, begin: { tool, message: prompt, behind } })
+    if (one.chat) setTarget({ project, remind: one, behind })
+    else setTarget({ project, begin: { tool, message: prompt, behind } })
   }
   /** One after the other, because a project looks at one target at a time. */
   const [waitingRuns, setWaitingRuns] = useState<Schedule[]>([])
@@ -349,6 +351,7 @@ export function App() {
   return (
     <TextsContext value={t}>
       <SettingsContext value={settings}>
+        <SchedulesProvider value={schedules}>
         <MenuProvider onError={setActionError}>
           <TaskActionsProvider
             projects={folders?.filter((p) => p.exists) ?? []}
@@ -467,6 +470,7 @@ export function App() {
                       <ProjectView
                         key={p.id}
                         project={p}
+                        schedules={schedules}
                         active={p.id === selected}
                         target={target?.project === p.id ? target : undefined}
                         edits={edits}
@@ -539,6 +543,7 @@ export function App() {
             </ProjectActionsProvider>
           </TaskActionsProvider>
         </MenuProvider>
+        </SchedulesProvider>
       </SettingsContext>
     </TextsContext>
   )

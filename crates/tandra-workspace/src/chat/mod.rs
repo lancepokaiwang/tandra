@@ -80,7 +80,7 @@ pub enum ChatEvent {
     /// The agent, or a helper of it, has dispatched a task with Tandra.
     Dispatched { id: i64 },
     /// The agent wants to be told something later. `when` is as our own server has checked it.
-    Schedule { message: String, when: Value },
+    Schedule { id: String, message: String, when: Value },
     /// It does not need that any more. `None` stands for all of the conversation.
     Unschedule { id: Option<String> },
     /// The tool has a timer of its own, which ends with it. `None` if it is gone.
@@ -333,6 +333,7 @@ fn for_window(tool: &str, answer: &str) -> Option<ChatEvent> {
         "schedule_message" => {
             let plan = &answer["schedule"];
             Some(ChatEvent::Schedule {
+                id: string(&plan["id"])?,
                 message: string(&plan["message"])?,
                 when: Some(&plan["when"]).filter(|when| when.is_object())?.clone(),
             })

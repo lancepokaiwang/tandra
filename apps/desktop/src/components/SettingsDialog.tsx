@@ -137,6 +137,19 @@ export function SettingsDialog(props: {
                   onChange={(e) => onChange({ motion: e.target.checked })}
                 />
               </div>
+              <div className="setting">
+                <span>
+                  <label htmlFor="self-schedule">{t.selfSchedule}</label>
+                  <small>{t.selfScheduleHint}</small>
+                </span>
+                <input
+                  id="self-schedule"
+                  className="switch"
+                  type="checkbox"
+                  checked={settings.selfSchedule}
+                  onChange={(e) => onChange({ selfSchedule: e.target.checked })}
+                />
+              </div>
             </Section>
             <Section id="looks" title={titles.looks}>
               <fieldset>

@@ -449,6 +449,7 @@ fn plans_messages_for_the_window() {
         all.as_object_mut().unwrap().extend(when.as_object().unwrap().clone());
         all
     };
+    let mut ids = std::collections::HashSet::new();
     for (given, when) in [
         (json!({ "in_minutes": 10 }), json!({ "kind": "in", "minutes": 10 })),
         (
@@ -462,7 +463,10 @@ fn plans_messages_for_the_window() {
         ),
     ] {
         let answer = s.ok("schedule_message", plan(given));
-        assert_eq!(answer["schedule"], json!({ "message": "look again", "when": when }));
+        let id = answer["schedule"]["id"].as_str().unwrap();
+        assert!(id.len() == 8 && ids.insert(id.to_string()), "{id}");
+        let plan = json!({ "id": id, "message": "look again", "when": when });
+        assert_eq!(answer["schedule"], plan);
         assert!(answer["note"].as_str().unwrap().contains("chat window"));
     }
     for (wrong, expected) in [

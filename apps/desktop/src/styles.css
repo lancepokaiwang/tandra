@@ -2890,6 +2890,16 @@ header h2 {
   background: var(--active);
   border-color: var(--accent);
 }
+.goal-bar [aria-expanded='true'] .arrow {
+  display: inline-block;
+  transform: rotate(90deg);
+}
+.mine .timed {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+}
 .goal-bar .name {
   max-width: 45%;
   overflow: hidden;

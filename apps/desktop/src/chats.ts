@@ -13,12 +13,15 @@ import {
   type GoalAction,
   linkDispatch,
   openChat,
+  type OwnTimer,
+  type Plan,
   type Setting,
   type Subscription,
   type Task,
   type Wish,
 } from './api'
 import { asksInText } from './question'
+import { askToSchedule, asksToSchedule, spoken, timerIn } from './timers'
 
 export type Item = ({ kind: 'text' } & ChatText) | ({ kind: 'tool' } & ChatTool)
 
@@ -73,15 +76,22 @@ export type ChatState = {
   stuck: boolean
   /** New handoffs of which nobody knows whether this chat has written them. */
   offer: Offer | null
+  /** What the agent wants to be told later, until the user allows it. */
+  plans: Plan[]
+  /** The user has asked for that in this turn, so nobody is asked. */
+  planning: boolean
+  /** Those that the tool keeps itself. */
+  ownTimers: OwnTimer[]
 }
 
 /**
  * `start` is what Tandra tells an agent that takes over a task, `run` the same
  * in the chat of a dispatch, and `tandra` what it asks of an agent in between.
  * One of a `run` that the tool never got is not offered again: that would start
- * work outside of the dispatch, which has its own retry.
+ * work outside of the dispatch, which has its own retry. `timer` is a message
+ * whose time has come.
  */
-export type Author = 'user' | 'start' | 'run' | 'tandra'
+export type Author = 'user' | 'start' | 'run' | 'tandra' | 'timer'
 
 export type Queued = { id: number; text: string }
 
@@ -130,6 +140,9 @@ export const START: ChatState = {
   rested: false,
   stuck: false,
   offer: null,
+  plans: [],
+  planning: false,
+  ownTimers: [],
 }
 
 const UNKNOWN: Helper = {
@@ -173,7 +186,7 @@ export const goesOn = (state: ChatState) => isWorking(state) || state.asks.lengt
 
 /** Whether nothing goes on before the user has said something. */
 export const needsUser = (state: ChatState) =>
-  state.asks.length > 0 || state.offer !== null || (!state.closed && (state.asking || state.stuck))
+  state.asks.length > 0 || state.offer !== null || state.plans.length > 0 || (!state.closed && (state.asking || state.stuck))
 
 /** Whether something is in the queue that does not go out by itself now. */
 export const isHeld = (state: ChatState) => !state.busy && state.queue.length > 0
@@ -182,7 +195,7 @@ export const isHeld = (state: ChatState) => !state.busy && state.queue.length > 
 export function titleOf(state: ChatState | undefined): string | undefined {
   const said = state?.items.find((item) => item.kind === 'text' && item.role === 'user')
   if (said?.kind !== 'text') return
-  const { text, files } = split(said.text)
+  const { text, files } = split(spoken(said.text))
   return (text.trim() || files.map(nameOf).join(', ')).slice(0, 80)
 }
 
@@ -333,6 +346,11 @@ export function reduce(before: ChatState, events: ChatEvent[], cut = false): Cha
       case 'goal':
         state.goal = event.goal
         break
+      case 'timer': {
+        const others = state.ownTimers.filter(({ id }) => id !== event.id)
+        state.ownTimers = event.plan ? [...others, { id: event.id, ...event.plan }] : others
+        break
+      }
       case 'resting':
         state.resting = { until: event.until }
         break
@@ -368,6 +386,7 @@ export function reduce(before: ChatState, events: ChatEvent[], cut = false): Cha
         if (state.busy) takeBack()
         rest(false)
         state.asks = []
+        state.ownTimers = []
         // They have ended with the tool.
         state.helpers = state.helpers.map((old) =>
           old.state === 'running'
@@ -405,6 +424,13 @@ export type Memory = {
   /** The mode that the user has chosen in this conversation. */
   mode: (conversation: string) => string | undefined
   keepMode: (conversation: string, mode: string) => void
+  /** Whether agents may plan messages for later without asking. */
+  maySchedule?: () => boolean
+  allowSchedules?: () => void
+  /** Whether that time is still to come. */
+  schedule?: (tool: Subscription, conversation: string, plan: Plan) => boolean
+  /** `null` stands for all of the conversation. */
+  unschedule?: (conversation: string, id: string | null) => void
 }
 
 /** What a model offers depends on it, so it comes first. */
@@ -504,11 +530,43 @@ export class Chats {
     if (conversation && entry.mode !== undefined) this.memory.keepMode(conversation, entry.mode)
   }
 
+  private plan(key: string, plans: Plan[]) {
+    const entry = this.all.get(key)
+    const conversation = entry?.state.conversation
+    if (!conversation) return
+    for (const plan of plans) {
+      if (this.memory.schedule?.(entry.tool, conversation, plan) === false) {
+        this.report(key, { code: 'schedule_past', detail: '' })
+      }
+    }
+  }
+
+  /** From now on, agents plan without asking. */
+  allowPlans(key: string) {
+    const plans = this.state(key)?.plans ?? []
+    this.memory.allowSchedules?.()
+    this.refusePlans(key)
+    this.plan(key, plans)
+  }
+
+  refusePlans(key: string) {
+    this.change(key, (state) => ({ ...state, plans: [] }))
+  }
+
   /** The work that a chat has dispatched is listed below it. */
   private note(key: string, events: ChatEvent[]) {
     const conversation = this.state(key)?.conversation
     if (!conversation) return
     for (const event of events) {
+      if (event.type === 'unschedule') {
+        this.change(key, (state) => ({ ...state, plans: state.plans.filter(({ id }) => event.id !== null && id !== event.id) }))
+        this.memory.unschedule?.(conversation, event.id)
+      }
+      if (event.type === 'schedule') {
+        const { id, message, when } = event
+        if (this.state(key)?.planning || this.memory.maySchedule?.()) this.plan(key, [{ id, message, when }])
+        else this.change(key, (state) => ({ ...state, plans: [...state.plans, { id, message, when }] }))
+      }
       if (event.type !== 'dispatched') continue
       // Without this, the work is listed below its task.
       linkDispatch(this.projectId, event.id, 0, conversation).catch(() => {})
@@ -531,8 +589,10 @@ export class Chats {
   submit(key: string) {
     const state = this.state(key)
     if (!state || state.closed) return
-    const text = compose(state.draft, state.files)
-    if (!text.trim()) return
+    const written = compose(state.draft, state.files)
+    if (!written.trim()) return
+    const command = commandIn(written)
+    const text = command?.name === 'schedule' && command.rest ? askToSchedule(command.rest) : written
     if (this.all.get(key)?.tool === 'codex' && this.steersGoal(key, state, text)) return
     if (!state.busy) return this.send(key, text)
     const id = ++this.queued
@@ -583,7 +643,7 @@ export class Chats {
     this.change(key, (state) => {
       const one = state.queue.find((one) => one.id === id)
       if (!one || state.pushed === id) return state
-      const { text, files } = split(one.text)
+      const { text, files } = split(spoken(one.text))
       return {
         ...state,
         queue: state.queue.filter((other) => other !== one),
@@ -620,7 +680,7 @@ export class Chats {
     if (pushed === null && (state.stopped || state.failure !== undefined || !state.ready)) return
     const next = queue.find((one) => one.id === pushed) ?? queue[0]!
     this.change(key, (state) => ({ ...state, pushed: null, queue: queue.filter((one) => one !== next) }))
-    this.send(key, next.text, 'user', true)
+    this.send(key, next.text, timerIn(next.text) ? 'timer' : 'user', true)
   }
 
   /** An agent that rests can hear the user, but only a new turn runs a command. */
@@ -634,7 +694,7 @@ export class Chats {
     const item: Item = { kind: 'text', id, role: 'user', text: next.text }
     this.change(key, (state) => ({
       ...state,
-      author: 'user',
+      author: timerIn(next.text) ? 'timer' : 'user',
       queue: state.queue.filter((one) => one !== next),
       items: [...state.items, item],
     }))
@@ -654,6 +714,26 @@ export class Chats {
     this.change(key, (state) => ({ ...state, files: state.files.filter((file) => file !== path) }))
   }
 
+  /** Sends a message whose time has come, or lets it wait for the end of the turn. */
+  remind(key: string, text: string) {
+    if (this.state(key)?.closed) this.reopen(key)
+    const state = this.state(key)
+    if (!state) return
+    const id = timerIn(text)?.id
+    const waits = state.queue.some((one) => timerIn(one.text)?.id === id)
+    this.together(() => {
+      if (state.busy) {
+        // They do not pile up.
+        if (waits) return
+        this.change(key, (state) => ({ ...state, queue: [...state.queue, { id: ++this.queued, text }] }))
+        return this.goOn(key)
+      }
+      // One that is held would hold up all later ones.
+      this.change(key, (state) => ({ ...state, queue: state.queue.filter((one) => timerIn(one.text)?.id !== id) }))
+      this.send(key, text, 'timer')
+    })
+  }
+
   /** What the user writes stays if the text is from Tandra or from the queue. */
   send(key: string, text: string, author: Author = 'user', queued = false) {
     const entry = this.all.get(key)
@@ -669,7 +749,9 @@ export class Chats {
       busy: true,
       since: Date.now(),
       ...(author === 'user' && !queued && { draft: '', files: [] }),
-      stopped: false,
+      // Nobody is there who wants the rest of the queue to go out, too.
+      stopped: author === 'timer' && state.queue.length > 0 && (state.stopped || state.failure !== undefined),
+      planning: author === 'user' && asksToSchedule(text),
       author,
       undelivered: author === 'start' ? null : state.undelivered,
       asking: false,

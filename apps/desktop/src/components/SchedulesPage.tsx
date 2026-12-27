@@ -8,12 +8,13 @@ import { Icon } from './Icon'
 
 const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
 
-const moment = (iso: string, t: Texts) =>
+export const moment = (iso: string, t: Texts) =>
   new Date(iso).toLocaleString(t.locale, { month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit' })
 
-function describe(rule: Rule, t: Texts): string {
+export function describe(rule: Rule, t: Texts): string {
   if (rule.kind === 'once') return t.ruleOnce
   if (rule.kind === 'hourly') return t.ruleHourly(rule.every)
+  if (rule.kind === 'minutes') return t.ruleMinutes(rule.every)
   return rule.days.length === 7 ? t.ruleDaily(rule.time) : t.ruleWeekly(rule.days.map((day) => t.weekdays[day]).join('、'), rule.time)
 }
 
@@ -59,6 +60,7 @@ export function SchedulesPage(props: {
                 <strong>{one.title}</strong>
                 <p>
                   {describe(one.rule, t)} · {project ? (project.general ? t.generalChats : project.name) : t.missingFolder}
+                  {one.chat && ` · ${t.toChat}`}
                 </p>
                 <small>
                   {one.next && t.nextTime(moment(one.next, t))}
@@ -133,32 +135,40 @@ export function SchedulesPage(props: {
   )
 }
 
-function ScheduleDialog(props: {
+export function ScheduleDialog(props: {
   schedule: Schedule | undefined
+  /** The conversation for a new one. */
+  place?: { project: number; tool: Subscription; chat: string }
   projects: Project[]
   onSave: (schedule: Schedule) => void
   onClose: () => void
 }) {
   const t = useTexts()
-  const { schedule: old, projects } = props
+  const { schedule: old, projects, place } = props
+  /** It cannot move to another project or tool. */
+  const chat = old?.chat ?? place?.chat
   const [title, setTitle] = useState(old?.title ?? '')
   const [prompt, setPrompt] = useState(old?.prompt ?? '')
-  const [project, setProject] = useState(old?.project ?? projects[0]!.id)
-  const [tool, setTool] = useState<Subscription>(old?.tool ?? 'claude')
+  const [project, setProject] = useState(old?.project ?? place?.project ?? projects[0]!.id)
+  const [tool, setTool] = useState<Subscription>(old?.tool ?? place?.tool ?? 'claude')
   const [kind, setKind] = useState<Rule['kind']>(old?.rule.kind ?? 'weekly')
   const [at, setAt] = useState(old?.rule.kind === 'once' ? old.rule.at : '')
   const [every, setEvery] = useState(old?.rule.kind === 'hourly' ? old.rule.every : 1)
+  const [minutes, setMinutes] = useState(old?.rule.kind === 'minutes' ? old.rule.every : 30)
   const [days, setDays] = useState(old?.rule.kind === 'weekly' ? old.rule.days : EVERY_DAY)
   const [time, setTime] = useState(old?.rule.kind === 'weekly' ? old.rule.time : '09:00')
   const rule: Rule =
-    kind === 'once' ? { kind, at } : kind === 'hourly' ? { kind, every } : { kind, days: days.toSorted(), time }
+    kind === 'once' ? { kind, at }
+    : kind === 'hourly' ? { kind, every }
+    : kind === 'minutes' ? { kind, every: minutes }
+    : { kind, days: days.toSorted(), time }
   const next = (kind !== 'once' || at) && (kind !== 'weekly' || time) ? nextRun(rule, new Date()) : null
   const coming = next !== null && !Number.isNaN(next.getTime())
   const same = JSON.stringify(rule) === JSON.stringify(old?.rule)
   /** Was switched off because nothing was left to run. Another time is a new start. */
   const over = !!old && !old.on && nextRun(old.rule, new Date()) === null
   const on = !old || old.on || (over && !same)
-  const ready = !!title.trim() && !!prompt.trim() && (coming || (!on && same))
+  const ready = (kind !== 'minutes' || minutes >= 5) && !!title.trim() && !!prompt.trim() && (coming || (!on && same))
   const save = () =>
     props.onSave({
       id: old?.id ?? crypto.randomUUID(),
@@ -167,13 +177,14 @@ function ScheduleDialog(props: {
       prompt: prompt.trim(),
       project,
       tool,
+      ...(chat !== undefined && { chat }),
       rule,
       on,
       next: null,
       missed: null,
     })
   return (
-    <Dialog form title={old ? t.editSchedule(old.title) : t.newSchedule} onClose={props.onClose}>
+    <Dialog form title={old ? t.editSchedule(old.title) : chat === undefined ? t.newSchedule : t.forThisChat} onClose={props.onClose}>
       {(close) => (
         <Form close={close} act={t.save} ready={ready} onSubmit={save}>
           <label className="field">
@@ -184,7 +195,7 @@ function ScheduleDialog(props: {
             {t.schedulePrompt}
             <textarea rows={5} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
           </label>
-          <div className="fields">
+          {chat === undefined && <div className="fields">
             <label className="field">
               {t.scheduleTool}
               <select value={tool} onChange={(e) => setTool(e.target.value as Subscription)}>
@@ -205,13 +216,14 @@ function ScheduleDialog(props: {
                 ))}
               </select>
             </label>
-          </div>
+          </div>}
           <div className="fields">
             <label className="field">
               {t.scheduleRepeat}
               <select value={kind} onChange={(e) => setKind(e.target.value as Rule['kind'])}>
                 <option value="weekly">{t.repeatWeekly}</option>
                 <option value="hourly">{t.repeatHourly}</option>
+                <option value="minutes">{t.repeatMinutes}</option>
                 <option value="once">{t.repeatOnce}</option>
               </select>
             </label>
@@ -230,6 +242,19 @@ function ScheduleDialog(props: {
                   max={168}
                   value={every}
                   onChange={(e) => setEvery(Math.min(168, Math.max(1, Math.round(Number(e.target.value)) || 1)))}
+                />
+              </label>
+            )}
+            {kind === 'minutes' && (
+              <label className="field">
+                {t.everyMinutes}
+                <input
+                  type="number"
+                  min={5}
+                  max={1440}
+                  value={minutes}
+                  onChange={(e) => setMinutes(Number(e.target.value))}
+                  onBlur={() => setMinutes(Math.min(1440, Math.max(5, Math.round(minutes) || 5)))}
                 />
               </label>
             )}

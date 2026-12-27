@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
-import type { Subscription } from './api'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import type { Plan, Subscription } from './api'
 
 export type Rule =
   /** `at` is the local time as the field of the form has it. */
   | { kind: 'once'; at: string }
   | { kind: 'hourly'; every: number }
+  | { kind: 'minutes'; every: number }
   /** Days are numbered from Sunday, which is 0. */
   | { kind: 'weekly'; days: number[]; time: string }
 
@@ -15,6 +16,8 @@ export type Schedule = {
   project: number
   tool: Subscription
   rule: Rule
+  /** The conversation that it is for. Otherwise a new one begins each time. */
+  chat?: string
   on: boolean
   /** ISO times. */
   next: string | null
@@ -38,6 +41,8 @@ export function nextRun(rule: Rule, from: Date): Date | null {
     }
     case 'hourly':
       return new Date(from.getTime() + Math.max(1, rule.every) * 3_600_000)
+    case 'minutes':
+      return new Date(from.getTime() + Math.max(1, rule.every) * 60_000)
     case 'weekly': {
       const [hours = 0, minutes = 0] = rule.time.split(':').map(Number)
       for (let day = 0; day <= 7; day++) {
@@ -48,6 +53,38 @@ export function nextRun(rule: Rule, from: Date): Date | null {
       return null
     }
   }
+}
+
+const two = (n: number) => String(n).padStart(2, '0')
+
+function ruleOf(when: Plan['when'], now: Date): Rule | null {
+  switch (when.kind) {
+    case 'in': {
+      const at = new Date(Math.ceil(now.getTime() / 60_000 + when.minutes) * 60_000)
+      const day = `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`
+      return { kind: 'once', at: `${day}T${two(at.getHours())}:${two(at.getMinutes())}` }
+    }
+    case 'at':
+      return { kind: 'once', at: when.time }
+    case 'every':
+      return { kind: 'minutes', every: when.minutes }
+    case 'weekly':
+      return { kind: 'weekly', days: when.days, time: when.time }
+    default:
+      return null
+  }
+}
+
+/** What an agent has planned, or nothing if that time will never come. */
+export function fromPlan(
+  { id, message, when }: Plan,
+  place: { project: number; tool: Subscription; chat: string },
+  now: Date,
+): Schedule | null {
+  const rule = ruleOf(when, now)
+  if (!rule || !nextRun(rule, now)) return null
+  const title = message.split('\n')[0]!.slice(0, 60)
+  return { ...place, id, title, prompt: message, rule, on: true, next: null, last: null, missed: null }
 }
 
 const planned = (schedule: Schedule, from: Date): Schedule => {
@@ -109,7 +146,15 @@ export type Schedules = {
   remove: (id: string) => void
   /** Of a project that is gone. */
   forget: (project: number) => void
+  /** Of a conversation: the one with this id, or all. */
+  removeFrom: (chat: string, id: string | null) => void
+  /** Notes that this time was skipped after all. */
+  miss: (id: string) => void
 }
+
+const Current = createContext<Schedules | null>(null)
+export const SchedulesProvider = Current.Provider
+export const useAllSchedules = () => useContext(Current)
 
 type Runs = {
   canRun: (schedule: Schedule) => boolean
@@ -157,5 +202,7 @@ export function useSchedules(ready: boolean, runs: Runs): Schedules {
     },
     remove: (id) => change(read().filter((one) => one.id !== id)),
     forget: (project) => change(read().filter((one) => one.project !== project)),
+    removeFrom: (chat, id) => change(read().filter((one) => one.chat !== chat || (id !== null && one.id !== id))),
+    miss: (id) => change(read().map((one) => (one.id === id ? { ...one, missed: one.last } : one))),
   }
 }

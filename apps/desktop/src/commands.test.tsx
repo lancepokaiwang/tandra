@@ -37,7 +37,7 @@ test('a slash shows the commands and the skills, and Enter fills one in', async 
   await userEvent.type(input, '/')
   const options = within(menu()!).getAllByRole('option')
   expect(options.map((one) => one.textContent)).toEqual([
-    expect.stringMatching(/^\/goal.*直到/), expect.stringMatching(/^\/compact<how>.*壓縮/), expect.stringMatching(/^\/pdf.*Work with files/),
+    expect.stringMatching(/^\/goal.*直到/), expect.stringMatching(/^\/compact<how>.*壓縮/), expect.stringMatching(/^\/schedule/), expect.stringMatching(/^\/pdf.*Work with files/),
   ])
   expect(menu()!.textContent).toContain('Skills')
   await userEvent.type(input, '{ArrowDown}{ArrowUp}{Enter}')

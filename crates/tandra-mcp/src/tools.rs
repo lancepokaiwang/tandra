@@ -137,7 +137,7 @@ struct StopScheduledMessageParams {
     /// Absolute path of the folder you are working in, as on the user's
     /// computer. A path inside a sandbox or virtual machine does not work.
     project_path: String,
-    /// The id that the scheduled message names. Leave out to stop all of this
+    /// The id that schedule_message gave. Leave out to stop all of this
     /// conversation.
     id: Option<String>,
 }

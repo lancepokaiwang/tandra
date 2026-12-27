@@ -8,11 +8,13 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { type Answer, type Ask, type Project, type Subscription, type Task } from '../api'
+import { type Answer, type Ask, type Plan, type Project, type Subscription, type Task } from '../api'
 import { split } from '../attachments'
 import { canPersist, type Chats, type Helper, isPersistent, type Item, isWorking, type Offer, PERSISTENT, START } from '../chats'
 import { describeError, useTexts } from '../i18n'
+import { fromPlan, useAllSchedules } from '../schedules'
 import { groupSteps } from '../steps'
+import { spoken, timerIn } from '../timers'
 import { Attachments } from './Attachments'
 import { Composer } from './Composer'
 import { Activity, HelperBar } from './Helpers'
@@ -21,6 +23,8 @@ import { GoalBar } from './GoalBar'
 import { Icon } from './Icon'
 import { useMenu } from './Menu'
 import { MarkdownPage } from './Preview'
+import { describe, moment, ScheduleDialog } from './SchedulesPage'
+import { TimerBar } from './TimerBar'
 
 const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
 
@@ -124,6 +128,13 @@ export function ChatView(props: {
   // The output of a task is one step, which is all there is to see.
   const parts = helper?.kind === 'task' ? visible : groupSteps(visible, chat.helpers)
   const name = t.programs[tool]
+  const schedules = useAllSchedules()
+  const [scheduling, setScheduling] = useState(false)
+  const plan = () => {
+    if (chat.conversation === null) return chats.report(id, { code: 'schedule_early', detail: '' })
+    chats.write(id, '')
+    setScheduling(true)
+  }
   return (
     <div className={`chat ${tool} ${isWorking(chat) ? 'at-work' : ''}`}>
       {helper && <HelperBar
@@ -193,6 +204,7 @@ export function ChatView(props: {
               onAnswer={(answer) => chats.answer(id, ask.id, answer)}
             />
           ))}
+          {chat.plans.length > 0 && <MayPlan chats={chats} id={id} plans={chat.plans} name={name} />}
           {chat.offer && <WhichTask offer={chat.offer} missing={missing} onChoose={props.onChoose} />}
           {chat.undelivered !== null && (
             <div className="ask" role="group" aria-label={t.undelivered}>
@@ -237,6 +249,7 @@ export function ChatView(props: {
       )}
       <Activity chat={chat} name={name} shown={helper?.id ?? null} onShow={show} />
       <GoalBar chats={chats} id={id} chat={chat} />
+      <TimerBar chat={chat} name={name} />
       <Composer
         chats={chats}
         id={id}
@@ -247,6 +260,7 @@ export function ChatView(props: {
         input={input}
         onUse={props.onUse}
         onSent={() => show(null)}
+        onSchedule={plan}
         onOpenFile={props.onOpenFile}
       />
       <div className="choices">
@@ -292,6 +306,45 @@ export function ChatView(props: {
           {t.passOn}
         </button>
       </div>
+      {scheduling && schedules && chat.conversation !== null && (
+        <ScheduleDialog
+          schedule={undefined}
+          place={{ project: props.project.id, tool, chat: chat.conversation }}
+          projects={[props.project]}
+          onSave={schedules.save}
+          onClose={() => setScheduling(false)}
+        />
+      )}
+    </div>
+  )
+}
+
+/** Asks once. After a yes, agents plan without this. */
+function MayPlan({ chats, id, plans, name }: { chats: Chats; id: string; plans: Plan[]; name: string }) {
+  const t = useTexts()
+  const title = t.mayPlan(name)
+  const when = (plan: Plan) => {
+    const rule = fromPlan(plan, { project: 0, tool: 'claude', chat: '' }, new Date())?.rule
+    if (!rule) return ''
+    return rule.kind === 'once' ? moment(rule.at, t) : describe(rule, t)
+  }
+  return (
+    <div className="ask" role="group" aria-label={title}>
+      <h4>{title}</h4>
+      {plans.map((plan) => (
+        <pre key={plan.id}>
+          {when(plan)}
+          {'\n'}
+          {plan.message}
+        </pre>
+      ))}
+      <p>{t.mayPlanHint}</p>
+      <footer>
+        <button onClick={() => chats.refusePlans(id)}>{t.mayPlanNo}</button>
+        <button className="primary" onClick={() => chats.allowPlans(id)}>
+          {t.mayPlanYes}
+        </button>
+      </footer>
     </div>
   )
 }
@@ -357,9 +410,15 @@ const Message = memo((props: MessageProps) => {
     )
   }
   if (item.role === 'user') {
-    const { text, files } = split(item.text)
+    const { text, files } = split(spoken(item.text))
     return (
       <div className="mine">
+        {timerIn(item.text) && (
+          <small className="timed">
+            <Icon name="clock" size={12} />
+            {t.timers}
+          </small>
+        )}
         <Attachments files={files} root={project.path} onOpen={props.onOpenFile} onError={props.onError} />
         {text && <p className="said">{text}</p>}
         <CopyMessage text={text || item.text} />

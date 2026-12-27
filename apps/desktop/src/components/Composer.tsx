@@ -4,7 +4,8 @@ import { nameOf, split } from '../attachments'
 import { type Chats, type ChatState, isHeld } from '../chats'
 import { useTexts } from '../i18n'
 import { complete, mentionAt, search, withFolders } from '../mentions'
-import { findCommands, slashAt } from '../slash'
+import { findCommands, slashAt, withOurs } from '../slash'
+import { spoken } from '../timers'
 import { Attachments } from './Attachments'
 import { fileIcon, Icon } from './Icon'
 import { SlashMenu } from './SlashMenu'
@@ -24,6 +25,8 @@ export function Composer(props: {
   /** Something was written, so the tab must not make room for another one. */
   onUse: () => void
   onSent: () => void
+  /** The user wants to plan a message with a form. */
+  onSchedule: () => void
   onOpenFile: (path: string) => void
 }) {
   const { chats, id, chat, project, name, input } = props
@@ -60,7 +63,7 @@ export function Composer(props: {
   const [plain, setPlain] = useState(false)
   const slash = missing || plain ? null : slashAt(text, cursor)
   const commands = useMemo(
-    () => (slash === null ? [] : chat.commands && findCommands(chat.commands, slash)),
+    () => (slash === null ? [] : chat.commands && findCommands(withOurs(chat.commands), slash)),
     [chat.commands, slash],
   )
   /** Without one that fits, it is a text like any other. */
@@ -141,6 +144,7 @@ export function Composer(props: {
   const blocked = empty || chat.closed || missing
   const send = () => {
     if (blocked) return
+    if (text.trim() === '/schedule') return props.onSchedule()
     if (!chat.busy) props.onSent()
     chats.submit(id)
   }
@@ -316,12 +320,12 @@ function Queue(props: { chats: Chats; id: string; chat: ChatState; missing: bool
       </header>
       <ol>
         {chat.queue.map((one) => {
-          const { text, files } = split(one.text)
+          const { text, files } = split(spoken(one.text))
           const pushed = chat.pushed === one.id
           return (
             <li key={one.id}>
               <Icon name="clock" size={13} />
-              <span className="name" title={one.text}>
+              <span className="name" title={spoken(one.text)}>
                 {text.trim() || files.map(nameOf).join(', ')}
               </span>
               {files.length > 0 && text.trim() && <small>+{files.length}</small>}

@@ -1,5 +1,8 @@
 //! Checks when a message should come. The chat window of Tandra keeps the time.
 
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+
 use rmcp::schemars;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -65,8 +68,14 @@ impl ScheduleMessageParams {
             let time = clock(&time).ok_or("time must be HH:MM")?;
             json!({"kind": "weekly", "days": days, "time": time})
         };
-        Ok(json!({"message": message, "when": when}))
+        Ok(json!({"id": new_id(), "message": message, "when": when}))
     }
+}
+
+/// The agent has to know it at once, to be able to stop the message later.
+fn new_id() -> String {
+    let random = RandomState::new().build_hasher().finish();
+    format!("{:08x}", random as u32)
 }
 
 fn number(text: &str, length: usize) -> Option<u32> {

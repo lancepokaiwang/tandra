@@ -26,6 +26,8 @@ export type Settings = {
   chatDefaults: Partial<Record<Subscription, Chosen>>
   /** The mode of each conversation in which the user chose another one than auto. The newest is last. */
   chatModes: Record<string, string>
+  /** Whether agents may plan messages for later without asking. */
+  selfSchedule: boolean
   /** Whether the system shows a message when a chat needs the user or is done. */
   notify: boolean
   sound: boolean
@@ -69,6 +71,7 @@ const DEFAULTS: Settings = {
   autoUpdate: true,
   chatDefaults: {},
   chatModes: {},
+  selfSchedule: false,
   notify: true,
   sound: true,
   opener: 'vscode',
@@ -142,6 +145,7 @@ function read(): Settings {
     autoUpdate: choose(saved.autoUpdate, [true, false], DEFAULTS.autoUpdate),
     chatDefaults: readChosen(saved.chatDefaults),
     chatModes: readModes(saved.chatModes),
+    selfSchedule: choose(saved.selfSchedule, [true, false], DEFAULTS.selfSchedule),
     notify: choose(saved.notify, [true, false], DEFAULTS.notify),
     sound: choose(saved.sound, [true, false], DEFAULTS.sound),
     opener: typeof saved.opener === 'string' ? saved.opener : DEFAULTS.opener,

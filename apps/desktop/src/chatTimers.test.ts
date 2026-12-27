@@ -1,0 +1,155 @@
+import { mockIPC } from '@tauri-apps/api/mocks'
+import { expect, test } from 'vitest'
+import type { ChatEvent } from './api'
+import { Chats, needsUser } from './chats'
+import { timerText } from './timers'
+import type { Schedule } from './schedules'
+
+const READY: ChatEvent = { type: 'ready', conversation: 'c', model: null }
+const WORKS: ChatEvent = { type: 'working' }
+const REST: ChatEvent = { type: 'idle', error: null }
+const PLAN = { id: 'p', message: 'look', when: { kind: 'in', minutes: 5 } } as const
+const PLANS: ChatEvent = { type: 'schedule', ...PLAN }
+
+const opened = async (may = false, tool: 'codex' | 'claude' = 'codex') => {
+  const calls: [string, Record<string, unknown>][] = []
+  mockIPC((command, args) => {
+    calls.push([command, args as Record<string, unknown>])
+    return command === 'chat_open' ? calls.length : null
+  })
+  const done: unknown[] = []
+  const past = { is: false }
+  const chats = new Chats(1, {
+    chosen: () => ({}),
+    choose: () => {},
+    mode: () => undefined,
+    keepMode: () => {},
+    maySchedule: () => may,
+    allowSchedules: () => void done.push('allowed'),
+    schedule: (...all) => {
+      if (!past.is) done.push(all)
+      return !past.is
+    },
+    unschedule: (...all) => void done.push(all),
+  })
+  chats.open('k', tool, null)
+  const say = (...all: ChatEvent[]) => {
+    const { events } = calls.findLast(([c]) => c === 'chat_open')![1] as { events: { onmessage: (e: ChatEvent[]) => void } }
+    events.onmessage(all)
+  }
+  const sent = async (command = 'chat_send') => {
+    await new Promise((r) => setTimeout(r))
+    return calls.filter(([c]) => c === command).map(([, { text, typed }]) => ({ text, typed }))
+  }
+  const type = (text: string) => {
+    chats.write('k', text)
+    chats.submit('k')
+  }
+  say(READY)
+  return { chats, done, past, say, sent, type, state: () => chats.state('k')! }
+}
+
+test('the user allows it once, and then it happens by itself', async () => {
+  const { chats, done, say, type, state } = await opened()
+  type('remind me')
+  say(WORKS, PLANS, PLANS, REST)
+  expect(done).toEqual([])
+  expect(state().plans).toEqual([PLAN, PLAN])
+  expect(needsUser(state())).toBe(true)
+  chats.allowPlans('k')
+  expect(done).toEqual(['allowed', ['codex', 'c', PLAN], ['codex', 'c', PLAN]])
+  expect(state().plans).toEqual([])
+  const other = await opened(true)
+  other.type('remind me')
+  other.say(WORKS, PLANS)
+  expect(other.done).toEqual([['codex', 'c', PLAN]])
+  expect(other.state().plans).toEqual([])
+})
+
+test('the user can say no', async () => {
+  const { chats, done, say, state } = await opened()
+  say(WORKS, PLANS)
+  chats.refusePlans('k')
+  expect(done).toEqual([])
+  expect(state().plans).toEqual([])
+})
+
+test('who types /schedule has said yes', async () => {
+  const { done, say, sent, type, state } = await opened(false, 'claude')
+  type('/schedule look in 5 minutes')
+  const [first] = await sent()
+  expect(first!.text).toMatch(/schedule_message.*: look in 5 minutes$/)
+  say(WORKS, PLANS, REST)
+  expect(done).toEqual([['claude', 'c', PLAN]])
+  // Only for this turn.
+  type('go on')
+  say(WORKS, PLANS)
+  expect(done).toHaveLength(1)
+  expect(state().plans).toHaveLength(1)
+})
+
+test('a time that has passed is reported', async () => {
+  const { past, say, state } = await opened(true)
+  past.is = true
+  say(WORKS, PLANS)
+  expect(state().error).toMatchObject({ code: 'schedule_past' })
+})
+
+test('the agent can stop what it has planned', async () => {
+  const { done, say, state } = await opened()
+  say(WORKS, PLANS, { ...PLANS, id: 'q' }, { type: 'unschedule', id: 'p' })
+  // Nobody has to be asked about what is not wanted any more.
+  expect(state().plans).toMatchObject([{ id: 'q' }])
+  say({ type: 'unschedule', id: null })
+  expect(state().plans).toEqual([])
+  expect(done).toEqual([['c', 'p'], ['c', null]])
+})
+
+const TEXT = timerText({ id: 'a', prompt: 'look', rule: { kind: 'minutes', every: 5 } } as Schedule)
+const OTHER = timerText({ id: 'b', prompt: 'look', rule: { kind: 'minutes', every: 5 } } as Schedule)
+
+test('a scheduled message goes out, or waits for its turn', async () => {
+  const { chats, say, sent, state } = await opened()
+  chats.remind('k', TEXT)
+  expect(state()).toMatchObject({ busy: true, author: 'timer' })
+  say(WORKS)
+  // They do not pile up.
+  for (const text of [OTHER, OTHER, TEXT, OTHER]) chats.remind('k', text)
+  expect(state().queue.map(({ text }) => text)).toEqual([OTHER, TEXT])
+  say(REST)
+  expect(state().author).toBe('timer')
+  expect(await sent()).toEqual([{ text: TEXT, typed: false }, { text: OTHER, typed: false }])
+})
+
+test('what the user has stopped does not hold up the next time', async () => {
+  const { chats, say, sent, type, state } = await opened()
+  type('go')
+  say(WORKS)
+  chats.remind('k', TEXT)
+  type('mine')
+  chats.interrupt('k')
+  say(REST)
+  expect(state().queue).toHaveLength(2)
+  chats.remind('k', TEXT)
+  say(WORKS, REST)
+  expect((await sent()).map(({ text }) => text)).toEqual(['go', TEXT])
+  // The words of the user still wait for the user.
+  expect(state().queue.map(({ text }) => text)).toEqual(['mine'])
+})
+
+test('a tool that has ended is started again', async () => {
+  const { chats, say, sent } = await opened()
+  say({ type: 'closed', error: 'gone' })
+  chats.remind('k', TEXT)
+  expect(await sent('chat_open')).toHaveLength(2)
+  expect(await sent()).toEqual([{ text: TEXT, typed: false }])
+})
+
+test('the timers of the tool itself end with it', async () => {
+  const { say, state } = await opened()
+  const plan = { cron: '0 9 * * *', message: 'look', once: false }
+  say({ type: 'timer', id: 'x', plan }, { type: 'timer', id: 'y', plan }, { type: 'timer', id: 'x', plan: null })
+  expect(state().ownTimers).toEqual([{ id: 'y', ...plan }])
+  say({ type: 'closed', error: null })
+  expect(state().ownTimers).toEqual([])
+})
