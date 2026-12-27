@@ -125,7 +125,14 @@ impl Claude {
             }
             // It says there why it did not work.
             Wait::Connect => self.request(json!({"subtype": "mcp_status"}), Wait::Servers, out),
-            Wait::Servers => self.keep_servers(&answer["mcpServers"], out),
+            // Also without a change, which is an answer, too.
+            Wait::Servers => {
+                self.servers.clear();
+                self.keep_servers(&answer["mcpServers"], out);
+                if self.servers.is_empty() {
+                    out.events.push(ChatEvent::Servers { servers: Vec::new() });
+                }
+            }
             Wait::Nothing => {}
         }
     }

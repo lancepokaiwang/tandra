@@ -30,7 +30,8 @@ import {
   type Task,
 } from '../api'
 import { ChatDrafts } from '../chatDrafts'
-import { Chats, goesOn, needsUser, titleOf } from '../chats'
+import { Comments, CommentsContext, describeComments, type Reader } from '../comments'
+import { Chats, type From, goesOn, needsUser, titleOf } from '../chats'
 import { Drafts } from '../drafts'
 import type { Runner } from '../dispatch'
 import { useLoaded, useRefresh, useSlider } from '../hooks'
@@ -43,10 +44,12 @@ import { fromPlan, type Schedule, type Schedules } from '../schedules'
 import { needOf } from '../tasks'
 import { timerText } from '../timers'
 import { guessLink } from '../tree'
-import { BROWSE_WIDTH, PREVIEW_MIN, type Settings, useSettings, withMode } from '../settings'
+import { BROWSE_WIDTH, PREVIEW_MIN, type Settings, nameIn, useSettings, withArchived, withMode, withName } from '../settings'
 import { Changes } from './Changes'
+import type { Restart } from './Chat'
 import { Conversations, DeleteDialog, type Doomed } from './Conversations'
 import { AutoDispatchSwitch, type DispatchAct, isActive, isUnstarted } from './Dispatch'
+import { RenameChatDialog } from './Dialogs'
 import { Editor } from './Editor'
 import { FileSearch } from './FileSearch'
 import { Icon } from './Icon'
@@ -141,6 +144,11 @@ export function ProjectView(props: {
   const shown = groups[focus]?.tabs.find((tab) => tab.key === groups[focus]!.current)?.item
   const show = (item: Shown) => setPanes((p) => open(p, item))
   const settings = useSettings()
+  const keepName = (one: { tool: Subscription; id: string }, name: string) =>
+    latest.current.onSettings({ names: withName(latest.current.settings.names, one, name) })
+  const [comments] = useState(() => new Comments(project.id))
+  /** The conversation that the user wants to call something else. */
+  const [renamed, setRenamed] = useState<Conversation>()
   /** For the chats, which live longer than one render. */
   const latest = useRef({ settings, onSettings: props.onSettings, schedules: props.schedules })
   latest.current = { settings, onSettings: props.onSettings, schedules: props.schedules }
@@ -168,6 +176,9 @@ export function ProjectView(props: {
         unschedule: (chat, id) => latest.current.schedules.removeFrom(chat, id),
         timerSent: (id, ok) => latest.current.schedules.settle(id, ok),
         hasTimer: (id) => latest.current.schedules.has(id),
+        name: (tool, id) => nameIn(latest.current.settings.names, { tool, id }),
+        keepName: (tool, id, name) => keepName({ tool, id }, name),
+        autoTitle: () => latest.current.settings.autoTitle,
       }, chatDrafts),
   )
   useEffect(() => {
@@ -199,6 +210,54 @@ export function ProjectView(props: {
     } else chatDrafts.pass(tool, keyOf(item), [...groups.flatMap((group) => group.tabs.map((tab) => tab.key)), ...Object.keys(behind)])
     setPanes((p) => (behind ? openBehind(p, item) : open(p, item, true)))
     return keyOf(item)
+  }
+  /** Begins a chat with what was said in another one, or with nothing if there is no `from`. */
+  const newFork = (tool: Subscription, from: From | undefined, start?: Restart, mode?: string) => {
+    const item: Shown = { type: 'chat', tool, number: ++lastChat.current }
+    const key = keyOf(item)
+    chats.open(key, tool, null, mode, from)
+    if (start) {
+      chats.write(key, start.draft)
+      chats.attach(key, start.files)
+    }
+    const { settings, onSettings } = latest.current
+    const hints = [start?.hint, !settings.knowsForks && t.forkHint].filter(Boolean)
+    if (hints.length > 0) chats.hint(key, hints.join(' '))
+    if (!settings.knowsForks) onSettings({ knowsForks: true })
+    setPanes((p) => open(p, item, true))
+  }
+  const restart = (key: string, tool: Subscription, start: Restart) => {
+    const conversation = chats.source(key)
+    const title = titleOf(chats.state(key))
+    const from = conversation !== null && start.before !== null ? { conversation, fork: { upto: start.before }, title: title && t.forkTitle(title) } : undefined
+    newFork(tool, from, start, chats.modeOf(key))
+  }
+  const forkAll = (tool: Subscription, conversation: string, title: string) =>
+    newFork(tool, { conversation, fork: { upto: null }, title: t.forkTitle(title) })
+  const rename = (c: Conversation, name: string) => {
+    const key = chats.find(c.tool, c.id)
+    if (key) chats.rename(key, name)
+    else keepName(c, name)
+  }
+  const archive = (all: Conversation[], on: boolean) =>
+    props.onSettings({ archived: all.reduce((now, c) => withArchived(now, c, on), latest.current.settings.archived) })
+  const readers = (): Reader[] =>
+    (JSON.parse(chats.now()) as Local[]).flatMap(({ chat, tool, title }) =>
+      chat && !chats.state(chat)?.closed ? [{ key: chat, tool, label: title || t.newChatWith(t.programs[tool]) }] : [],
+    )
+  /** The user can still change the message before it goes out. */
+  const sendComments = (to: string) => {
+    const tool = (['claude', 'codex', 'antigravity'] as const).find((one) => one === to)
+    let key = to
+    if (tool) {
+      key = newChat(tool)
+      chats.open(key, tool, null)
+    }
+    const state = chats.state(key)
+    if (!state) return
+    chats.write(key, [state.draft, describeComments(comments.all(), t.commentsHead)].filter(Boolean).join('\n\n'))
+    comments.clear()
+    if (!tool) bring(key)
   }
   /** The chats that were started here for a task, and the conversations that they became. */
   const [taken, setTaken] = useState<Record<string, number>>({})
@@ -674,6 +733,8 @@ export function ProjectView(props: {
       await deleteConversation(project.id, c)
       chatDrafts.drop(`${c.tool} ${c.id}`)
       latest.current.schedules.removeFrom(c.id, null)
+      const { names, archived } = latest.current.settings
+      props.onSettings({ names: withName(names, c, ''), archived: withArchived(archived, c, false) })
       leaveBehind([keyOf(item)])
       setPanes((p) => forget(p, item))
       setGone((all) => [...all, keyOf({ type: 'conversation', conversation: c })])
@@ -895,6 +956,9 @@ export function ProjectView(props: {
                   leaveBehind([keyOf(item)])
                 }}
                 onDelete={(all, kept) => setDoomed({ all, kept })}
+                onRename={setRenamed}
+                onFork={(c) => forkAll(c.tool, c.id, nameIn(settings.names, c) ?? c.title ?? t.untitled)}
+                onArchive={archive}
                 onOrder={(conversationOrder) => props.onSettings({ conversationOrder })}
                 selected={conversation}
                 onOpen={(c) => {
@@ -922,6 +986,7 @@ export function ProjectView(props: {
           onDoubleClick={() => props.onSettings({ browseWidth: BROWSE_WIDTH.normal })}
           onKeyDown={widthKeys}
         />
+        <CommentsContext value={{ comments, readers, onSend: sendComments }}>
         <Editor
           project={project}
           panes={shownIn}
@@ -944,7 +1009,10 @@ export function ProjectView(props: {
           onTask={showTask}
           onPassOn={passOn}
           onChoose={choose}
+          onRestart={restart}
+          onFork={forkAll}
         />
+        </CommentsContext>
       </div>
       <div
         className="splitter"
@@ -967,6 +1035,13 @@ export function ProjectView(props: {
         attend={attend}
         onFront={setFront}
         resume={resume} onLive={setRunning} onConversations={setInTerminals} onBlocked={tellBlocked} />
+      {renamed && (
+        <RenameChatDialog
+          name={nameIn(settings.names, renamed) ?? renamed.title ?? ''}
+          onRename={(name) => rename(renamed, name === renamed.title ? '' : name)}
+          onClose={() => setRenamed(undefined)}
+        />
+      )}
       {doomed && (
         <DeleteDialog
           doomed={doomed.all}

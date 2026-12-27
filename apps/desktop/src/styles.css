@@ -2723,11 +2723,15 @@ header h2 {
   opacity: 0;
   transition: opacity var(--fast);
 }
-.mine .copy-message {
-  align-self: flex-end;
+.own-tools {
+  display: flex;
   margin: 0 -2px -14px 0;
 }
-:is(.mine, .theirs):hover > .copy-message,
+.own-tools .copy-message {
+  margin: 0;
+}
+.mine:hover .copy-message,
+.theirs:hover > .copy-message,
 .copy-message:focus-visible {
   opacity: 1;
 }
@@ -2887,6 +2891,163 @@ header h2 {
   gap: 4px 9px;
   padding: 7px 14px 6px;
   font-size: 12px;
+}
+.todo-bar ol {
+  max-height: 180px;
+  margin: 0;
+  padding: 0 14px 6px;
+  overflow: auto;
+  list-style: none;
+  font-size: 12px;
+}
+.todo-bar li {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 2px 0;
+  color: var(--muted);
+}
+.todo-bar li.active {
+  color: var(--text);
+  font-weight: 600;
+}
+.todo-bar li.done {
+  text-decoration: line-through;
+}
+.aside {
+  max-height: 45%;
+  margin: 8px 14px 0;
+  padding: 8px 12px;
+  overflow: auto;
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+}
+.aside > header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.aside > header .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.aside .markdown {
+  padding: 4px 0 0;
+}
+.capacity,
+.servers,
+.servers > [role='group'],
+.server {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.capacity button,
+.servers button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.capacity .gauge {
+  width: 34px;
+  height: 5px;
+  background: linear-gradient(to right, var(--accent) var(--used), var(--line-strong) var(--used));
+  border-radius: 3px;
+}
+.capacity.full,
+.servers > button {
+  color: var(--amber);
+}
+.capacity.full .gauge {
+  --accent: var(--amber);
+}
+.server .name {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.made {
+  display: inline-block;
+  max-width: min(100%, 420px);
+  margin: 6px 6px 0 0;
+  padding: 4px;
+}
+.made img {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  border-radius: 6px;
+}
+.code td > button {
+  min-width: 100%;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: right;
+  background: none;
+  border: 0;
+}
+.code td > button:hover {
+  color: var(--accent);
+}
+.code .commented td:last-child {
+  padding: 4px 10px;
+  text-align: left;
+  white-space: normal;
+}
+.code .commented td:last-child::before {
+  content: none;
+}
+.comment {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: 640px;
+  margin: 2px 0;
+  padding: 6px 10px;
+  font-family: system-ui, sans-serif;
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+}
+.comment p {
+  flex: 1;
+  margin: 0;
+  white-space: pre-wrap;
+}
+.comment textarea {
+  flex: 1 1 100%;
+}
+.comment small {
+  flex: 1 1 100%;
+  color: var(--muted);
+}
+.comments-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--line);
+}
+.comments-bar strong {
+  flex: 1;
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.archive {
+  margin-top: 10px;
 }
 .choices .persist[aria-pressed='true'] {
   background: var(--active);

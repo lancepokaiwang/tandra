@@ -16,6 +16,7 @@ import { fromPlan, useAllSchedules } from '../schedules'
 import { groupSteps } from '../steps'
 import { spoken, timerIn } from '../timers'
 import { Attachments } from './Attachments'
+import { AsideCard, Capacity, MadePicture, RestartDialog, ServerStatus, TodoBar } from './ChatExtras'
 import { Composer } from './Composer'
 import { Activity, HelperBar } from './Helpers'
 import { CopyButton } from './CopyButton'
@@ -40,6 +41,9 @@ const SCROLL_MS = 600
 const endedByDispatch = (error: unknown) =>
   typeof error === 'object' && error !== null && 'code' in error && String(error.code).startsWith('dispatch_')
 
+/** `before` is the last thing that stays, or `null` if nothing does. */
+export type Restart = { before: string | null; draft: string; files: string[]; hint?: string }
+
 export function ChatView(props: {
   project: Project
   chats: Chats
@@ -57,6 +61,8 @@ export function ChatView(props: {
   onPassOn: (to: Subscription) => void
   /** The handoff that is meant, or none. */
   onChoose: (task?: Task) => void
+  /** Begins another chat with all before a message, which comes back to the draft. */
+  onRestart: (start: Restart) => void
 }) {
   const { chats, id, tool, resume } = props
   /** The agent works in the folder. Writing a draft goes on without it. */
@@ -123,6 +129,27 @@ export function ChatView(props: {
   }
 
   const report = useCallback((error: unknown) => chats.report(id, error), [chats, id])
+  const [restarting, setRestarting] = useState<string>()
+  /** The files that the agent has changed since the message that the user takes back. */
+  const [changed, setChanged] = useState<{ start: Restart; restore: string; files: string[] }>()
+  const mayRestart = !helper && !missing && !isWorking(chat) && restarting === undefined
+  const restart = async (item: Item) => {
+    const anchor = chat.anchors[item.id]
+    if (!anchor || item.kind !== 'text') return
+    const { text, files } = split(spoken(item.text))
+    const start: Restart = { before: anchor.before, draft: text, files }
+    const { restore } = anchor
+    if (restore === null || chat.closed) return props.onRestart(start)
+    setRestarting(item.id)
+    const all = await chats.restore(id, restore, true)
+    setRestarting(undefined)
+    if (all.files.length > 0) setChanged({ start, restore, files: all.files })
+    else props.onRestart(all.error === null ? start : { ...start, hint: t.restoreNone })
+  }
+  /** For the messages, which are not drawn again for each new one. */
+  const latest = useRef(restart)
+  latest.current = restart
+  const restartFrom = useCallback((item: Item) => void latest.current(item), [])
   const hidden = Math.max(0, items.length - count)
   const visible = items.slice(hidden)
   // The output of a task is one step, which is all there is to see.
@@ -193,6 +220,7 @@ export function ChatView(props: {
               helper={chat.helpers.find((one) => one.tool === item.id && one !== helper)?.id}
               onLook={show}
               open={helper?.kind === 'task'}
+              onRestart={mayRestart && chat.anchors[item.id] ? restartFrom : undefined}
             />
             return 'steps' in part ? <StepGroup key={part.id} steps={part.steps} draw={one} /> : one(part)
           })}
@@ -216,6 +244,11 @@ export function ChatView(props: {
                 </button>
               </footer>
             </div>
+          )}
+          {chat.hint !== null && (
+            <p role="status" className="hint">
+              {chat.hint}
+            </p>
           )}
           {chat.error !== undefined && (
             <p role="alert" className="error">
@@ -250,6 +283,16 @@ export function ChatView(props: {
       <Activity chat={chat} name={name} shown={helper?.id ?? null} onShow={show} />
       <GoalBar chats={chats} id={id} chat={chat} />
       <TimerBar chat={chat} name={name} />
+      <TodoBar chat={chat} />
+      <AsideCard
+        chats={chats}
+        id={id}
+        chat={chat}
+        projectId={props.project.id}
+        root={props.project.path}
+        missing={missing}
+        onOpen={props.onOpenFile}
+      />
       <Composer
         chats={chats}
         id={id}
@@ -305,7 +348,20 @@ export function ChatView(props: {
           <Icon name="arrow" size={13} />
           {t.passOn}
         </button>
+        <ServerStatus chats={chats} id={id} chat={chat} />
+        <Capacity chats={chats} id={id} chat={chat} />
       </div>
+      {changed && (
+        <RestartDialog
+          files={changed.files.map((file) => insideRoot(props.project.path, file))}
+          onRestore={async () => {
+            const { done, error } = await chats.restore(id, changed.restore, false)
+            return done ? null : (error ?? '')
+          }}
+          onRestart={() => props.onRestart(changed.start)}
+          onClose={() => setChanged(undefined)}
+        />
+      )}
       {scheduling && schedules && chat.conversation !== null && (
         <ScheduleDialog
           schedule={undefined}
@@ -318,6 +374,10 @@ export function ChatView(props: {
     </div>
   )
 }
+
+/** Without the folder of the project, which all have in common. */
+const insideRoot = (root: string, file: string) =>
+  file.toLowerCase().startsWith(root.toLowerCase()) ? file.slice(root.length).replace(/^[\\/]/, '') : file
 
 /** Asks once. After a yes, agents plan without this. */
 function MayPlan({ chats, id, plans, name }: { chats: Chats; id: string; plans: Plan[]; name: string }) {
@@ -380,6 +440,8 @@ type MessageProps = {
   onLook: (helper: string) => void
   /** Shows all of a step at once. */
   open: boolean
+  /** Only for a message that can be taken back now. */
+  onRestart?: (item: Item) => void
 }
 
 const Message = memo((props: MessageProps) => {
@@ -409,6 +471,7 @@ const Message = memo((props: MessageProps) => {
       </div>
     )
   }
+  if (item.kind === 'picture') return <MadePicture path={item.path} onError={props.onError} />
   if (item.role === 'user') {
     const { text, files } = split(spoken(item.text))
     return (
@@ -421,7 +484,14 @@ const Message = memo((props: MessageProps) => {
         )}
         <Attachments files={files} root={project.path} onOpen={props.onOpenFile} onError={props.onError} />
         {text && <p className="said">{text}</p>}
-        <CopyMessage text={text || item.text} />
+        <div className="own-tools">
+          <CopyMessage text={text || item.text} />
+          {props.onRestart && (
+            <button className="copy-message restart" aria-label={t.restart} title={`${t.restart}\n${t.restartHint}`} onClick={() => props.onRestart!(item)}>
+              <Icon name="back" size={13} />
+            </button>
+          )}
+        </div>
       </div>
     )
   }

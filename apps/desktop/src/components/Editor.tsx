@@ -17,13 +17,14 @@ import {
   type Subscription,
   type Task,
 } from '../api'
-import { type Chats, goesOn, titleOf } from '../chats'
+import { type Chats, goesOn, isWorking, titleOf } from '../chats'
 import type { Drafts } from '../drafts'
 import { type Texts, useTexts } from '../i18n'
 import * as panes from '../panes'
+import { nameIn, type Settings, useSettings } from '../settings'
 import type { Panes, Shown, Tab } from '../panes'
 import { AgentState } from './Agents'
-import { ChatView } from './Chat'
+import { ChatView, type Restart } from './Chat'
 import { ImportFirst } from './Conversations'
 import { LeaveChatDialog, UnsavedDialog } from './Dialogs'
 import { fileIcon, Icon, type IconName } from './Icon'
@@ -59,6 +60,9 @@ type Props = {
   /** The agent of a chat writes a handoff first. */
   onPassOn: (chat: string, from: Subscription, to: Subscription) => void
   onChoose: (chat: string, task?: Task) => void
+  onRestart: (chat: string, tool: Subscription, start: Restart) => void
+  /** Goes on with a copy of the conversation. */
+  onFork: (tool: Subscription, conversation: string, title: string) => void
 }
 
 export const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
@@ -166,6 +170,7 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
   const t = useTexts()
   const openMenu = useMenu()
   const pathItems = usePathItems()
+  const { names } = useSettings()
   const { at, onChange } = props
   const group = props.panes.groups[at]!
   const chats: Local[] = JSON.parse(useSyncExternalStore(props.chats.subscribe, props.chats.now))
@@ -230,6 +235,18 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
       },
       { label: t.openBeside, icon: 'beside', run: () => onChange((p) => panes.split(p, at, key)) },
     ]
+    const state = props.chats.state(key)
+    const from = state?.conversation
+    if ((item.type === 'chat' || item.type === 'conversation') && from) {
+      const tool = item.type === 'chat' ? item.tool : item.conversation.tool
+      const title = describe(item, props.tasks, t, props.chats, names)[1]
+      items.push({
+        label: t.forkChat,
+        icon: 'branch',
+        disabled: isWorking(state) || !props.project.exists,
+        run: () => props.onFork(tool, from, title),
+      })
+    }
     openMenu(e, [...items, ...itemsOf(props.project, item, pathItems)])
   }
   return (
@@ -237,7 +254,7 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
       <div className="tabs" role="tablist" onKeyDown={keys}>
         {group.tabs.map((tab) => {
           const { key, item, kept } = tab
-          const [icon, name, title] = describe(item, props.tasks, t, props.chats)
+          const [icon, name, title] = describe(item, props.tasks, t, props.chats, names)
           const current = key === group.current
           const live = stateOf(key) === 'busy'
           const waits = stateOf(key) === 'waiting'
@@ -383,6 +400,7 @@ const Content = (props: Props & { at: number; tab: Tab; visible: boolean }) => {
       onPassOn={(to) => props.onPassOn(props.tab.key, tool, to)}
       onChoose={(task) => props.onChoose(props.tab.key, task)}
       onUse={() => props.onChange((p) => panes.keep(p, p.focus, props.tab.key))}
+      onRestart={(start) => props.onRestart(props.tab.key, tool, start)}
     />
   )
   let view: ReactNode
@@ -477,6 +495,7 @@ function describe(
   tasks: Task[] | undefined,
   t: Texts,
   chats: Chats,
+  names: Settings['names'],
 ): [IconName, string, string] {
   const last = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path
   switch (item.type) {
@@ -489,7 +508,8 @@ function describe(
       return ['task', title, title]
     }
     case 'conversation': {
-      const title = item.conversation.title ?? t.untitled
+      const { conversation: c } = item
+      const title = nameIn(names, c) ?? chats.state(panes.keyOf(item))?.title ?? c.title ?? t.untitled
       return [item.conversation.tool, title, title]
     }
     case 'chat': {

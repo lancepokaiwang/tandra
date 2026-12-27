@@ -150,6 +150,19 @@ export function SettingsDialog(props: {
                   onChange={(e) => onChange({ selfSchedule: e.target.checked })}
                 />
               </div>
+              <div className="setting">
+                <span>
+                  <label htmlFor="auto-title">{t.autoTitle}</label>
+                  <small>{t.autoTitleHint}</small>
+                </span>
+                <input
+                  id="auto-title"
+                  className="switch"
+                  type="checkbox"
+                  checked={settings.autoTitle}
+                  onChange={(e) => onChange({ autoTitle: e.target.checked })}
+                />
+              </div>
             </Section>
             <Section id="looks" title={titles.looks}>
               <fieldset>

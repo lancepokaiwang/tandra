@@ -3,7 +3,7 @@ import type { Helper, Item } from './chats'
 /** Steps in a row, which are only counted until the user wants to see them. */
 export type Steps = { id: string; steps: Item[] }
 
-const isStep = (item: Item) => item.kind === 'tool' || item.role === 'thought'
+const isStep = (item: Item) => item.kind === 'tool' || (item.kind === 'text' && item.role === 'thought')
 
 /** Puts steps together that come one after the other. One alone stays as it is. */
 export function groupSteps(items: Item[], helpers: Helper[]): (Item | Steps)[] {

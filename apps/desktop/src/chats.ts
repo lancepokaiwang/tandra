@@ -2,6 +2,7 @@ import type { Local } from './agents'
 import type { ChatDrafts } from './chatDrafts'
 import { compose, nameOf, split } from './attachments'
 import {
+  type Act,
   type Answer,
   type Ask,
   type Chat,
@@ -9,21 +10,44 @@ import {
   type ChatText,
   type ChatTool,
   type Command,
+  type Fork,
   type Goal,
   type GoalAction,
   linkDispatch,
   openChat,
   type OwnTimer,
   type Plan,
+  type Restored,
+  type Server,
   type Setting,
+  type Step,
   type Subscription,
   type Task,
+  type Usage,
   type Wish,
 } from './api'
 import { asksInText } from './question'
 import { askToSchedule, asksToSchedule, spoken, timerIn } from './timers'
 
-export type Item = ({ kind: 'text' } & ChatText) | ({ kind: 'tool' } & ChatTool)
+export type Item =
+  | ({ kind: 'text' } & ChatText)
+  | ({ kind: 'tool' } & ChatTool)
+  /** The agent has made it. */
+  | { kind: 'picture'; id: string; path: string }
+
+/** Where a chat can begin again without a message of the user. */
+export type Anchor = {
+  /** The last thing before it, as the tool calls it. `null` if it is the first. */
+  before: string | null
+  /** Brings back the files as they were then. */
+  restore: string | null
+}
+
+/** A question beside the work, and its answer once both are not `null`. */
+export type Aside = { id: string; question: string; text: string | null; error: unknown; done: boolean }
+
+/** The conversation that another one has begun with. */
+export type From = { conversation: string; fork: Fork; title?: string }
 
 export type ChatState = {
   items: Item[]
@@ -84,6 +108,21 @@ export type ChatState = {
   planning: boolean
   /** Those that the tool keeps itself. */
   ownTimers: OwnTimer[]
+  /** `null` until the tool has said it. */
+  usage: Usage | null
+  /** What the agent wants to do, if it keeps a list. */
+  todo: Step[]
+  /** What the tool calls the conversation. */
+  title: string | null
+  /** What the user calls it, which counts more. */
+  name: string | null
+  /** By the ids of the messages. */
+  anchors: Record<string, Anchor>
+  aside: Aside | null
+  /** Those that do not work. */
+  servers: Server[]
+  /** Something that the user should know, until the next message. */
+  hint: string | null
 }
 
 /**
@@ -146,6 +185,14 @@ export const START: ChatState = {
   plans: [],
   planning: false,
   ownTimers: [],
+  usage: null,
+  todo: [],
+  title: null,
+  name: null,
+  anchors: {},
+  aside: null,
+  servers: [],
+  hint: null,
 }
 
 const UNKNOWN: Helper = {
@@ -194,8 +241,10 @@ export const needsUser = (state: ChatState) =>
 /** Whether something is in the queue that does not go out by itself now. */
 export const isHeld = (state: ChatState) => !state.busy && state.queue.length > 0
 
-/** What the user has asked for first, as a name for the chat. */
+/** What the user or the tool calls it, or else what the user has asked for first. */
 export function titleOf(state: ChatState | undefined): string | undefined {
+  const name = state?.name ?? state?.title
+  if (name) return name
   const said = state?.items.find((item) => item.kind === 'text' && item.role === 'user')
   if (said?.kind !== 'text') return
   const { text, files } = split(spoken(said.text))
@@ -373,6 +422,32 @@ export function reduce(before: ChatState, events: ChatEvent[], cut = false): Cha
       case 'suggested':
         state.suggested = event.text
         break
+      case 'usage':
+        state.usage = { used: event.used, size: event.size }
+        break
+      case 'todo':
+        state.todo = event.steps
+        break
+      case 'titled':
+        state.title = event.title
+        break
+      case 'anchor': {
+        const id = event.message ?? items.findLast((item) => item.id.startsWith(SENT))?.id
+        const { before, restore } = event
+        if (id) state.anchors = { ...state.anchors, [id]: { before, restore } }
+        break
+      }
+      case 'aside':
+        if (state.aside?.id === event.id) {
+          state.aside = { ...state.aside, text: event.text, error: event.error ?? undefined, done: true }
+        }
+        break
+      case 'picture':
+        put({ kind: 'picture', id: event.id, path: event.path })
+        break
+      case 'servers':
+        state.servers = event.servers
+        break
       case 'unsent':
         rest(false)
         takeBack()
@@ -391,6 +466,8 @@ export function reduce(before: ChatState, events: ChatEvent[], cut = false): Cha
         rest(false)
         state.asks = []
         state.ownTimers = []
+        state.servers = []
+        if (state.aside && !state.aside.done) state.aside = { ...state.aside, done: true }
         // They have ended with the tool.
         state.helpers = state.helpers.map((old) =>
           old.state === 'running'
@@ -417,6 +494,12 @@ type Entry = {
   mode?: string
   /** Only the text is left. What still comes from the tool does not count. */
   ended?: boolean
+  /** What it has begun with, as long as it has no conversation of its own. */
+  from?: From
+  /** Began here. `asked` waits for the title that the tool finds. */
+  naming?: 'new' | 'asked'
+  /** The tool does not know the name yet. */
+  unwritten?: boolean
 }
 
 /** What the user has chosen last in a chat with a tool. */
@@ -439,6 +522,12 @@ export type Memory = {
   timerSent?: (id: string, ok: boolean) => void
   /** Whether the message is still wanted. */
   hasTimer?: (id: string) => boolean
+  /** What the user calls a conversation. */
+  name?: (tool: Subscription, conversation: string) => string | undefined
+  /** An empty one takes the name back. */
+  keepName?: (tool: Subscription, conversation: string, name: string) => void
+  /** Whether a tool may find titles, which costs a little. */
+  autoTitle?: () => boolean
 }
 
 const isTimer = ({ text }: Queued) => timerIn(text) !== null
@@ -489,13 +578,14 @@ export class Chats {
   has = (key: string) => this.all.has(key) || this.leaving.has(key)
 
   /** Does nothing if it is open already. */
-  open(key: string, tool: Subscription, resume: string | null, mode?: string) {
+  open(key: string, tool: Subscription, resume: string | null, mode?: string, from?: From) {
     if (this.all.has(key)) return
     // An earlier conversation keeps its model and effort, but the tools forget its mode.
-    const wishes = resume === null ? wishesOf(this.memory.chosen(tool)) : []
-    const kept = mode ?? (resume === null ? undefined : this.memory.mode(resume))
+    const earlier = resume ?? from?.conversation ?? null
+    const wishes = earlier === null ? wishesOf(this.memory.chosen(tool)) : []
+    const kept = mode ?? (earlier === null ? undefined : this.memory.mode(earlier))
     wishes.push({ kind: 'mode', value: kept ?? 'auto' })
-    const chat = openChat(this.projectId, tool, resume, wishes, (events) => {
+    const chat = openChat(this.projectId, tool, earlier, from?.fork ?? null, wishes, (events) => {
       if (!this.isOpen(key, chat)) return
       // The turn can end in the same moment.
       const planning = this.state(key)?.planning ?? false
@@ -504,13 +594,26 @@ export class Chats {
         this.change(key, (state) => reduce(state, events))
         const now = this.state(key)
         if (now?.conversation !== before?.conversation) this.keepMode(key)
+        this.keepTitle(key, events)
         // The next model does not have it, but the turn could go on for hours.
         if (before && now && isPersistent(before) && !isPersistent(now) && now.busy && now.endless) this.interrupt(key)
         this.goOn(key)
       })
       this.note(key, events, planning)
+      this.tellRestored(key, events)
     })
-    this.all.set(key, { tool, chat, mode, state: { ...START, conversation: resume, ...this.unsent(key, tool, resume) } })
+    // Only Claude Code finds a title. A fork with another tool would have the same one as before.
+    const name = resume === null ? null : (this.memory.name?.(tool, resume) ?? null)
+    const titled = from?.title !== undefined && (tool === 'claude' && this.memory.autoTitle?.() ? { title: from.title } : { name: from.title })
+    this.all.set(key, {
+      tool,
+      chat,
+      // The new conversation does not know the mode of the other one.
+      mode: from && kept !== undefined ? kept : mode,
+      from,
+      naming: resume === null ? 'new' : undefined,
+      state: { ...START, conversation: resume, name, ...titled, ...this.unsent(key, tool, resume) },
+    })
     this.tell()
     chat.opened.catch((error) => this.fail(key, chat, error, true))
   }
@@ -543,6 +646,117 @@ export class Chats {
     const entry = this.all.get(key)
     const conversation = entry?.state.conversation
     if (conversation && entry.mode !== undefined) this.memory.keepMode(conversation, entry.mode)
+  }
+
+  /** Writes the name down once there is a conversation, and lets the tool find one if there is none. */
+  private keepTitle(key: string, events: ChatEvent[]) {
+    const entry = this.all.get(key)
+    if (!entry) return
+    const { tool, state, chat, naming } = entry
+    const { conversation, name, title } = state
+    if (conversation === null) return
+    if (name !== null && this.memory.name?.(tool, conversation) !== name) this.memory.keepName?.(tool, conversation, name)
+    if (name !== null && entry.unwritten && state.settings.length > 0) {
+      this.all.set(key, { ...entry, unwritten: false })
+      chat.act({ type: 'name', name }).catch(() => {})
+      return
+    }
+    if (naming === 'asked' && events.some(({ type }) => type === 'titled')) {
+      this.all.set(key, { ...entry, naming: undefined })
+      if (name === null && title) chat.act({ type: 'name', name: title }).catch(() => {})
+    }
+    if (naming !== 'new' || !events.some((event) => event.type === 'idle' && !event.error) || state.stopped) return
+    const said = state.items.findLast((item) => item.kind === 'text' && item.role === 'user')
+    // Those that Tandra has started have the title of their task.
+    const wanted = tool === 'claude' && state.author === 'user' && name === null && this.memory.autoTitle?.()
+    this.all.set(key, { ...entry, naming: wanted ? 'asked' : undefined })
+    if (wanted && said?.kind === 'text') {
+      chat.act({ type: 'title', about: split(said.text).text.slice(0, 2000) }).catch(() => {})
+    }
+  }
+
+  /** `name` is empty if the title of the tool should count again. */
+  rename(key: string, name: string) {
+    const entry = this.all.get(key)
+    if (!entry) return
+    const { tool, state } = entry
+    if (state.conversation !== null) this.memory.keepName?.(tool, state.conversation, name)
+    this.all.set(key, { ...entry, unwritten: name !== '' })
+    this.change(key, (state) => ({ ...state, name: name || null }))
+    this.keepTitle(key, [])
+  }
+
+  modeOf = (key: string) => this.all.get(key)?.mode
+
+  /** The conversation whose messages are shown, also in a fork that has none of its own yet. */
+  source(key: string): string | null {
+    const entry = this.all.get(key)
+    return entry?.state.conversation ?? entry?.from?.conversation ?? null
+  }
+
+  private act(key: string, act: Act) {
+    const entry = this.all.get(key)
+    return entry ? entry.chat.act(act) : Promise.resolve()
+  }
+
+  /** Who waits for the files to be back, or for their list. */
+  private restoring = new Map<string, (answer: Restored) => void>()
+
+  /** Brings the files back as they were before a message. `dry` only says which. */
+  restore(key: string, message: string, dry: boolean): Promise<Restored> {
+    return new Promise((resolve) => {
+      const fail = (error: unknown) => resolve({ files: [], done: false, error: String(error ?? '') })
+      this.restoring.get(key)?.({ files: [], done: false, error: '' })
+      this.restoring.set(key, resolve)
+      this.act(key, { type: 'restore', message, dry }).catch(fail)
+    })
+  }
+
+  private tellRestored(key: string, events: ChatEvent[]) {
+    const waits = this.restoring.get(key)
+    const answer = events.find((event) => event.type === 'restored')
+    const over = events.some(({ type }) => type === 'closed') || !this.all.has(key)
+    if (!waits || (!answer && !over)) return
+    this.restoring.delete(key)
+    waits(answer ?? { files: [], done: false, error: '' })
+  }
+
+  /** Asks something beside the work. Neither the turn nor the conversation knows of it. */
+  ask(key: string, question: string) {
+    const id = `aside-${++this.queued}`
+    this.change(key, (state) => ({
+      ...state,
+      draft: '',
+      files: [],
+      aside: { id, question, text: null, error: undefined, done: false },
+    }))
+    this.act(key, { type: 'aside', id, question }).catch((error) =>
+      this.change(key, (state) => (state.aside?.id === id ? { ...state, aside: { ...state.aside, error, done: true } } : state)),
+    )
+  }
+
+  closeAside(key: string) {
+    this.change(key, (state) => ({ ...state, aside: null }))
+  }
+
+  /** Lets a server with tools try again. */
+  connect(key: string, server: string) {
+    this.act(key, { type: 'connect', server }).catch((error) => this.report(key, error))
+  }
+
+  /** Makes room in the conversation, at the latest after this turn. */
+  compact(key: string) {
+    const state = this.state(key)
+    if (!state || state.closed) return
+    const text = '/compact'
+    if (!state.busy) return this.send(key, text, 'user', true)
+    if (state.queue.some((one) => one.text === text)) return
+    this.change(key, (state) => ({ ...state, queue: [...state.queue, { id: ++this.queued, text }] }))
+  }
+
+  /** Tells the user something that is no problem. */
+  hint(key: string, hint: string) {
+    this.change(key, (state) => ({ ...state, hint }))
   }
 
   private plan(key: string, plans: Plan[]) {
@@ -602,12 +816,13 @@ export class Chats {
     const entry = this.all.get(key)
     if (!entry) return
     this.close(key)
-    this.open(key, entry.tool, entry.state.conversation, entry.mode)
+    this.open(key, entry.tool, entry.state.conversation, entry.mode, entry.state.conversation === null ? entry.from : undefined)
     const { draft, files, undelivered, offer } = entry.state
     const queue = entry.state.queue.filter((one) => !isTimer(one))
     // The queue waits for a word of the user.
     const stopped = queue.length > 0
-    this.change(key, (state) => ({ ...state, draft, files, queue, stopped, undelivered, offer }))
+    const { name, title } = entry.state
+    this.change(key, (state) => ({ ...state, draft, files, queue, stopped, undelivered, offer, name, title }))
   }
 
   /** Sends what the user has written, or lets it wait for the end of the turn. */
@@ -617,6 +832,11 @@ export class Chats {
     const written = compose(state.draft, state.files)
     if (!written.trim()) return
     const command = commandIn(written)
+    if (command?.name === 'btw' && this.all.get(key)?.tool !== 'antigravity') {
+      if (command.rest) this.ask(key, command.rest)
+      else this.report(key, { code: 'aside_missing', detail: '' })
+      return
+    }
     const text = command?.name === 'schedule' && command.rest ? askToSchedule(command.rest) : written
     if (this.all.get(key)?.tool === 'codex' && this.steersGoal(key, state, text)) return
     if (!state.busy) return this.send(key, text)
@@ -797,6 +1017,7 @@ export class Chats {
       asking: false,
       stuck: false,
       offer: author === 'timer' ? state.offer : null,
+      hint: null,
       error: undefined,
       failure: undefined,
       items: [...state.items, { kind: 'text', id, role: 'user', text }],
@@ -892,6 +1113,7 @@ export class Chats {
     const entry = this.all.get(key)
     if (!entry) return Promise.resolve()
     this.all.delete(key)
+    this.tellRestored(key, [])
     this.loseTimers(key, entry.state)
     const left = this.leave(key, entry.chat)
     this.tell()

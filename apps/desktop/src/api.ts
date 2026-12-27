@@ -515,6 +515,22 @@ export type Plan = {
 /** One that a tool keeps itself, and that ends with the tool. */
 export type OwnTimer = { id: string; cron: string; message: string; once: boolean }
 
+/** How much of what the model can remember is in use, in tokens. */
+export type Usage = { used: number; size: number }
+/** One of the things that the agent wants to do. */
+export type Step = { text: string; state: 'pending' | 'active' | 'done' }
+/** One with tools for the agent that does not work. */
+export type Server = { name: string; state: 'failed' | 'needs_login'; error: string | null; can_connect: boolean }
+/** Begins with what was said in another conversation, up to a place that the tool names. `null` is all. */
+export type Fork = { upto: string | null }
+/** What the user wants beside the conversation. A tool ignores what it cannot do. */
+export type Act =
+  | { type: 'restore'; message: string; dry: boolean }
+  | { type: 'aside'; id: string; question: string }
+  | { type: 'name'; name: string }
+  | { type: 'title'; about: string }
+  | { type: 'connect'; server: string }
+
 export type ChatEvent =
   | { type: 'ready'; conversation: string | null; model: string | null }
   | ({ type: 'text'; append: boolean } & ChatText)
@@ -557,6 +573,18 @@ export type ChatEvent =
       can_stop: boolean
     }
   | { type: 'inside'; id: string; events: ChatEvent[] }
+  | ({ type: 'usage' } & Usage)
+  | { type: 'todo'; steps: Step[] }
+  | { type: 'titled'; title: string }
+  /** Where to begin again without a message. `message` is null for the one that was sent last. */
+  | { type: 'anchor'; message: string | null; before: string | null; restore: string | null }
+  | ({ type: 'restored'; message: string } & Restored)
+  | { type: 'aside'; id: string; text: string | null; error: string | null }
+  | { type: 'picture'; id: string; path: string }
+  | { type: 'servers'; servers: Server[] }
+
+/** The files that would change, or that have if it is `done`. */
+export type Restored = { files: string[]; done: boolean; error: string | null }
 
 export type GoalAction = 'pause' | 'resume' | 'clear'
 
@@ -576,6 +604,7 @@ export type Chat = {
   /** Asks for what a helper has done, which comes as events. */
   look(helper: string): Promise<void>
   stop(helper: string): Promise<void>
+  act(act: Act): Promise<void>
   /**
    * Resolves when the tool has ended. What was asked for before but waits for
    * the tool to open is not sent any more. After an error it can be tried again.
@@ -588,12 +617,14 @@ export function openChat(
   projectId: number,
   tool: Subscription,
   resume: string | null,
+  /** Leaves `resume` as it is, and goes on in a new conversation. */
+  fork: Fork | null,
   /** In the order in which they apply. */
   wishes: Wish[],
   onEvents: (events: ChatEvent[]) => void,
 ): Chat {
   const events = new Channel<ChatEvent[]>(onEvents)
-  const opened = invoke<number>('chat_open', { projectId, tool, resume, wishes, events })
+  const opened = invoke<number>('chat_open', { projectId, tool, resume, fork, wishes, events })
   let over = false
   let closing: Promise<void> | undefined
   const call = async (command: string, args = {}) => {
@@ -616,6 +647,7 @@ export function openChat(
     interrupt: () => call('chat_interrupt'),
     look: (helper) => call('chat_look', { helper }),
     stop: (helper) => call('chat_stop', { helper }),
+    act: (act) => call('chat_act', { act }),
     close() {
       over = true
       return (closing ??= end().catch((error) => {

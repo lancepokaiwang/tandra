@@ -28,6 +28,14 @@ export type Settings = {
   chatModes: Record<string, string>
   /** Whether agents may plan messages for later without asking. */
   selfSchedule: boolean
+  /** Whether Claude Code finds a title for each new conversation. */
+  autoTitle: boolean
+  /** The names that the user has given to conversations, by the tool and the id. The newest is last. */
+  names: Record<string, string>
+  /** When the user has put a conversation into the archive, in milliseconds. */
+  archived: Record<string, number>
+  /** The user has read that a fork works in the same folder. */
+  knowsForks: boolean
   /** Whether the system shows a message when a chat needs the user or is done. */
   notify: boolean
   sound: boolean
@@ -72,6 +80,10 @@ const DEFAULTS: Settings = {
   chatDefaults: {},
   chatModes: {},
   selfSchedule: false,
+  autoTitle: true,
+  names: {},
+  archived: {},
+  knowsForks: false,
   notify: true,
   sound: true,
   opener: 'vscode',
@@ -90,9 +102,9 @@ function readChosen(saved: unknown): Settings['chatDefaults'] {
   return all
 }
 
-function readModes(saved: unknown): Settings['chatModes'] {
+function readAll<T extends string | number>(saved: unknown, type: 'string' | 'number'): Record<string, T> {
   const all = Object.entries(saved ?? {})
-  return Object.fromEntries(all.filter((one): one is [string, string] => typeof one[1] === 'string'))
+  return Object.fromEntries(all.filter((one): one is [string, T] => typeof one[1] === type))
 }
 
 const MOST_MODES = 500
@@ -103,6 +115,27 @@ export function withMode(modes: Settings['chatModes'], conversation: string, mod
   const all = mode === 'auto' ? others : [...others, [conversation, mode] as const]
   return Object.fromEntries(all.slice(-MOST_MODES))
 }
+
+type Named = { tool: Subscription; id: string }
+const nameKey = ({ tool, id }: Named) => `${tool} ${id}`
+
+/** The most of each that are kept. */
+const MOST = 2000
+
+function withOne<T>(all: Record<string, T>, one: Named, value: T | undefined): Record<string, T> {
+  const others = Object.entries(all).filter(([key]) => key !== nameKey(one))
+  return Object.fromEntries((value === undefined ? others : [...others, [nameKey(one), value] as const]).slice(-MOST))
+}
+
+/** What the user calls a conversation. */
+export const nameIn = (names: Settings['names'], one: Named): string | undefined => names[nameKey(one)]
+/** Without a name, the title of the tool counts again. */
+export const withName = (names: Settings['names'], one: Named, name: string) => withOne(names, one, name || undefined)
+export const withArchived = (archived: Settings['archived'], one: Named, on: boolean) =>
+  withOne(archived, one, on ? Date.now() : undefined)
+/** One in which something has happened since is back. */
+export const isArchived = (archived: Settings['archived'], one: Named & { at: number }) =>
+  one.at <= (archived[nameKey(one)] ?? -Infinity)
 
 /** Each one exactly once, also those that a later version has added. */
 function readWidgets(saved: unknown): Widget[] {
@@ -144,8 +177,12 @@ function read(): Settings {
     conversationOrder: choose(saved.conversationOrder, ['time', 'tool'], DEFAULTS.conversationOrder),
     autoUpdate: choose(saved.autoUpdate, [true, false], DEFAULTS.autoUpdate),
     chatDefaults: readChosen(saved.chatDefaults),
-    chatModes: readModes(saved.chatModes),
+    chatModes: readAll(saved.chatModes, 'string'),
     selfSchedule: choose(saved.selfSchedule, [true, false], DEFAULTS.selfSchedule),
+    autoTitle: choose(saved.autoTitle, [true, false], DEFAULTS.autoTitle),
+    names: readAll(saved.names, 'string'),
+    archived: readAll(saved.archived, 'number'),
+    knowsForks: choose(saved.knowsForks, [true, false], DEFAULTS.knowsForks),
     notify: choose(saved.notify, [true, false], DEFAULTS.notify),
     sound: choose(saved.sound, [true, false], DEFAULTS.sound),
     opener: typeof saved.opener === 'string' ? saved.opener : DEFAULTS.opener,

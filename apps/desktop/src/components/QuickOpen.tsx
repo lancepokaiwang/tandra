@@ -3,6 +3,7 @@ import { type Conversation, listConversations, listFiles, listTasks, type Projec
 import { useLoaded } from '../hooks'
 import { useTexts } from '../i18n'
 import { rank, search } from '../mentions'
+import { nameIn, useSettings } from '../settings'
 import { Dialog } from './Dialogs'
 import { TOOLS } from './Editor'
 import { fileIcon, Icon, type IconName } from './Icon'
@@ -50,6 +51,7 @@ export function QuickOpen(props: {
   const t = useTexts()
   const { project, onTarget } = props
   const actions = useTaskActions()
+  const { names } = useSettings()
   const id = useId()
   const [query, setQuery] = useState('')
   const [chosen, setChosen] = useState(0)
@@ -62,7 +64,8 @@ export function QuickOpen(props: {
       listTasks(project.id).catch(() => []),
       listConversations(project.id).catch(() => []),
     ])
-    return { files, tasks, conversations: tools.flatMap((tool) => tool.conversations) }
+    const named = tools.flatMap((tool) => tool.conversations).map((c) => ({ ...c, title: nameIn(names, c) ?? c.title }))
+    return { files, tasks, conversations: named }
   })
   const wanted = query.trim().toLowerCase()
   const items = (): Item[] => {

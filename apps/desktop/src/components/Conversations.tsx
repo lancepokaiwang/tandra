@@ -4,7 +4,7 @@ import { type Conversation, copyText, type DispatchLink, listConversations, list
 import { useLoaded } from '../hooks'
 import { describeError, timeAgo, useTexts } from '../i18n'
 import { keyOf } from '../panes'
-import { type ConversationOrder, useSettings } from '../settings'
+import { type ConversationOrder, isArchived, nameIn, useSettings } from '../settings'
 import { buildTree, type Node } from '../tree'
 import { AgentState } from './Agents'
 import { Filter } from './Filter'
@@ -31,6 +31,16 @@ const within = (node: Node): (Node & { type: 'conversation' })[] => [
   ...node.children.flatMap(within),
   ...(node.type === 'conversation' ? [node] : []),
 ]
+
+/** One that stands alone, whoever has dispatched it. */
+const nodeOf = (c: Conversation): Node & { type: 'conversation' } => ({
+  type: 'conversation',
+  key: `${c.tool} ${c.id}`,
+  at: c.at,
+  conversation: c,
+  link: null,
+  children: [],
+})
 
 /** The keys from the top of the list down to a node. */
 function pathTo(nodes: Node[], key: string): string[] | undefined {
@@ -70,9 +80,14 @@ export function Conversations(props: {
   /** Asks first. They are deleted in this order. `kept` counts those of the group that only their own app can delete. */
   onDelete: (doomed: Doomed[], kept: number) => void
   onOrder: (order: ConversationOrder) => void
+  onRename: (conversation: Conversation) => void
+  onFork: (conversation: Conversation) => void
+  onArchive: (conversations: Conversation[], on: boolean) => void
 }) {
   const t = useTexts()
-  const { conversationOrder: order } = useSettings()
+  const { conversationOrder: order, names, archived } = useSettings()
+  const [archiveOpen, setArchiveOpen] = useState(false)
+  const titleOf = (c: Conversation) => nameIn(names, c) ?? c.title
   const openMenu = useMenu()
   const { value, error } = useLoaded(
     `${props.projectId}`,
@@ -91,7 +106,13 @@ export function Conversations(props: {
   useEffect(() => {
     if (!reveal || !value) return
     const path = pathTo(treeOf(value), `${reveal.tool} ${reveal.id}`)
-    if (path) {
+    const stored = readable(value).some((c) => isArchived(archived, c) && c.tool === reveal.tool && c.id === reveal.id)
+    if (stored) {
+      setWanted('')
+      setArchiveOpen(true)
+      setAsked({ key: `${reveal.tool} ${reveal.id}` })
+      props.onRevealed(true)
+    } else if (path) {
       setWanted('')
       setAsked({ key: path.at(-1)! })
       props.onUnfold(path.slice(0, -1))
@@ -105,11 +126,9 @@ export function Conversations(props: {
     row?.scrollIntoView({ block: 'nearest' })
     row?.focus()
   }, [asked])
-  const treeOf = ([tools, links]: NonNullable<typeof value>) =>
-    buildTree(
-      tools.flatMap((tool) => tool.conversations).filter((c) => !props.gone.includes(keyOf({ type: 'conversation', conversation: c }))),
-      links,
-    )
+  const readable = ([tools]: NonNullable<typeof value>) =>
+    tools.flatMap((tool) => tool.conversations).filter((c) => !props.gone.includes(keyOf({ type: 'conversation', conversation: c })))
+  const treeOf = (all: NonNullable<typeof value>) => buildTree(readable(all).filter((c) => !isArchived(archived, c)), all[1])
   if (error !== undefined) {
     return (
       <p role="alert" className="error">
@@ -119,10 +138,11 @@ export function Conversations(props: {
   }
   const [tools] = value ?? []
   const tree = value ? treeOf(value) : []
+  const stored = value ? readable(value).filter((c) => isArchived(archived, c)).sort((a, b) => b.at - a.at) : []
   const failed = tools?.filter((tool) => tool.error !== null) ?? []
   const canOpen = (c: Conversation) => props.exists || !c.resumable || props.isOpen(c)
   const nameOf = ({ conversation: c, link }: Node & { type: 'conversation' }) =>
-    link ? `${t.jobs[link.kind](link.task_id)} ${link.title}` : (c.title ?? t.untitled)
+    link && !nameIn(names, c) ? `${t.jobs[link.kind](link.task_id)} ${link.title}` : (titleOf(c) ?? t.untitled)
   const deleteGroup = (node: Node) => {
     const group = within(node)
     const doomed = group.filter(({ conversation: c }) => c.resumable)
@@ -144,14 +164,19 @@ export function Conversations(props: {
     openMenu(e, [
       { label: t.openChat, icon: 'chat', disabled: !canOpen(c), run: () => props.onOpen(c) },
       { label: t.resume, icon: c.tool, disabled: !c.resumable || !props.exists, run: () => props.onResume(c) },
-      { label: t.copyTitle, icon: 'copy', disabled: !c.title, run: () => copyText(c.title ?? '') },
+      { label: t.copyTitle, icon: 'copy', disabled: !titleOf(c), run: () => copyText(titleOf(c) ?? '') },
+      { label: t.renameChat, icon: 'edit', run: () => props.onRename(c) },
+      { label: t.forkChat, icon: 'branch', disabled: !c.resumable || !props.exists || (stateOf(c) ?? 'idle') !== 'idle', run: () => props.onFork(c) },
+      isArchived(archived, c)
+        ? { label: t.unarchive, icon: 'clear', run: () => props.onArchive([c], false) }
+        : { label: t.archive, icon: 'clear', run: () => props.onArchive(within(node).map((one) => one.conversation), true) },
       {
         label: t.copyResume,
         icon: 'code',
         disabled: !c.resumable,
         run: () => copyText(resumeCommand(c)),
       },
-      { label: t.deleteItem, icon: 'clear', disabled: !c.resumable, run: () => props.onDelete([{ conversation: c, name: c.title ?? t.untitled }], 0) },
+      { label: t.deleteItem, icon: 'clear', disabled: !c.resumable, run: () => props.onDelete([{ conversation: c, name: titleOf(c) ?? t.untitled }], 0) },
       ...(node.children.length > 0 ? [deleteGroup(node)] : []),
     ])
   }
@@ -163,7 +188,7 @@ export function Conversations(props: {
     )
   const query = wanted.trim().toLowerCase()
   const found = query
-    ? tree.flatMap(within).filter((node) => `${nameOf(node)} ${node.conversation.title ?? ''}`.toLowerCase().includes(query))
+    ? [...tree.flatMap(within), ...stored.map(nodeOf)].filter((node) => `${nameOf(node)} ${node.conversation.title ?? ''}`.toLowerCase().includes(query))
     : []
   const away = lit && props.agents.find((a) => `${a.tool} ${a.id}` === lit && a.state !== 'idle' && !a.chat)
   const row = (node: Node, depth = 0) => {
@@ -173,7 +198,7 @@ export function Conversations(props: {
     const label =
       node.type === 'task'
         ? `#${node.id} ${node.title}`
-        : t.chatsFrom(node.link?.title ?? node.conversation.title ?? t.untitled)
+        : t.chatsFrom(nameIn(names, node.conversation) ?? node.link?.title ?? node.conversation.title ?? t.untitled)
     const fold = { 'aria-expanded': open, onClick: () => props.onFold(node.key) }
     const arrow = (
       <span className="arrow">
@@ -214,7 +239,7 @@ export function Conversations(props: {
       <button
         className={lit === `${c.tool} ${c.id}` ? 'row lit' : 'row'}
         data-conversation={`${c.tool} ${c.id}`}
-        title={c.title ?? t.untitled}
+        title={titleOf(c) ?? t.untitled}
         aria-current={current ? 'true' : undefined}
         disabled={!canOpen(c)}
         onClick={() => {
@@ -227,14 +252,14 @@ export function Conversations(props: {
         </span>
         {/* Its own title is what Tandra has told the agent. */}
         {link && <span className="job">{t.jobs[link.kind](link.task_id)}</span>}
-        <span className="name">{link?.title ?? c.title ?? t.untitled}</span>
+        <span className="name">{nameIn(names, c) ?? link?.title ?? c.title ?? t.untitled}</span>
         {state && state !== 'idle' ? <AgentState state={state} /> : <small>{timeAgo(c.at, t)}</small>}
       </button>
     )
   }
   return (
     <div className="conversations" ref={list}>
-      {tree.length > 0 && <Filter label={t.filterConversations} value={wanted} onChange={setWanted} />}
+      {tree.length + stored.length > 0 && <Filter label={t.filterConversations} value={wanted} onChange={setWanted} />}
       {away && (
         <p role="status" className="hint">
           {t.answerThere(t.programs[away.tool])}
@@ -245,7 +270,7 @@ export function Conversations(props: {
           {t.historyFailed(t.programs[tool], error ?? '')}
         </p>
       ))}
-      {value && tree.length === 0 && failed.length === 0 && (
+      {value && tree.length + stored.length === 0 && failed.length === 0 && (
         <p className="hint">{t.noConversations}</p>
       )}
       {tree.length > 0 && !query && (
@@ -282,6 +307,25 @@ export function Conversations(props: {
             </section>
           )
         })
+      )}
+      {!query && stored.length > 0 && (
+        <section className="task-group archive">
+          <button className="row folder" aria-expanded={archiveOpen} onClick={() => setArchiveOpen(!archiveOpen)}>
+            <span className="arrow">
+              <Icon name="chevron" size={12} />
+            </span>
+            <span className="name">{t.archived(stored.length)}</span>
+          </button>
+          {archiveOpen && (
+            <ul aria-label={t.archived(stored.length)}>
+              {stored.map((c) => (
+                <li key={`${c.tool} ${c.id}`} onContextMenu={(e) => menu(e, nodeOf(c))}>
+                  {conversation(c, null, false)}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       )}
     </div>
   )

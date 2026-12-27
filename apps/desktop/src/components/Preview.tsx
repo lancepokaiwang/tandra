@@ -1,4 +1,4 @@
-import { memo, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Fragment, memo, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import {
   type FileChange,
@@ -11,13 +11,15 @@ import {
   readPicture,
 } from '../api'
 import { isPicture } from '../attachments'
-import { parseDiff } from '../diff'
+import { type Comment, useComments } from '../comments'
+import { type DiffLine, parseDiff } from '../diff'
 import type { Drafts } from '../drafts'
 import { useLoaded } from '../hooks'
 import { highlight } from '../highlight'
 import { describeError, useTexts } from '../i18n'
 import { insideProject, isExternal, localPath, renderMarkdown, resolveLink } from '../markdown'
 import { CopyButton } from './CopyButton'
+import { CommentForm, CommentsBar, CommentText } from './DiffComments'
 import { fileIcon, Icon } from './Icon'
 import { TextEditor } from './TextEditor'
 
@@ -26,6 +28,9 @@ const MAX_DIFF_LINES = 5000
 
 /** Files that look different from their text. */
 const RENDERED = /\.(md|markdown|svg)$/i
+
+/** An answer can link to a whole folder of them. */
+const MOST_PICTURES = 8
 
 type Loaded = { preview: Preview; at: number }
 
@@ -205,7 +210,8 @@ function TextDiff(props: {
       error={error}
       waiting={props.missing && !value}
     >
-      {value && <DiffContent text={value.text} truncated={value.truncated} />}
+      {value && <DiffContent path={path} text={value.text} truncated={value.truncated} />}
+      {value && <CommentsBar missing={props.missing} />}
     </Frame>
   )
 }
@@ -382,6 +388,38 @@ const Markdown = memo((props: MarkdownProps) => {
       )
     }
   }, [projectId, missing, path, root, html])
+  /** An answer only names the pictures of the project, so they are shown below. */
+  const [linked, setLinked] = useState<{ source: string; url: string }[]>([])
+  const known = useRef(new Map<string, string>())
+  useEffect(() => {
+    if (missing || root === undefined) return
+    const links = [...element.current!.querySelectorAll('a[href]')].map((link) => insideProject(root, link.getAttribute('href')!))
+    const wanted = [...new Set(links)].filter((link) => !isExternal(link) && outside(root, link) === null && isPicture(link)).slice(0, MOST_PICTURES)
+    let over = false
+    const show = () => {
+      const all = wanted.flatMap((source) => {
+        const url = known.current.get(source)
+        return url === undefined ? [] : [{ source, url }]
+      })
+      if (!over) setLinked((old) => (old.length + all.length === 0 ? old : all))
+    }
+    show()
+    for (const source of wanted) {
+      if (known.current.has(source)) continue
+      readFile(projectId, resolveLink(path, source)).then(
+        (file) => {
+          if (file.kind !== 'image') return
+          known.current.set(source, file.data_url)
+          show()
+        },
+        // The link stays.
+        () => {},
+      )
+    }
+    return () => {
+      over = true
+    }
+  }, [projectId, missing, path, root, html])
   /** The corners of the code. They are new ones whenever the text has changed. */
   const [corners, setCorners] = useState<Element[]>([])
   useLayoutEffect(() => {
@@ -393,6 +431,11 @@ const Markdown = memo((props: MarkdownProps) => {
   return (
     <>
       <div ref={element} dangerouslySetInnerHTML={html} />
+      {linked.map(({ source, url }) => (
+        <a key={source} href={source} className="made">
+          <img src={url} alt={decodeURI(source)} />
+        </a>
+      ))}
       {corners.map((corner, i) =>
         createPortal(
           <CopyButton
@@ -421,26 +464,70 @@ const TextContent = memo(({ text, path }: { text: string; path: string }) => {
   )
 })
 
-const DiffContent = memo(({ text, truncated }: { text: string; truncated: boolean }) => {
+const NO_COMMENTS: Comment[] = []
+
+const DiffContent = memo(({ path, text, truncated }: { path: string; text: string; truncated: boolean }) => {
   const t = useTexts()
+  const shared = useComments()
+  const all = useSyncExternalStore(shared?.comments.subscribe ?? (() => () => {}), shared?.comments.all ?? (() => NO_COMMENTS))
+  const ours = all.filter((one) => one.path === path)
+  /** The line on which the user writes now. */
+  const [writing, setWriting] = useState<string>()
   const lines = useMemo(() => {
     const all = parseDiff(text)
     // The file names are already in the title.
     return all.filter((l) => l.kind !== 'meta' || !/^(diff|index|---|\+\+\+) /.test(l.text))
   }, [text])
   if (lines.length === 0) return <p className="hint">{t.noChanges}</p>
+  const placeOf = (line: DiffLine) => (line.newNo !== undefined ? `${line.newNo}` : line.oldNo !== undefined ? `-${line.oldNo}` : undefined)
+  const on = (line: DiffLine) =>
+    ours.filter((one) => `${one.old ? '-' : ''}${one.line}` === placeOf(line) && one.code === line.text)
+  const found = new Set(ours.length > 0 ? lines.slice(0, MAX_DIFF_LINES).flatMap(on) : [])
+  const number = (line: DiffLine, no: number | undefined, own: boolean) => {
+    if (no === undefined || !own || !shared) return no
+    const label = line.newNo === undefined ? t.commentOnOld(no) : t.commentOn(no)
+    return (
+      <button aria-label={label} title={label} onClick={() => setWriting(placeOf(line))}>
+        {no}
+      </button>
+    )
+  }
   return (
     <>
+      {ours.filter((one) => !found.has(one)).map((one) => <CommentText key={one.id} comment={one} moved />)}
       {(truncated || lines.length > MAX_DIFF_LINES) && <p className="notice">{t.truncated}</p>}
       <div className="code" tabIndex={0}>
         <table>
           <tbody>
             {lines.slice(0, MAX_DIFF_LINES).map((line, i) => (
-              <tr key={i} className={line.kind}>
-                <td>{line.oldNo}</td>
-                <td>{line.newNo}</td>
-                <td>{line.text}</td>
-              </tr>
+              <Fragment key={i}>
+                <tr className={line.kind}>
+                  <td>{number(line, line.oldNo, line.newNo === undefined)}</td>
+                  <td>{number(line, line.newNo, true)}</td>
+                  <td>{line.text}</td>
+                </tr>
+                {(found.size > 0 ? on(line) : []).map((one) => (
+                  <tr key={one.id} className="commented">
+                    <td colSpan={3}>
+                      <CommentText comment={one} />
+                    </td>
+                  </tr>
+                ))}
+                {writing !== undefined && placeOf(line) === writing && (
+                  <tr className="commented">
+                    <td colSpan={3}>
+                      <CommentForm
+                        onClose={() => setWriting(undefined)}
+                        onAdd={(text) => {
+                          const old = line.newNo === undefined
+                          shared!.comments.add({ path, line: (old ? line.oldNo : line.newNo)!, old, code: line.text, text })
+                          setWriting(undefined)
+                        }}
+                      />
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
             ))}
           </tbody>
         </table>

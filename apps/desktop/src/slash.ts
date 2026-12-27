@@ -2,7 +2,7 @@ import type { Command } from './api'
 import { rank } from './mentions'
 
 /** What all tools have, or most of them. */
-const FIRST = ['goal', 'persistent', 'compact', 'plan', 'review', 'code-review', 'schedule']
+const FIRST = ['goal', 'persistent', 'compact', 'plan', 'review', 'code-review', 'btw', 'schedule']
 
 /** Of Tandra, and for all tools. Some have another one of this name, for the cloud. */
 const SCHEDULE: Command = { name: 'schedule', description: null, hint: null, skill: false }

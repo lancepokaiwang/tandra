@@ -134,6 +134,25 @@ export function RenameDialog(props: { project: Project; onRename: (name: string)
   )
 }
 
+/** An empty name gives the title of the tool back. */
+export function RenameChatDialog(props: { name: string; onRename: (name: string) => unknown; onClose: Close }) {
+  const t = useTexts()
+  const [name, setName] = useState(props.name)
+  return (
+    <Dialog form title={t.renameChatTitle} onClose={props.onClose}>
+      {(close) => (
+        <Form close={close} act={t.save} ready onSubmit={() => props.onRename(name.trim())}>
+          <label className="field">
+            {t.chatName}
+            <input autoFocus maxLength={200} value={name} onFocus={(e) => e.target.select()} onChange={(e) => setName(e.target.value)} />
+            <small>{t.renameChatHint}</small>
+          </label>
+        </Form>
+      )}
+    </Dialog>
+  )
+}
+
 export const AGENTS: Agent[] = ['claude-code', 'codex', 'antigravity']
 export const STATUSES: Task['status'][] = ['todo', 'in_progress', 'waiting', 'done']
 

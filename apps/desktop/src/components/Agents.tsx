@@ -2,6 +2,7 @@ import type { Now } from '../agents'
 import { listConversations, type Project } from '../api'
 import { useLoaded } from '../hooks'
 import { timeAgo, useTexts } from '../i18n'
+import { nameIn, useSettings } from '../settings'
 import { Icon } from './Icon'
 
 /** Titles change rarely, and three tools are asked for them. */
@@ -20,6 +21,7 @@ export function AgentsPanel(props: {
   onOpen: (agent: Now) => void
 }) {
   const t = useTexts()
+  const { names } = useSettings()
   const ids = [...new Set(props.agents.filter((a) => a.id).map((a) => a.project_id))]
     .filter((id) => props.projects.some((p) => p.id === id && p.exists))
     .sort((a, b) => a - b)
@@ -38,7 +40,10 @@ export function AgentsPanel(props: {
             <Row
               agent={agent}
               project={props.projects.find((p) => p.id === agent.project_id)}
-              title={value?.find((c) => c.tool === agent.tool && c.id === agent.id)?.title}
+              title={
+                (agent.id && nameIn(names, { tool: agent.tool, id: agent.id })) ||
+                value?.find((c) => c.tool === agent.tool && c.id === agent.id)?.title
+              }
               onOpen={props.onOpen}
             />
           </li>
