@@ -154,7 +154,12 @@ impl Terminals {
         }
         let args = cloud_args(job)?;
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.start(cloud_command(&args, root)?, false, root, (cols, rows), on_event)
+        // Only a text needs more care than the script of npm gives it.
+        let command = match job {
+            CloudJob::Send { .. } => cloud_command(&args, root)?,
+            _ => command(Program::Claude, &args, root)?,
+        };
+        self.start(command, false, root, (cols, rows), on_event)
     }
 
     fn start(
@@ -422,7 +427,7 @@ fn without_script(file: std::path::PathBuf) -> Result<std::path::PathBuf> {
     if real.is_file() {
         return Ok(real);
     }
-    Err(Error::Terminal("this installation of `claude` is too old, please update it".into()))
+    Err(Error::Terminal("`claude.exe` was not found beside this script, please install Claude Code in the official way".into()))
 }
 
 /// Like [`cli_command`], for a tool that runs without a terminal.

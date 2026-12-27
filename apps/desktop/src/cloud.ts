@@ -18,22 +18,35 @@ export function cloudId(text: string): string | undefined {
 
 export const cloudLink = (id: string) => `${CLOUD_CHATS}/${id}`
 
+/** What the user would read: without colours, and with the target of links. */
+const plain = (output: string) =>
+  output
+    .replace(/\x1b\[\d*C/g, ' ')
+    .replace(/\x1b\[[0-?]*[ -/]*m/g, '')
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '\n')
+    .replace(/\x1b\]|\x1b\\|\x07/g, ' ')
+
 /** Reads the output of the terminal, and answers with the new chat as soon as it is there. */
-export function sessionFinder(text: string): (bytes: Uint8Array) => string | undefined {
+export function sessionFinder(text: string, cols = 80): (bytes: Uint8Array) => string | undefined {
   const decoder = new TextDecoder()
-  const mentioned = new Set(text.match(/(?:session|cse)_[\w-]+/g))
+  const mentioned = text.match(/(?:session|cse)_[\w-]+/g) ?? []
   let rest = ''
   let found: string | undefined
   return (bytes) => {
     rest += decoder.decode(bytes, { stream: true })
+    const shown = plain(rest)
     // The character after it shows that it is complete.
-    const shown = rest.matchAll(/(?:claude\.ai\/code\/|--teleport )((?:session|cse)_[\w-]+)(?=[^\w-])/g)
-    for (const [, id] of shown) {
-      if (mentioned.has(id!)) continue
-      // The end of a line can have cut the first one.
-      if (!found || id!.startsWith(found)) found = id
+    for (const match of shown.matchAll(/(?:claude\.ai\/code\/|--teleport\s+)((?:session|cse)_[\w-]+)(?=[^\w-])/g)) {
+      const id = match[1]!
+      // The title can show the words of the user, and only a part of them.
+      if (mentioned.some((one) => one.startsWith(id))) continue
+      const end = match.index + match[0].length
+      const start = Math.max(shown.lastIndexOf('\n', end - 1), shown.lastIndexOf('\r', end - 1)) + 1
+      // A full line can have cut it.
+      if (/[\r\n]/.test(shown[end]!) && end - start + 4 >= cols) continue
+      if (!found || id.startsWith(found)) found = id
     }
-    rest = rest.slice(-400)
+    rest = rest.slice(-2000)
     return found
   }
 }
@@ -46,6 +59,8 @@ export type Sent = {
   at: string
   /** Unknown until the terminal has shown it. */
   session?: string
+  /** The program ended with an error before that. */
+  failed?: boolean
 }
 
 const keyFor = (project: number) => `tandra.cloud.${project}`
@@ -85,7 +100,11 @@ export class SentToCloud {
   }
 
   found(id: number, session: string) {
-    this.keep(this.list.map((one) => (one.id === id ? { ...one, session } : one)))
+    this.keep(this.list.map((one) => (one.id === id ? { ...one, session, failed: undefined } : one)))
+  }
+
+  failed(id: number) {
+    this.keep(this.list.map((one) => (one.id === id && !one.session ? { ...one, failed: true } : one)))
   }
 
   remove(id: number) {

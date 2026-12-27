@@ -21,6 +21,8 @@ export type CloudRequest = {
   repo: string
   /** Gets the id of the new chat when the terminal shows it. */
   onSession: (id: string) => void
+  /** The program did not start, or ended with an error before that. */
+  onFail: () => void
 }
 
 type Tab = { key: number; program: Program; resume?: string; cloud?: CloudRequest; ended: boolean; blocked?: boolean }
@@ -317,21 +319,36 @@ export function Terminals(props: {
 /** Looks for the new chat in what the terminal shows. */
 function openInCloud(
   projectId: number,
-  { job, repo, onSession }: CloudRequest,
+  { job, repo, onSession, onFail }: CloudRequest,
   size: Size,
   onOutput: (bytes: Uint8Array) => void,
   onExit: (code: number | null) => void,
 ): Terminal {
-  const find = job.act === 'send' ? sessionFinder(job.text) : undefined
+  const find = job.act === 'send' ? sessionFinder(job.text, size.cols) : undefined
   let known: string | undefined
+  let closed = false
   const look = (bytes: Uint8Array) => {
     onOutput(bytes)
     const session = find?.(bytes)
-    if (!session || session === known) return
+    if (closed || !session || session === known) return
     known = session
     onSession(session)
   }
-  return openCloud(projectId, repo, job, size, look, onExit)
+  const fail = () => {
+    if (!closed && !known) onFail()
+  }
+  const terminal = openCloud(projectId, repo, job, size, look, (code) => {
+    if (code !== 0) fail()
+    onExit(code)
+  })
+  terminal.opened.catch(fail)
+  return {
+    ...terminal,
+    close() {
+      closed = true
+      terminal.close()
+    },
+  }
 }
 
 type Size = { cols: number; rows: number }

@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { openLink, type Repository } from '../api'
 import { CLOUD_CHATS, CLOUD_TEXT, type CloudJob, cloudId, cloudLink, CODEX_CLOUD, type Sent, type SentToCloud } from '../cloud'
 import { describeError, timeAgo, useTexts } from '../i18n'
@@ -9,26 +9,41 @@ import { Icon } from './Icon'
 export function CloudDialog(props: {
   /** Not there while they are read. */
   repositories: Repository[] | undefined
+  /** Why they could not be read. */
+  error: unknown
+  /** The work that is not sent yet. It stays when the dialog is closed. */
+  text: string
+  onText: (text: string) => void
   sent: SentToCloud
   onRun: (job: CloudJob, repo: string) => void
   onClose: () => void
 }) {
   const t = useTexts()
-  const { repositories, sent } = props
+  const { repositories, sent, text } = props
   const [chosen, setChosen] = useState<string>()
   const [link, setLink] = useState('')
-  const [text, setText] = useState('')
-  const [sure, setSure] = useState(false)
+  /** The repository that the user has to confirm. It must not change meanwhile. */
+  const [sure, setSure] = useState<string>()
   const [error, setError] = useState<unknown>()
   const list = useSyncExternalStore(sent.subscribe, sent.all)
   const repo = repositories?.find(({ path }) => path === chosen) ?? repositories?.[0]
   const id = cloudId(link)
   const work = text.trim()
+  const long = work.length > CLOUD_TEXT
+  const target = repositories?.find(({ path }) => path === sure)
+  const field = useRef<HTMLTextAreaElement>(null)
+  const asked = target !== undefined
+  const before = useRef(asked)
+  // The button that had the focus is gone.
+  useEffect(() => {
+    if (before.current && !asked) field.current?.focus()
+    before.current = asked
+  }, [asked])
   const open = (url: string) => openLink(url).catch(setError)
   const nameOf = ({ path }: Repository) => path || t.cloudWholeProject
 
   return (
-    <Dialog form title={sure ? t.cloudSureTitle : t.cloudTitle} onClose={props.onClose}>
+    <Dialog form title={target ? t.cloudSureTitle : t.cloudTitle} onClose={props.onClose}>
       {(close) => {
         const run = (job: CloudJob, where = repo!.path) => {
           props.onRun(job, where)
@@ -43,10 +58,22 @@ export function CloudDialog(props: {
                 <small>
                   {timeAgo(one.at, t)}
                   {one.repo && ` · ${one.repo}`}
-                  {!session && ` · ${t.cloudNoLink}`}
+                  {!session && ` · ${one.failed ? t.cloudFailed : t.cloudNoLink}`}
                 </small>
               </div>
-              <button onClick={() => open(session ? cloudLink(session) : CLOUD_CHATS)}>{t.openWeb}</button>
+              {!one.failed && <button onClick={() => open(session ? cloudLink(session) : CLOUD_CHATS)}>{t.openWeb}</button>}
+              {!session && (
+                <button
+                  // Nothing that is written gets lost.
+                  disabled={!!work && work !== one.text}
+                  onClick={() => {
+                    props.onText(one.text)
+                    field.current?.focus()
+                  }}
+                >
+                  {t.cloudAgain}
+                </button>
+              )}
               {session && (
                 <button
                   disabled={!repositories?.some(({ path }) => path === one.repo)}
@@ -55,25 +82,28 @@ export function CloudDialog(props: {
                   {t.cloudTakeBack}
                 </button>
               )}
-              <button className="ghost" aria-label={t.cloudForget(one.text)} title={t.cloudForgetHint} onClick={() => sent.remove(one.id)}>
+              <button className="ghost" aria-label={t.cloudForget(one.text)} title={t.cloudForgetHint} onClick={() => {
+                  sent.remove(one.id)
+                  field.current?.focus()
+                }}>
                 <Icon name="close" size={13} />
               </button>
             </li>
           )
         }
-        if (sure && repo) {
+        if (target) {
           return (
             <div className="cloud">
               <p className="cloud-text" tabIndex={0}>{work}</p>
-              <p>{t.cloudFrom(nameOf(repo), repo.branch, repo.changes.length)}</p>
+              <p>{t.cloudFrom(nameOf(target), target.branch, target.changes.length)}</p>
               {t.cloudSure.map((line) => (
                 <p key={line}>{line}</p>
               ))}
               <footer>
-                <button autoFocus onClick={() => setSure(false)}>
+                <button autoFocus onClick={() => setSure(undefined)}>
                   {t.cloudBack}
                 </button>
-                <button className="primary" onClick={() => run({ act: 'send', text: work })}>
+                <button className="primary" onClick={() => run({ act: 'send', text: work }, target.path)}>
                   {t.cloudSendNow}
                 </button>
               </footer>
@@ -83,6 +113,12 @@ export function CloudDialog(props: {
         return (
           <div className="cloud">
             <p className="hint">{t.cloudHint}</p>
+            {props.error !== undefined && (
+              <p role="alert" className="error">
+                {describeError(props.error, t)}
+              </p>
+            )}
+            {sure !== undefined && <p role="alert">{t.cloudRepoGone}</p>}
             {repositories?.length === 0 && <p role="status">{t.cloudNoGit}</p>}
             {repositories && repositories.length > 1 && (
               <label className="field">
@@ -120,10 +156,16 @@ export function CloudDialog(props: {
               <h3>{t.cloudSend}</h3>
               <label className="field">
                 {t.cloudWork}
-                <textarea rows={3} maxLength={CLOUD_TEXT} value={text} onChange={(e) => setText(e.target.value)} />
+                <textarea ref={field} rows={3} value={text} onChange={(e) => props.onText(e.target.value)} />
               </label>
               {cloudId(work) && <small role="status">{t.cloudOnlyLink}</small>}
-              <button disabled={!work || !!cloudId(work) || !repo} onClick={() => setSure(true)}>
+              {long && <small role="status">{t.cloudTooLong(CLOUD_TEXT.toLocaleString(t.locale))}</small>}
+              {repo?.error && (
+                <p role="status" className="error">
+                  {t.errors.git(repo.error)}
+                </p>
+              )}
+              <button disabled={!work || long || !!cloudId(work) || !repo || !!repo.error} onClick={() => setSure(repo!.path)}>
                 {t.cloudNext}
               </button>
             </section>

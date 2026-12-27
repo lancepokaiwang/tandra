@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, test } from 'vitest'
 import { App } from './App'
@@ -32,9 +32,9 @@ test('the new chat is found in what the terminal shows, also in parts and with c
   expect(find(bytes('KLMNOPQRSTUVWXYZ\x1b[0m?m=0\r\n'))).toBe(ID)
 })
 
-test('an id that was cut at the end of a line is completed by a later one', () => {
-  const find = sessionFinder('Fix it')
-  expect(find(bytes('https://claude.ai/code/session_01HJ\r\nKLMN'))).toBe('session_01HJ')
+test('an id that was cut at the end of a line waits for a complete one', () => {
+  const find = sessionFinder('Fix it', 70)
+  expect(find(bytes(`${'x'.repeat(29)}View: https://claude.ai/code/session_01HJ\r\nKLMN`))).toBeUndefined()
   expect(find(bytes(`\r\nResume with: claude --teleport ${ID}\r\n`))).toBe(ID)
   // Another one that is only mentioned later does not take its place.
   expect(find(bytes('claude --teleport session_other \r\n'))).toBe(ID)
@@ -44,6 +44,19 @@ test('a link in the words of the user is not the new chat', () => {
   const find = sessionFinder('Go on with https://claude.ai/code/session_old')
   expect(find(bytes('Created: Go on with https://claude.ai/code/session_old\r\n'))).toBeUndefined()
   expect(find(bytes(`View: https://claude.ai/code/${ID}\r\n`))).toBe(ID)
+})
+
+test('a link of the user that is shown only in part is not the new chat either', () => {
+  for (const cut of ['session_01OLD…\r\n', 'session_01OLD\r\nOLD now\r\n', 'session_01OLD... ']) {
+    const find = sessionFinder('Go on with https://claude.ai/code/session_01OLDOLDOLD now')
+    expect(find(bytes(`Created: Go on with https://claude.ai/code/${cut}`))).toBeUndefined()
+    expect(find(bytes(`View: https://claude.ai/code/${ID}?m=0\r\n`))).toBe(ID)
+  }
+})
+
+test('colours, moves of the cursor and links of the terminal do not hide the new chat', () => {
+  for (const shown of [`https://claude.ai/code/\x1b[1m${ID}\x1b[0m `, `claude --teleport\x1b[1C${ID}\x1b[2K`, `\x1b]8;;https://claude.ai/code/${ID}\x07here\x1b]8;;\x07`])
+    expect(sessionFinder('Fix it')(bytes(shown))).toBe(ID)
 })
 
 test('what was sent is kept for each project until it is removed', () => {
@@ -116,6 +129,7 @@ test('work goes to the cloud only after a second look, and stays in the list', a
   // Going back loses nothing.
   await userEvent.click(sure.getByRole('button', { name: '返回' }))
   expect((screen.getByLabelText('要做的事') as HTMLTextAreaElement).value).toBe(' Fix it ')
+  expect(document.activeElement).toBe(screen.getByLabelText('要做的事'))
   await click('下一步')
   await click('送出')
   await waitFor(() => expect(started()).toEqual([{ projectId: 1, repo: '', job: { act: 'send', text: 'Fix it' } }]))
@@ -133,6 +147,66 @@ test('work goes to the cloud only after a second look, and stays in the list', a
   await click('雲端…')
   await userEvent.click(entry().getByRole('button', { name: /移除/ }))
   expect(screen.queryByRole('list', { name: '從這裡送出的' })).toBeNull()
+})
+
+const send = async () => {
+  const dialog = await openCloud()
+  await userEvent.type(dialog.getByLabelText('要做的事'), 'Fix it')
+  await click('下一步')
+  await click('送出')
+}
+
+test('work that did not start says so, and its text can be used again', async () => {
+  backend.answers.terminal_cloud = () => {
+    throw { code: 'terminal', detail: 'not found' }
+  }
+  await send()
+  await click('雲端…')
+  const entry = within(await screen.findByRole('list', { name: '從這裡送出的' }))
+  expect(await entry.findByText(/可能沒有送出/)).toBeTruthy()
+  await userEvent.click(entry.getByRole('button', { name: '再用一次' }))
+  expect((screen.getByLabelText('要做的事') as HTMLTextAreaElement).value).toBe('Fix it')
+})
+
+test('a program that ends with an error before the chat is there may not have sent it', async () => {
+  await send()
+  await waitFor(() => expect(started()).toHaveLength(1))
+  const events = backend.sent('terminal_cloud')[0]!.events as { onmessage: (event: object) => void }
+  act(() => events.onmessage({ exit: 1 }))
+  await click('雲端…')
+  expect(await screen.findByText(/可能沒有送出/)).toBeTruthy()
+})
+
+test('what was written is still there after the dialog was closed', async () => {
+  const dialog = await openCloud()
+  await userEvent.type(dialog.getByLabelText('要做的事'), 'Fix it')
+  await userEvent.click(dialog.getByRole('button', { name: '關閉' }))
+  await click('雲端…')
+  expect((screen.getByLabelText('要做的事') as HTMLTextAreaElement).value).toBe('Fix it')
+})
+
+test('a text that is too long is not cut', async () => {
+  const dialog = await openCloud()
+  fireEvent.change(dialog.getByLabelText('要做的事'), { target: { value: 'x'.repeat(8001) } })
+  expect(dialog.getByText(/最多 8,?000 字/)).toBeTruthy()
+  expect((dialog.getByRole('button', { name: '下一步' }) as HTMLButtonElement).disabled).toBe(true)
+})
+
+test('a repository that git cannot read is not sent, and says why', async () => {
+  backend.answers.project_changes = () => [{ ...repo(''), branch: null, error: 'dubious ownership' }]
+  const dialog = await openCloud()
+  await userEvent.type(dialog.getByLabelText('要做的事'), 'Fix it')
+  expect(dialog.getByText(/dubious ownership/)).toBeTruthy()
+  expect((dialog.getByRole('button', { name: '下一步' }) as HTMLButtonElement).disabled).toBe(true)
+})
+
+test('repositories that cannot be read are not the same as none', async () => {
+  backend.answers.project_changes = () => {
+    throw { code: 'git', detail: 'broken' }
+  }
+  const dialog = await openCloud()
+  expect(dialog.getByRole('alert').textContent).toContain('broken')
+  expect(dialog.queryByText(/需要 git 儲存庫/)).toBeNull()
 })
 
 test('a link alone is not work for the cloud', async () => {

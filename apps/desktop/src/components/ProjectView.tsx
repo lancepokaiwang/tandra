@@ -155,6 +155,8 @@ export function ProjectView(props: {
     latest.current.onSettings(({ names }) => ({ names: withName(names, one, name) }))
   const [sent] = useState(() => new SentToCloud(project.id))
   const [cloudOpen, setCloudOpen] = useState(false)
+  /** Work for the cloud that is not sent yet. */
+  const [cloudText, setCloudText] = useState('')
   const [cloud, setCloud] = useState<CloudRequest>()
   const [comments] = useState(() => new Comments(project.id))
   /** The conversation that the user wants to call something else. */
@@ -1033,10 +1035,19 @@ export function ProjectView(props: {
       {cloudOpen && (
         <CloudDialog
           repositories={git}
+          error={status.error}
           sent={sent}
+          text={cloudText}
+          onText={setCloudText}
           onRun={(job, repo) => {
             const entry = job.act === 'send' ? sent.add(job.text, repo) : undefined
-            setCloud({ job, repo, onSession: (id) => entry && sent.found(entry, id) })
+            if (entry) setCloudText('')
+            setCloud({
+              job,
+              repo,
+              onSession: (id) => entry && sent.found(entry, id),
+              onFail: () => entry && sent.failed(entry),
+            })
           }}
           onClose={() => setCloudOpen(false)}
         />
