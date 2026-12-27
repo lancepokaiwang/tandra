@@ -5253,3 +5253,83 @@ fieldset.found small {
     transition: none !important;
   }
 }
+
+/* A paused task */
+.task-row.paused .name {
+  color: var(--muted);
+}
+.task .paused {
+  font-size: calc(12 * var(--f));
+  color: var(--muted);
+}
+.paused-task {
+  display: flex;
+  align-items: center;
+  gap: calc(12 * var(--u));
+  max-width: 72ch;
+  margin-bottom: calc(14 * var(--u));
+  padding: calc(9 * var(--u)) calc(12 * var(--u));
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: calc(10 * var(--r));
+}
+.paused-task p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+/* The checklist of a task */
+.checklist {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.checklist label {
+  display: flex;
+  gap: calc(8 * var(--u));
+  align-items: baseline;
+  padding: calc(3 * var(--u)) 0;
+}
+.checklist input {
+  flex: none;
+}
+.checklist span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.checklist input:checked + span {
+  color: var(--muted);
+}
+.task-view dd.path {
+  font-family: var(--mono);
+  font-size: calc(12 * var(--f));
+  overflow-wrap: anywhere;
+}
+
+/* Notes about the project */
+.note-foot {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--u));
+}
+.note-foot time {
+  margin-right: auto;
+}
+.note-foot button {
+  padding: calc(4 * var(--u));
+}
+.add-note {
+  display: flex;
+  align-items: center;
+  gap: calc(6 * var(--u));
+  margin: calc(4 * var(--u)) calc(10 * var(--u));
+}
+.newer-note {
+  max-height: 180px;
+  margin-top: calc(14 * var(--u));
+  padding: calc(9 * var(--u)) calc(12 * var(--u));
+  overflow-y: auto;
+  background: var(--amber-soft);
+  border-radius: calc(10 * var(--r));
+}

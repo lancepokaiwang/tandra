@@ -58,13 +58,13 @@ export function fakeBackend() {
     terminal_open: () => ++last,
     tokens: () => ({ spent: [], unread: 0 }),
     update_status: () => ({ version: '0.1.0', supported: false, ready: null }),
-    task_history: () => ({ events: [], handoffs: [], dispatches: [] }),
+    task_history: () => ({ events: [], handoffs: [], dispatches: [], progress: [], pauses: [] }),
     terminals_busy: () => 0,
     terminal_busy: () => false,
   }
   for (const c of [
     'project_changes', 'subscription_usage', 'work', 'open_tasks', 'project_tasks', 'project_conversations',
-    'recent_activity', 'agents', 'dispatch_links', 'decisions', 'tool_schedules',
+    'recent_activity', 'agents', 'dispatch_links', 'decisions', 'notes', 'tool_schedules',
   ]) {
     answers[c] = none
   }

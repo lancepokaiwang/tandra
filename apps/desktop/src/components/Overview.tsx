@@ -3,7 +3,7 @@ import { type Activity, type Project, readChanges, type Task } from '../api'
 import { useLoaded } from '../hooks'
 import { describeError, timeAgo, type Texts, useTexts } from '../i18n'
 import { DEFAULT_WIDGETS, useSettings, type Widget } from '../settings'
-import { needOf } from '../tasks'
+import { isPaused, needOf } from '../tasks'
 import { Empty } from './Empty'
 import { Icon, type IconName } from './Icon'
 import { useMenu } from './Menu'
@@ -223,6 +223,7 @@ function TaskCard(props: {
       <strong>
         <span className="number">#{task.id}</span> {task.title}
       </strong>
+      {isPaused(task) && !need && <span className="paused">{t.pausedBecause(task.paused!)}</span>}
       {need && need !== 'answer' && <span className="need">{t.needs[need]}</span>}
       {handoff?.next && (
         <span className="next">

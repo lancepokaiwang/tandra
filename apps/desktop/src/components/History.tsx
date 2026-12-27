@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { listDecisions, readTaskHistory, type Task } from '../api'
+import { type Checkpoint, listDecisions, readTaskHistory, type Task } from '../api'
 import { useLoaded } from '../hooks'
 import { describeError, timeAgo, useTexts } from '../i18n'
 import { dispatchLabel } from './Dispatch'
@@ -7,6 +7,32 @@ import { Icon, type IconName } from './Icon'
 
 /** They change seldom, so they are not read at every refresh. */
 const EVERY = 5
+
+export function ProgressParts({ progress }: { progress: Checkpoint }) {
+  const t = useTexts()
+  return (
+    <dl>
+      <dt>{t.finishedPart}</dt>
+      <dd className="prose">{progress.done}</dd>
+      {progress.next && (
+        <>
+          <dt>{t.nextStep}</dt>
+          <dd className="prose">{progress.next}</dd>
+        </>
+      )}
+      {progress.files.length > 0 && (
+        <>
+          <dt>{t.changedFiles}</dt>
+          {progress.files.map((file) => (
+            <dd key={file} className="path">
+              {file}
+            </dd>
+          ))}
+        </>
+      )}
+    </dl>
+  )
+}
 
 /** What has happened to a task: each change, handoff and dispatch, newest first. */
 export function TaskTimeline({ task, refresh }: { task: Task; refresh: number }) {
@@ -44,6 +70,23 @@ export function TaskTimeline({ task, refresh }: { task: Task; refresh: number })
           </dl>
         </details>
       ),
+    })),
+    ...value.progress.map((one) => ({
+      at: one.at,
+      icon: 'save' as const,
+      kind: 'progress',
+      what: (
+        <details>
+          <summary>{t.savedProgress(t.agents[one.from])}</summary>
+          <ProgressParts progress={one} />
+        </details>
+      ),
+    })),
+    ...value.pauses.map(({ reason, at }) => ({
+      at,
+      icon: reason === null ? ('send' as const) : ('stop' as const),
+      kind: 'pause',
+      what: reason === null ? t.wentOn : t.pausedBecause(reason),
     })),
     ...value.dispatches.map((dispatch) => ({
       at: dispatch.created_at,

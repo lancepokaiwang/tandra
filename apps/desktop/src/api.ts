@@ -75,6 +75,9 @@ export type Handoff = {
   /** The code of the request that it answers. */
   request?: string | null
 }
+export type CheckItem = { id: number; text: string; done: boolean }
+/** How far an agent has come, without handing the task over. */
+export type Checkpoint = { id: number; task_id: number; from: Agent; done: string; next: string; files: string[]; at: string }
 export type Task = {
   id: number
   project_id: number
@@ -87,6 +90,11 @@ export type Task = {
   parent_id?: number | null
   /** The tasks that come before this one. */
   after?: number[]
+  /** Why it is paused, if it is. */
+  paused?: string | null
+  checklist?: CheckItem[]
+  /** Newer than the latest handoff. */
+  latest_progress?: Checkpoint | null
   latest_handoff: Handoff | null
   /** The latest work dispatch, or its review if there is one. */
   latest_dispatch: Dispatch | null
@@ -268,7 +276,10 @@ export const renameProject = (projectId: number, name: string) =>
 export const removeProject = (projectId: number) => invoke<void>('remove_project', { projectId })
 
 /** With `null` as the agent, the task belongs to nobody. */
-export type TaskChange = Partial<Pick<Task, 'title' | 'description' | 'status' | 'assignee'>>
+export type TaskChange = Partial<Pick<Task, 'title' | 'description' | 'status' | 'assignee'>> & {
+  /** Items with the same words stay ticked. */
+  checklist?: string[]
+}
 export const updateTask = ({ project_id, id }: Task, { assignee, ...change }: TaskChange) =>
   invoke<void>('update_task', {
     projectId: project_id,
@@ -284,6 +295,7 @@ export type NewTask = {
   /** The bigger task that it is a part of. */
   parentId: number | null
   after: number[]
+  checklist: string[]
 }
 /** Gives the number of the task. */
 export const createTask = (projectId: number, task: NewTask) => invoke<number>('create_task', { projectId, ...task })
@@ -293,6 +305,9 @@ export type TaskHistory = {
   events: { task_id: number; from: Task['status'] | null; to: Task['status']; at: string }[]
   handoffs: Handoff[]
   dispatches: Dispatch[]
+  progress: Checkpoint[]
+  /** Without a reason, the task went on. */
+  pauses: { reason: string | null; at: string }[]
 }
 export const readTaskHistory = (projectId: number, taskId: number) =>
   invoke<TaskHistory>('task_history', { projectId, taskId })
@@ -300,6 +315,21 @@ export const readTaskHistory = (projectId: number, taskId: number) =>
 export type Decision = { id: number; content: string; reason: string; at: string }
 /** Newest first. */
 export const listDecisions = (projectId: number) => invoke<Decision[]>('decisions', { projectId })
+
+/** Without a reason, the task goes on. */
+export const pauseTask = ({ project_id, id }: Task, reason: string | null) =>
+  invoke<void>('pause_task', { projectId: project_id, taskId: id, reason })
+
+export const checkItem = ({ project_id, id }: Task, item: number, done: boolean) =>
+  invoke<void>('check_item', { projectId: project_id, taskId: id, item, done })
+
+/** `from` is null if the user wrote it. */
+export type Note = { id: number; title: string; content: string; from: Agent | null; updated_at: string }
+export const listNotes = (projectId: number) => invoke<Note[]>('notes', { projectId })
+/** Without a number it is a new one. */
+export const saveNote = (projectId: number, note: { id: number | null; title: string; content: string }) =>
+  invoke<void>('save_note', { projectId, ...note })
+export const deleteNote = (projectId: number, id: number) => invoke<void>('delete_note', { projectId, id })
 
 export const deleteTask = ({ project_id, id }: Task) =>
   invoke<void>('delete_task', { projectId: project_id, taskId: id })

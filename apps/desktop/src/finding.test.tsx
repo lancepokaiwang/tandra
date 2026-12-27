@@ -119,7 +119,7 @@ test('the user can write a new task', async () => {
   tasks(TASK, { ...TASK, id: 8, title: 'Sign up' })
   await userEvent.click(dialog.getByRole('button', { name: '建立' }))
   expect(backend.sent('create_task')).toEqual([
-    { projectId: 1, title: 'Sign up', description: 'With mail', assignee: 'claude-code', parentId: null, after: [7] },
+    { projectId: 1, title: 'Sign up', description: 'With mail', assignee: 'claude-code', parentId: null, after: [7], checklist: [] },
   ])
   expect(await screen.findByRole('heading', { name: '#8 Sign up' })).toBeTruthy()
 })
@@ -156,6 +156,8 @@ test('a task shows what has happened to it', async () => {
     ],
     handoffs: [{ id: 1, from: 'claude-code', to: 'codex', done: 'The form', next: 'The tests', at: '2026-01-03T00:00:00Z' }],
     dispatches: [{ ...DISPATCH, status: 'finished', created_at: '2026-01-04T00:00:00Z' }],
+    progress: [],
+    pauses: [],
   })
   render(<App />)
   await openProject('one')

@@ -1,13 +1,15 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { Subscription, Task } from '../api'
 import { describeError, timeAgo, useTexts } from '../i18n'
-import { before, blockers, inOrder, isOver, needOf, partsOf, wholeOf } from '../tasks'
+import { before, blockers, inOrder, isOver, isPaused, needOf, partsOf, stateName, wholeOf } from '../tasks'
+import { Checklist } from './Checklist'
 import { Filter } from './Filter'
-import { Decisions, TaskTimeline } from './History'
+import { Decisions, ProgressParts, TaskTimeline } from './History'
 import { type DispatchAct, DispatchView, dispatchLabel, isActive } from './Dispatch'
 import { Empty } from './Empty'
 import { Icon } from './Icon'
 import { useMenu } from './Menu'
+import { Notes } from './Notes'
 import { useTaskActions } from './TaskActions'
 
 /** A conversation that has worked on a task. */
@@ -37,6 +39,7 @@ export function Tasks(props: {
   const actions = useTaskActions()
   const [showDone, setShowDone] = useState(false)
   const [showDecisions, setShowDecisions] = useState(false)
+  const [showNotes, setShowNotes] = useState(false)
   const [wanted, setWanted] = useState('')
   /** The big tasks whose parts are folded away. */
   const [folded, setFolded] = useState<number[]>([])
@@ -64,7 +67,10 @@ export function Tasks(props: {
     </Filter>
   )
   const decisions = (
-    <Decisions projectId={props.projectId} refresh={props.refresh} open={showDecisions} onToggle={() => setShowDecisions(!showDecisions)} />
+    <>
+      <Notes projectId={props.projectId} refresh={props.refresh} open={showNotes} onToggle={() => setShowNotes(!showNotes)} />
+      <Decisions projectId={props.projectId} refresh={props.refresh} open={showDecisions} onToggle={() => setShowDecisions(!showDecisions)} />
+    </>
   )
   if (value.length === 0) {
     return (
@@ -86,11 +92,14 @@ export function Tasks(props: {
     const chat = props.chatsOf(task)[0]
     const note = need
       ? t.needs[need]
-      : waitsFor.length > 0
-        ? t.waitsFor(waitsFor.map((one) => `#${one.id}`).join('、'))
-        : task.latest_dispatch && dispatchLabel(task.latest_dispatch, t)
+      : isPaused(task)
+        ? task.paused
+        : waitsFor.length > 0
+          ? t.waitsFor(waitsFor.map((one) => `#${one.id}`).join('、'))
+          : task.latest_dispatch && dispatchLabel(task.latest_dispatch, t)
+    const list = task.checklist ?? []
     return (
-      <div className={`task-row ${task.status} ${need ? 'needs' : ''} ${waitsFor.length > 0 ? 'blocked' : ''}`}>
+      <div className={`task-row ${task.status} ${isPaused(task) ? 'paused' : ''} ${need ? 'needs' : ''} ${waitsFor.length > 0 ? 'blocked' : ''}`}>
         <button
           className="row"
           title={task.title}
@@ -115,9 +124,14 @@ export function Tasks(props: {
             <span className="name">
               <span className="number">#{task.id}</span> {task.title}
             </span>
-            {(note || task.assignee) && (
+            {(note || task.assignee || list.length > 0) && (
               <small>
                 {note && <span className="note">{note}</span>}
+                {list.length > 0 && (
+                  <span title={t.checklist}>
+                    <Icon name="check" size={10} /> {list.filter((item) => item.done).length}/{list.length}
+                  </span>
+                )}
                 {task.assignee && <span>{t.agents[task.assignee]}</span>}
               </small>
             )}
@@ -149,7 +163,7 @@ export function Tasks(props: {
       })}
     </ol>
   )
-  const list = (name: string, status: Task['status'], group: Task[]) =>
+  const list = (name: string, status: Task['status'] | 'paused', group: Task[]) =>
     group.length > 0 && (
       <section className={`task-group ${status}`} aria-label={name}>
         <h4>
@@ -190,7 +204,8 @@ export function Tasks(props: {
   const alone = open.filter((task) => !wholeOf(task, value) && !wholes.includes(task))
   // A review that needs the user belongs to a task that is done.
   const needy = value.filter((task) => needOf(task))
-  const rest = alone.filter((task) => !needy.includes(task))
+  const quiet = alone.filter((task) => !needy.includes(task))
+  const rest = quiet.filter((task) => !isPaused(task))
   return (
     <>
       {head}
@@ -220,6 +235,7 @@ export function Tasks(props: {
       })}
       {list(t.statuses.in_progress, 'in_progress', rest.filter((task) => task.status === 'in_progress'))}
       {list(t.statuses.todo, 'todo', rest.filter((task) => task.status === 'todo'))}
+      {list(t.paused, 'paused', quiet.filter(isPaused))}
       {over.length > 0 && (
         <section className="task-group done" aria-label={t.statuses.done}>
           <button className="ghost done-fold" aria-expanded={showDone} onClick={() => setShowDone(!showDone)}>
@@ -264,8 +280,12 @@ export function TaskView(props: {
   const actions = useTaskActions()
   const hintId = useId()
   // A second agent would get in the way of the one that runs the dispatch.
+  const paused = isPaused(task)
+  const [error, setError] = useState<unknown>()
   const busy = !!task.latest_dispatch && isActive(task.latest_dispatch)
+  const blocked = busy || paused || props.missing
   const handoff = task.latest_handoff
+  const progress = task.latest_progress
   const need = needOf(task)
   const whole = wholeOf(task, tasks)
   const parts = inOrder(partsOf(task, tasks))
@@ -279,7 +299,7 @@ export function TaskView(props: {
         <span className="name">
           <span className="number">#{one.id}</span> {one.title}
         </span>
-        <small>{t.statuses[one.status]}</small>
+        <small>{stateName(one, t)}</small>
       </button>
     </li>
   )
@@ -295,7 +315,7 @@ export function TaskView(props: {
         <span className="number">#{task.id}</span> {task.title}
       </h3>
       <p className="facts">
-        <span className="kind">{t.statuses[task.status]}</span>
+        <span className="kind">{stateName(task, t)}</span>
         <span>{task.assignee ? t.agents[task.assignee] : t.unassigned}</span>
         <span>
           {t.updated} {timeAgo(task.updated_at, t)}
@@ -304,12 +324,37 @@ export function TaskView(props: {
           <Icon name="edit" size={13} />
           {t.editTask}
         </button>
+        {!paused && task.status !== 'done' && (
+          <button onClick={() => actions.pause(task)}>
+            <Icon name="stop" size={13} />
+            {t.pauseTask}
+          </button>
+        )}
         <button onClick={() => actions.remove(task)}>
           <Icon name="clear" size={13} />
           {t.deleteItem}
         </button>
       </p>
       {need && <p className="need">{t.needHints[need]}</p>}
+      {paused && (
+        <div className="paused-task">
+          <p className="prose">{t.pausedBecause(task.paused!)}</p>
+          <button
+            className="primary"
+            onClick={() => {
+              setError(undefined)
+              actions.resume(task).catch(setError)
+            }}
+          >
+            {t.goOn}
+          </button>
+        </div>
+      )}
+      {error !== undefined && (
+        <p role="alert" className="error">
+          {describeError(error, t)}
+        </p>
+      )}
       {chats.length > 0 && (
         <div className="task-chats" role="group" aria-label={t.chatsOfTask}>
           {chats.map((chat) => (
@@ -321,18 +366,19 @@ export function TaskView(props: {
         </div>
       )}
       {task.status !== 'done' && (
-        <div className="hand-over" role="group" aria-label={t.handOverTo} aria-describedby={busy || props.missing ? hintId : undefined}>
+        <div className="hand-over" role="group" aria-label={t.handOverTo} aria-describedby={blocked ? hintId : undefined}>
           <span>{t.handOverTo}</span>
           {TOOLS.map((tool) => (
-            <button key={tool} disabled={busy || props.missing} aria-describedby={hintId} onClick={() => props.onHandOver(task, tool)}>
+            <button key={tool} disabled={blocked} aria-describedby={hintId} onClick={() => props.onHandOver(task, tool)}>
               <Icon name={tool} size={14} />
               {t.programs[tool]}
             </button>
           ))}
-          <small id={hintId}>{busy ? t.dispatchBusy : props.missing ? t.missingFolder : t.handOverHint}</small>
+          <small id={hintId}>{busy ? t.dispatchBusy : paused ? t.pausedHint : props.missing ? t.missingFolder : t.handOverHint}</small>
         </div>
       )}
       {task.description && <p className="prose">{task.description}</p>}
+      <Checklist task={task} />
       {parts.length > 0 && (
         <section aria-label={t.parts}>
           <h4>
@@ -366,6 +412,16 @@ export function TaskView(props: {
         hasChat={props.hasChat}
         onAct={(act) => props.onAct(task, act)}
       />
+      {progress && (
+        <section aria-label={t.latestProgress}>
+          <h4>
+            <Icon name="save" size={14} />
+            {t.savedProgress(t.agents[progress.from])}
+            <small>{timeAgo(progress.at, t)}</small>
+          </h4>
+          <ProgressParts progress={progress} />
+        </section>
+      )}
       {handoff && (
         <section aria-label={t.latestHandoff}>
           <h4>

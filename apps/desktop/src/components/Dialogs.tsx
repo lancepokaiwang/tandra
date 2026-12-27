@@ -37,8 +37,8 @@ function useAttempt() {
     setBusy(true)
     setError(undefined)
     try {
-      await act()
-      close()
+      if ((await act()) === false) setBusy(false)
+      else close()
     } catch (e) {
       setError(e)
       setBusy(false)
@@ -92,6 +92,7 @@ export function Form(props: {
   close: Close
   act: string
   ready: boolean
+  /** With `false` as the answer, the dialog stays. */
   onSubmit: () => unknown
   children: ReactNode
 }) {
@@ -175,6 +176,20 @@ export function RenameChatDialog(props: { name: string; onRename: (name: string)
 export const AGENTS: Agent[] = ['claude-code', 'codex', 'antigravity']
 export const STATUSES: Task['status'][] = ['todo', 'in_progress', 'waiting', 'done']
 
+/** One item per line, without empty lines. */
+export const linesOf = (text: string) => text.split('\n').map((line) => line.trim()).filter(Boolean)
+
+export function ChecklistField(props: { value: string; onChange: (value: string) => void }) {
+  const t = useTexts()
+  return (
+    <label className="field">
+      {t.checklist}
+      <textarea rows={3} value={props.value} onChange={(e) => props.onChange(e.target.value)} />
+      <small>{t.checklistHint}</small>
+    </label>
+  )
+}
+
 export function TaskDialog(props: { task: Task; onSave: (change: TaskChange) => unknown; onClose: Close }) {
   const t = useTexts()
   const { task } = props
@@ -182,12 +197,15 @@ export function TaskDialog(props: { task: Task; onSave: (change: TaskChange) => 
   const [description, setDescription] = useState(task.description)
   const [status, setStatus] = useState(task.status)
   const [assignee, setAssignee] = useState(task.assignee)
+  const [before] = useState(() => (task.checklist ?? []).map((item) => item.text).join('\n'))
+  const [checklist, setChecklist] = useState(before)
   // Only what the user has changed, because an agent may have changed the rest.
   const change = (): TaskChange => ({
     ...(title.trim() !== task.title && { title: title.trim() }),
     ...(description !== task.description && { description }),
     ...(status !== task.status && { status }),
     ...(assignee !== task.assignee && { assignee }),
+    ...(linesOf(checklist).join('\n') !== before && { checklist: linesOf(checklist) }),
   })
   return (
     <Dialog form title={t.editTaskTitle} onClose={props.onClose}>
@@ -201,6 +219,7 @@ export function TaskDialog(props: { task: Task; onSave: (change: TaskChange) => 
             {t.taskText}
             <textarea rows={8} value={description} onChange={(e) => setDescription(e.target.value)} />
           </label>
+          <ChecklistField value={checklist} onChange={setChecklist} />
           <div className="fields">
             <label className="field">
               {t.taskStatus}
@@ -224,6 +243,28 @@ export function TaskDialog(props: { task: Task; onSave: (change: TaskChange) => 
               </select>
             </label>
           </div>
+        </Form>
+      )}
+    </Dialog>
+  )
+}
+
+/** Whoever reads the task later has to know why. */
+export function PauseDialog(props: { task: Task; onPause: (reason: string) => unknown; onClose: Close }) {
+  const t = useTexts()
+  const [reason, setReason] = useState('')
+  return (
+    <Dialog form title={t.pauseTitle} onClose={props.onClose}>
+      {(close) => (
+        <Form close={close} act={t.pause} ready={!!reason.trim()} onSubmit={() => props.onPause(reason.trim())}>
+          <p className="what-goes">
+            #{props.task.id} {props.task.title}
+          </p>
+          <label className="field">
+            {t.reason}
+            <input autoFocus maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />
+          </label>
+          <p>{t.pauseHint}</p>
         </Form>
       )}
     </Dialog>

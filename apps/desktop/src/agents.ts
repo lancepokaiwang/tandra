@@ -101,7 +101,7 @@ Answer in ${language}.`
 export const askReview = (run: Claimed, language: string) =>
   `Review the finished work on ${nameOf(run.task_id, run.title)} of this project. You dispatched it to ${run.from}. This is a review: do not go on with the work, and do not change any files.
 
-1. Call list_tasks of the tandra MCP server with this folder as project_path and include_done true, because the task is done. Read its description, with what the work has to meet, and its latest handoff.
+1. Call list_tasks of the tandra MCP server with this folder as project_path and include_done true, because the task is done. Read its description and its checklist, with what the work has to meet, and its latest handoff.
 2. Call get_project_context for the decisions of the project, which the work has to follow, too.
 3. Check the files themselves and run the tests that cover the work. Do not rely on what the handoff says.
 4. Call review_dispatch with dispatch_id ${run.id}, from "${run.to}" and accept true or false. If you return the work, write in note what has to change.

@@ -8,8 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 use tandra_core::{
-    Activity, Agent, Decision, DispatchKind, DispatchStatus, NewNote, Note, Project, Status, Store,
-    TaskHistory, TaskPatch, TaskWithHandoff, Work, default_data_dir,
+    Activity, Agent, Decision, DispatchKind, DispatchStatus, NewNote, NewTask, Note, Project,
+    Status, Store, TaskHistory, TaskPatch, TaskWithHandoff, Work, default_data_dir,
 };
 use tandra_history::{
     Conversation, History, Homes, Ledger, Running, Session, Spent, State as Doing, Tool, Watch,
@@ -698,6 +698,7 @@ pub fn set_project_icon(
 }
 
 /// Gives its number.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub fn create_task(
     app: State<App>,
@@ -707,10 +708,10 @@ pub fn create_task(
     assignee: Option<Agent>,
     parent_id: Option<i64>,
     after: Vec<i64>,
+    checklist: Vec<String>,
 ) -> Result<i64> {
-    let store = app.store()?;
-    let task = store.create_part(project_id, &title, &description, assignee, parent_id, &after)?;
-    Ok(task.id)
+    let new = NewTask { title, description, assignee, parent_id, after, checklist };
+    Ok(app.store()?.create(project_id, new)?.id)
 }
 
 #[tauri::command(async)]

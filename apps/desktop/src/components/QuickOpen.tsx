@@ -5,7 +5,7 @@ import { useLoaded } from '../hooks'
 import { useTexts } from '../i18n'
 import { rank, search } from '../mentions'
 import { isArchived, nameIn, useSettings } from '../settings'
-import { needOf } from '../tasks'
+import { needOf, stateName } from '../tasks'
 import { shortTitle } from '../words'
 import { Dialog } from './Dialogs'
 import { TOOLS } from './Editor'
@@ -184,7 +184,7 @@ export function QuickOpen(props: {
         key: `task ${task.id}`,
         icon: 'task',
         label: `#${task.id} ${task.title}`,
-        where: task.project_id === project?.id ? t.statuses[task.status] : props.projects.find((p) => p.id === task.project_id)?.name,
+        where: task.project_id === project?.id ? stateName(task, t) : props.projects.find((p) => p.id === task.project_id)?.name,
         run: () => onTarget(task.project_id, { task: task.id }),
       })
     }

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { type Agent, createTask, listTasks, type Project } from '../api'
 import { useLoaded } from '../hooks'
 import { useTexts } from '../i18n'
-import { AGENTS, Dialog, Form } from './Dialogs'
+import { AGENTS, ChecklistField, Dialog, Form, linesOf } from './Dialogs'
 
 /** Lets the user write a task by hand. Without a `project`, they choose one. */
 export function NewTaskDialog(props: {
@@ -15,6 +15,7 @@ export function NewTaskDialog(props: {
   const [project, setProject] = useState(props.project ?? props.projects[0]?.id ?? 0)
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
+  const [checklist, setChecklist] = useState('')
   const [assignee, setAssignee] = useState<Agent | ''>('')
   const [parent, setParent] = useState('')
   const [after, setAfter] = useState<number[]>([])
@@ -27,6 +28,7 @@ export function NewTaskDialog(props: {
       assignee: assignee || null,
       parentId: parent ? Number(parent) : null,
       after,
+      checklist: linesOf(checklist),
     })
     props.onCreated(project, id)
   }
@@ -62,6 +64,7 @@ export function NewTaskDialog(props: {
             {t.taskText}
             <textarea rows={5} value={description} onChange={(e) => setDescription(e.target.value)} />
           </label>
+          <ChecklistField value={checklist} onChange={setChecklist} />
           <div className="fields">
             <label className="field">
               {t.taskAgent}

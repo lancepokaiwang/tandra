@@ -1,10 +1,18 @@
 import type { Dispatch, Task } from './api'
+import type { Texts } from './i18n'
+
+export const isPaused = (task: Task) => !!task.paused && task.status !== 'done'
+
+/** A question of an agent is more important than the pause. */
+export const stateName = (task: Task, t: Texts) => (isPaused(task) && task.status !== 'waiting' ? t.paused : t.statuses[task.status])
 
 /** What a task wants from the user, if anything. */
 export type Need = 'answer' | 'allow' | 'look'
 
 /** Work is often called waiting although its dispatch is what waits. */
 export function needOf(task: Task): Need | undefined {
+  // The user or an agent has put it aside, so its dispatch can wait, too.
+  if (isPaused(task)) return task.status === 'waiting' ? 'answer' : undefined
   const d = task.latest_dispatch
   // What became of the work does not matter any more once the task is done.
   const counts = !!d && (task.status !== 'done' || d.kind === 'review')

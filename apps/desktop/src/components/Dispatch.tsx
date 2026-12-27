@@ -2,6 +2,8 @@ import { useEffect, useId, useRef } from 'react'
 import type { Agent, Dispatch, Project, Task } from '../api'
 import { type Texts, useTexts } from '../i18n'
 
+import { isPaused } from '../tasks'
+
 export type DispatchAct = 'allow' | 'cancel' | 'stop' | 'retry' | 'accept' | 'open'
 
 /** An agent is at work on it, or waits for the user. */
@@ -170,7 +172,7 @@ export function DispatchView(props: {
           {acts.map((act) => (
             <button
               key={act}
-              disabled={props.missing && (act === 'allow' || act === 'retry')}
+              disabled={(props.missing || isPaused(task)) && (act === 'allow' || act === 'retry')}
               onClick={(e) => {
                 onUse(e.currentTarget)
                 props.onAct(act)
