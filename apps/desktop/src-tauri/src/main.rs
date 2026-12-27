@@ -105,6 +105,7 @@ fn main() {
             commands::project_reveal,
             commands::terminal_open,
             commands::terminal_account,
+            commands::terminal_cloud,
             commands::terminal_github,
             commands::terminal_write,
             commands::terminal_resize,

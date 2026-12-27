@@ -15,13 +15,13 @@ use tandra_history::{
     Conversation, History, Homes, Ledger, Running, Session, Spent, State as Doing, Tool, Watch,
 };
 use tandra_workspace::{
-    Account, Act, Answer, ChatEvent, Chats, ClaudeSession, Diff, Entry, Fork, GitHubAccount,
-    GoalAction, Limit, Opener, PastHelper, Preview, Program, Pulls, Repository, TerminalEvent,
-    Terminals, ToolSchedule, Wish, account as ask_account, claude_sessions, create_folder,
-    delete_conversation as delete_with_tool, find_icon, find_repositories, forget_icon, git_diff,
-    git_init, keep_icon, list_dir, list_files, old_picture, open_file, open_in, open_in_vscode,
-    open_pulls, openers as find_openers, own_icon, picture as read_picture, preview, repositories,
-    show_in_file_manager, usage, write_file,
+    Account, Act, Answer, ChatEvent, Chats, ClaudeSession, CloudJob, Diff, Entry, Fork,
+    GitHubAccount, GoalAction, Limit, Opener, PastHelper, Preview, Program, Pulls, Repository,
+    TerminalEvent, Terminals, ToolSchedule, Wish, account as ask_account, claude_sessions,
+    create_folder, delete_conversation as delete_with_tool, find_icon, find_repositories,
+    forget_icon, git_diff, git_init, keep_icon, list_dir, list_files, old_picture, open_file,
+    open_in, open_in_vscode, open_pulls, openers as find_openers, own_icon,
+    picture as read_picture, preview, repositories, show_in_file_manager, usage, write_file,
 };
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{AppHandle, Manager, State, UserAttentionType, WebviewWindow};
@@ -265,6 +265,17 @@ impl App {
         Ok(repositories(&root, &inner)?)
     }
 
+    /// The folder of a repository inside the project, or the project itself.
+    fn repository(&self, project_id: i64, repo: &str) -> Result<PathBuf> {
+        let root = self.root(project_id)?;
+        if repo.is_empty() {
+            return Ok(root);
+        }
+        // Checks that it is inside the project, also after following links.
+        tandra_workspace::resolve(&root, repo)?;
+        Ok(root.join(repo))
+    }
+
     /// The folder of the repository `repo` of a project, and `path` inside it.
     fn in_repository<'a>(
         &self,
@@ -272,13 +283,8 @@ impl App {
         repo: &str,
         path: &'a str,
     ) -> Result<(PathBuf, &'a str)> {
-        let root = self.root(project_id)?;
-        if repo.is_empty() {
-            return Ok((root, path));
-        }
-        // Checks that it is inside the project, also after following links.
-        tandra_workspace::resolve(&root, repo)?;
-        Ok((root.join(repo), below(repo, path)?))
+        let root = self.repository(project_id, repo)?;
+        Ok((root, if repo.is_empty() { path } else { below(repo, path)? }))
     }
 
     pub fn root(&self, project_id: i64) -> Result<PathBuf> {
@@ -928,6 +934,21 @@ pub fn terminal_open(
     let root = app.root(project_id)?;
     let size = (cols, rows);
     Ok(app.terminals.open(&root, program, resume.as_deref(), size, pass_on(events))?)
+}
+
+/// The sessions of Claude in the cloud, for one repository of the project.
+#[tauri::command(async)]
+pub fn terminal_cloud(
+    app: State<App>,
+    project_id: i64,
+    repo: String,
+    job: CloudJob,
+    cols: u16,
+    rows: u16,
+    events: Channel<InvokeResponseBody>,
+) -> Result<u32> {
+    let root = app.repository(project_id, &repo)?;
+    Ok(app.terminals.open_cloud(&root, &job, (cols, rows), pass_on(events))?)
 }
 
 /// Lets the user sign in to a tool or out of it, in the terminal of that tool.

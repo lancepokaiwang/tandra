@@ -28,6 +28,24 @@ pub enum Program {
     Shell,
 }
 
+/// What Claude can do with its sessions in the cloud, in its own way.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "act", rename_all = "snake_case")]
+pub enum CloudJob {
+    /// Lets the user choose one to go on with here.
+    Choose,
+    TakeBack {
+        id: String,
+    },
+    /// Starts a new one with this text.
+    Send {
+        text: String,
+    },
+}
+
+/// The most characters for a new session. Windows has a limit for all arguments.
+const CLOUD_TEXT: usize = 8000;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalEvent {
     Output(Vec<u8>),
@@ -121,6 +139,22 @@ impl Terminals {
             &["auth", "logout", "--hostname", "github.com"]
         };
         self.start(cli("gh", args, folder)?, false, folder, (cols, rows), on_event)
+    }
+
+    /// Runs what Claude offers for its sessions in the cloud.
+    pub fn open_cloud(
+        &self,
+        root: &Path,
+        job: &CloudJob,
+        (cols, rows): (u16, u16),
+        on_event: impl Fn(TerminalEvent) + Send + 'static,
+    ) -> Result<u32> {
+        if !root.is_dir() {
+            return Err(Error::NotFound);
+        }
+        let args = cloud_args(job)?;
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.start(cloud_command(&args, root)?, false, root, (cols, rows), on_event)
     }
 
     fn start(
@@ -367,6 +401,30 @@ fn quoted(file: &Path) -> std::ffi::OsString {
     quoted
 }
 
+/// Starts Claude with any text as an argument.
+#[cfg(windows)]
+fn cloud_command(args: &[&str], _root: &Path) -> Result<CommandBuilder> {
+    let file = crate::find_in(&search_path(), &["claude.exe", "claude.cmd"])
+        .ok_or_else(|| Error::Terminal("`claude` was not found in PATH".into()))?;
+    let mut command = CommandBuilder::new(without_script(file)?);
+    command.args(args);
+    Ok(command)
+}
+
+/// The program that the script of npm starts, because cmd would read the text
+/// of the user as a part of the command.
+#[cfg(windows)]
+fn without_script(file: std::path::PathBuf) -> Result<std::path::PathBuf> {
+    if file.extension().is_none_or(|e| e != "cmd") {
+        return Ok(file);
+    }
+    let real = file.with_file_name(r"node_modules\@anthropic-ai\claude-code\bin\claude.exe");
+    if real.is_file() {
+        return Ok(real);
+    }
+    Err(Error::Terminal("this installation of `claude` is too old, please update it".into()))
+}
+
 /// Like [`cli_command`], for a tool that runs without a terminal.
 #[cfg(windows)]
 pub(crate) fn std_command(file: &Path) -> std::process::Command {
@@ -389,6 +447,19 @@ fn command(program: Program, args: &[&str], root: &Path) -> Result<CommandBuilde
 #[cfg(unix)]
 fn cli(name: &str, args: &[&str], root: &Path) -> Result<CommandBuilder> {
     login_shell(Some([&["exec", name], args].concat().join(" ")), root)
+}
+
+/// The arguments go around the shell, which would read them as commands.
+#[cfg(unix)]
+fn cloud_command(args: &[&str], root: &Path) -> Result<CommandBuilder> {
+    let names: Vec<String> = (0..args.len()).map(|i| format!("TANDRA_ARG_{i}")).collect();
+    let line =
+        names.iter().fold("exec claude".to_owned(), |line, name| line + " \"$" + name + "\"");
+    let mut command = login_shell(Some(line), root)?;
+    for (name, arg) in names.iter().zip(args) {
+        command.env(name, arg);
+    }
+    Ok(command)
 }
 
 #[cfg(unix)]
@@ -415,6 +486,33 @@ pub(crate) fn check_id(id: &str) -> Result<()> {
         return Err(Error::Terminal("this conversation has an unknown kind of id".into()));
     }
     Ok(())
+}
+
+fn is_cloud_id(id: &str) -> bool {
+    check_id(id).is_ok() && (id.starts_with("session_") || id.starts_with("cse_"))
+}
+
+fn cloud_args(job: &CloudJob) -> Result<Vec<String>> {
+    let refused = |why: &str| Err(Error::Terminal(why.into()));
+    match job {
+        CloudJob::Choose => Ok(vec!["--teleport".into()]),
+        CloudJob::TakeBack { id } if is_cloud_id(id) => Ok(vec!["--teleport".into(), id.clone()]),
+        CloudJob::TakeBack { .. } => refused("this is not a session in the cloud"),
+        CloudJob::Send { text } => {
+            let text = text.trim();
+            if text.is_empty() || text.contains('\0') || text.chars().count() > CLOUD_TEXT {
+                return refused("this text is empty or too long");
+            }
+            // Claude would open that session instead of a new one.
+            let one = !text.contains(char::is_whitespace);
+            if one && (is_cloud_id(text) || text.contains("claude.ai/code/")) {
+                return refused("this is a link and not a text");
+            }
+            // It would be an option otherwise.
+            let space = if text.starts_with('-') { " " } else { "" };
+            Ok(vec!["--cloud".into(), format!("{space}{text}")])
+        }
+    }
 }
 
 /// How each tool goes on with an earlier conversation.
@@ -451,6 +549,51 @@ mod tests {
             assert!(resume_args(Program::Claude, id).is_err(), "{id}");
         }
         assert!(resume_args(Program::Shell, "a").is_err());
+    }
+
+    #[test]
+    fn jobs_in_the_cloud_get_the_official_arguments() {
+        let take = |id: &str| CloudJob::TakeBack { id: id.into() };
+        let send = |text: &str| CloudJob::Send { text: text.into() };
+        assert_eq!(cloud_args(&CloudJob::Choose).unwrap(), ["--teleport"]);
+        assert_eq!(cloud_args(&take("session_01Ab")).unwrap(), ["--teleport", "session_01Ab"]);
+        for id in ["", "-p", "abc", "session_a b", "session_a&calc", "https://claude.ai/code/x"] {
+            assert!(cloud_args(&take(id)).is_err(), "{id}");
+        }
+        let text = "Fix \"it\" & %PATH%\n$(x) `y`";
+        assert_eq!(cloud_args(&send(text)).unwrap(), ["--cloud", text]);
+        // It would be an option of the program.
+        assert_eq!(cloud_args(&send("--help me\n")).unwrap(), ["--cloud", " --help me"]);
+        let long = "x".repeat(CLOUD_TEXT + 1);
+        // One link alone would open that session instead of a new one.
+        for text in ["  ", "a\0b", &long, "cse_1", "https://claude.ai/code/session_1?m=0"] {
+            assert!(cloud_args(&send(text)).is_err(), "{text}");
+        }
+        assert!(cloud_args(&send("Go on with https://claude.ai/code/session_1")).is_ok());
+    }
+
+    /// cmd would read the text of the user as a part of the command.
+    #[cfg(windows)]
+    #[test]
+    fn a_text_never_goes_through_a_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("claude.cmd");
+        std::fs::write(&script, "").unwrap();
+        assert!(without_script(script.clone()).is_err());
+        let real = dir.path().join(r"node_modules\@anthropic-ai\claude-code\bin\claude.exe");
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::write(&real, "").unwrap();
+        assert_eq!(without_script(script).unwrap(), real);
+        assert_eq!(without_script(real.clone()).unwrap(), real);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_text_is_never_a_part_of_the_line_of_the_shell() {
+        let command = cloud_command(&["--cloud", "a; $(b)"], Path::new("/")).unwrap();
+        let line = command.get_argv().last().unwrap().to_str().unwrap();
+        assert_eq!(line, r#"exec claude "$TANDRA_ARG_0" "$TANDRA_ARG_1""#);
+        assert_eq!(command.get_env("TANDRA_ARG_1").unwrap(), "a; $(b)");
     }
 
     #[test]
