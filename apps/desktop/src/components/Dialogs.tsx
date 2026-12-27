@@ -205,7 +205,7 @@ export function TaskDialog(props: { task: Task; onSave: (change: TaskChange) => 
     ...(description !== task.description && { description }),
     ...(status !== task.status && { status }),
     ...(assignee !== task.assignee && { assignee }),
-    ...(linesOf(checklist).join('\n') !== before && { checklist: linesOf(checklist) }),
+    ...(linesOf(checklist).join('\n') !== before && { checklist: linesOf(checklist), checklistBefore: linesOf(before) }),
   })
   return (
     <Dialog form title={t.editTaskTitle} onClose={props.onClose}>

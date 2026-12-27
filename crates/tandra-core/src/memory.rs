@@ -17,6 +17,8 @@ const MAX_NOTES: i64 = 100;
 /// So many characters of notes are in the context of a project.
 const CONTEXT_NOTES: usize = 8000;
 const CONTEXT_PROGRESS: usize = 5;
+/// So many characters of whole notes are in the results of a search.
+const WHOLE_NOTES: usize = 8000;
 /// So many characters around the first match are in a result.
 const EXCERPT: usize = 400;
 
@@ -64,6 +66,8 @@ pub struct NewNote {
     pub content: String,
     /// `None` is the user.
     pub from: Option<Agent>,
+    /// The `updated_at` of the note that an agent has read and replaces now.
+    pub seen: Option<String>,
 }
 
 /// Something about the project that every later conversation should know.
@@ -96,6 +100,9 @@ pub struct ContextNote {
     /// `None` if there was no room. The search gives it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
+    /// Only with the content, because a note can be replaced only by who has read it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -115,7 +122,7 @@ pub struct Match {
     pub id: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_id: Option<i64>,
-    /// All of a note, and a part of longer records.
+    /// All of a note while there is room, and a part of longer records.
     pub text: String,
     pub at: String,
 }
@@ -184,10 +191,11 @@ impl Store {
 
     pub(crate) fn context_notes(&self, project_id: i64) -> Result<Vec<ContextNote>> {
         let mut room = CONTEXT_NOTES;
-        let fit = |Note { id, title, content, .. }: Note| {
+        let fit = |Note { id, title, content, updated_at, .. }: Note| {
             let left = room.checked_sub(content.chars().count());
             room = left.unwrap_or(room);
-            ContextNote { id, title, content: left.map(|_| content) }
+            let updated_at = left.map(|_| updated_at);
+            ContextNote { id, title, content: left.map(|_| content), updated_at }
         };
         Ok(self.notes(project_id)?.into_iter().map(fit).collect())
     }
@@ -209,7 +217,15 @@ impl Store {
         let at = now(&tx)?;
         let id = match new.id {
             Some(id) => {
-                find_note(&tx, project_id, id)?;
+                let old = find_note(&tx, project_id, id)?;
+                if new.from.is_some() && new.seen.as_ref() != Some(&old.updated_at) {
+                    return Err(Error::Invalid(format!(
+                        "`updated_at` is not that of note {id} as it is now, so somebody may have \
+                         changed it. Keep what is still right in it, and save again with \
+                         `updated_at` {}. It says now:\n{}\n{}",
+                        old.updated_at, old.title, old.content
+                    )));
+                }
                 tx.execute(
                     "UPDATE notes SET title = ?1, content = ?2, from_agent = ?3, updated_at = ?4
                      WHERE id = ?5",
@@ -250,7 +266,8 @@ impl Store {
     }
 
     /// The records that have every word of the query, newest first. `#12`
-    /// means the task with this number and all that was written about it.
+    /// means the task with this number and all that was written about it, and
+    /// `note:12` the note with this number.
     pub fn search(&self, project_id: i64, query: &str, limit: usize) -> Result<Vec<Match>> {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         if words.is_empty() {
@@ -300,22 +317,43 @@ impl Store {
         }
         let mut found: Vec<Match> = all
             .into_iter()
-            .filter(|(_, _, task, text, _)| {
+            .filter(|(kind, id, task, text, _)| {
                 let lower = text.to_lowercase();
                 words.iter().all(|word| {
-                    let number = word.strip_prefix('#').and_then(|n| n.parse::<i64>().ok());
-                    (number.is_some() && number == *task) || lower.contains(word.as_str())
+                    if let Some(note) = number_after(word, "note:") {
+                        return *kind == RecordKind::Note && *id == note;
+                    }
+                    if let Some(number) = number_after(word, "#") {
+                        return *task == Some(number) || names(&lower, word);
+                    }
+                    lower.contains(word.as_str())
                 })
             })
-            .map(|(kind, id, task_id, text, at)| {
-                let text = if kind == RecordKind::Note { text } else { excerpt(&text, &words) };
-                Match { kind, id, task_id, text, at }
-            })
+            .map(|(kind, id, task_id, text, at)| Match { kind, id, task_id, text, at })
             .collect();
         found.sort_by(|a, b| b.at.cmp(&a.at));
         found.truncate(limit);
+        let mut room = WHOLE_NOTES;
+        for one in &mut found {
+            let size = one.text.chars().count();
+            if one.kind == RecordKind::Note && size <= room {
+                room -= size;
+            } else {
+                one.text = excerpt(&one.text, &words);
+            }
+        }
         Ok(found)
     }
+}
+
+fn number_after(word: &str, start: &str) -> Option<i64> {
+    word.strip_prefix(start)?.parse().ok()
+}
+
+/// Whether the text has the number, and not only a longer one that begins like it.
+fn names(text: &str, number: &str) -> bool {
+    text.match_indices(number)
+        .any(|(at, _)| !text[at + number.len()..].starts_with(|c: char| c.is_ascii_digit()))
 }
 
 fn find_note(conn: &Connection, project_id: i64, id: i64) -> Result<Note> {

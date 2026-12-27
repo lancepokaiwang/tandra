@@ -568,7 +568,7 @@ fn work_can_be_saved_paused_and_found_again() {
     assert_eq!(found.as_array().unwrap().len(), 3);
     let changed = s.ok(
         "save_note",
-        json!({ "project_path": p, "from": "codex", "note_id": note["id"], "title": "測試", "content": "用 cargo test" }),
+        json!({ "project_path": p, "from": "codex", "note_id": note["id"], "updated_at": note["updated_at"], "title": "測試", "content": "用 cargo test" }),
     );
     assert_eq!(changed["id"], note["id"]);
     s.ok("resume_task", json!({ "project_path": p, "task_id": id }));

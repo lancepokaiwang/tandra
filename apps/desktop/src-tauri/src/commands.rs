@@ -739,7 +739,7 @@ pub fn save_note(
     title: String,
     content: String,
 ) -> Result<()> {
-    app.store()?.save_note(project_id, NewNote { id, title, content, from: None })?;
+    app.store()?.save_note(project_id, NewNote { id, title, content, from: None, seen: None })?;
     Ok(())
 }
 
@@ -758,8 +758,8 @@ pub fn pause_task(
 ) -> Result<()> {
     let store = app.store()?;
     match reason {
-        Some(reason) => store.pause_task(project_id, task_id, &reason)?,
-        None => store.resume_task(project_id, task_id)?,
+        Some(reason) => store.pause_task(project_id, task_id, &reason, true)?,
+        None => store.resume_task(project_id, task_id, true)?,
     };
     Ok(())
 }
@@ -789,9 +789,10 @@ pub fn update_task(
     assignee: Option<Agent>,
     unassign: Option<bool>,
     checklist: Option<Vec<String>>,
+    checklist_before: Option<Vec<String>>,
 ) -> Result<()> {
     let unassign = unassign.unwrap_or_default();
-    let resumes = status == Some(Status::InProgress);
+    let resume = matches!(status, Some(Status::InProgress | Status::Done));
     let patch = TaskPatch {
         title,
         description,
@@ -799,13 +800,11 @@ pub fn update_task(
         assignee,
         unassign,
         checklist,
+        checklist_before,
+        resume,
         ..Default::default()
     };
-    let store = app.store()?;
-    if resumes {
-        store.resume_task(project_id, task_id)?;
-    }
-    store.update_task(project_id, task_id, patch)?;
+    app.store()?.update_task(project_id, task_id, patch)?;
     Ok(())
 }
 

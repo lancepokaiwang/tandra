@@ -125,6 +125,9 @@ struct ResumeTaskParams {
     /// computer. A path inside a sandbox or virtual machine does not work.
     project_path: String,
     task_id: i64,
+    /// True only if the user has told you that this task should go on. A task
+    /// with `paused_by_user` needs it.
+    user_asked: Option<bool>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -152,6 +155,9 @@ struct SaveNoteParams {
     from: Agent,
     /// The note to replace. Leave out for a new one.
     note_id: Option<i64>,
+    /// With `note_id`: the `updated_at` of the note as you have read it. The
+    /// search calls it `at`.
+    updated_at: Option<String>,
     /// At most 100 characters.
     title: String,
     /// All of the note, at most 4000 characters.
@@ -163,7 +169,8 @@ struct SearchRecordsParams {
     /// Absolute path of the folder you are working in, as on the user's
     /// computer. A path inside a sandbox or virtual machine does not work.
     project_path: String,
-    /// Words that all have to be in the record. `#12` means task 12.
+    /// Words that all have to be in the record. `#12` means
+    /// task 12, and `note:5` gives all of note 5.
     query: String,
     /// Defaults to 20, at most 50.
     limit: Option<usize>,
@@ -273,6 +280,7 @@ impl Tandra {
             parent_id: p.parent_id,
             after: p.after,
             checklist: p.checklist,
+            ..Default::default()
         };
         self.run(&p.project_path, |store, project| store.update_task(project.id, p.task_id, patch))
     }
@@ -306,15 +314,17 @@ impl Tandra {
     )]
     fn pause_task(&self, Parameters(p): Parameters<PauseTaskParams>) -> ToolResult {
         self.run(&p.project_path, |store, project| {
-            store.pause_task(project.id, p.task_id, &p.reason)
+            store.pause_task(project.id, p.task_id, &p.reason, false)
         })
     }
 
     #[tool(
-        description = "End the pause of a task. Only call this when the user wants the task to go on, or when what the pause waited for is there."
+        description = "End the pause of a task. If `paused_by_user` is true, only call this when the user tells you that the task should go on. Otherwise also when what the pause waited for is there."
     )]
     fn resume_task(&self, Parameters(p): Parameters<ResumeTaskParams>) -> ToolResult {
-        self.run(&p.project_path, |store, project| store.resume_task(project.id, p.task_id))
+        self.run(&p.project_path, |store, project| {
+            store.resume_task(project.id, p.task_id, p.user_asked.unwrap_or_default())
+        })
     }
 
     #[tool(
@@ -335,12 +345,18 @@ impl Tandra {
         description = "Write down something about the project that every later conversation should know: how to build and test it, conventions, traps. Change an existing note with note_id rather than add a similar one, and keep what is still right in it. Never write passwords or keys. For the state of a task use save_progress, and for a choice with its reason add_decision."
     )]
     fn save_note(&self, Parameters(p): Parameters<SaveNoteParams>) -> ToolResult {
-        let new = NewNote { id: p.note_id, title: p.title, content: p.content, from: Some(p.from) };
+        let new = NewNote {
+            id: p.note_id,
+            title: p.title,
+            content: p.content,
+            from: Some(p.from),
+            seen: p.updated_at,
+        };
         self.run(&p.project_path, |store, project| store.save_note(project.id, new))
     }
 
     #[tool(
-        description = "Find earlier tasks, handoffs, progress, decisions and notes of the project by words, newest first. Use this before you repeat work or ask the user about something from before, and to read a note that get_project_context shows without its content.",
+        description = "Find earlier tasks, handoffs, progress, decisions and notes of the project by words, newest first. Use this before you repeat work or ask the user about something from before, and to read a note that get_project_context shows without its content (`note:` and its id).",
         annotations(read_only_hint = true)
     )]
     fn search_records(&self, Parameters(p): Parameters<SearchRecordsParams>) -> ToolResult {

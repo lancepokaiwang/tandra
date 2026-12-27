@@ -58,12 +58,15 @@ test('a paused task says why, cannot be handed over, and goes on again', async (
   await click('繼續')
   expect(backend.sent('pause_task')).toEqual([{ projectId: 1, taskId: 7, reason: null }])
   await waitFor(() => expect(screen.queryByRole('button', { name: '繼續' })).toBeNull())
+  expect(document.activeElement?.tagName).toBe('ARTICLE')
 })
 
-test('a paused task asks for nothing, unless an agent has a question', () => {
+test('a paused task asks for nothing, unless an agent has a question or its run holds up others', () => {
   const failed = { ...PAUSED, latest_dispatch: { ...DISPATCH, status: 'failed' } } as unknown as Task
   expect(needOf(failed)).toBeUndefined()
   expect(needOf({ ...failed, status: 'waiting' })).toBe('answer')
+  const waiting = { ...PAUSED, latest_dispatch: { ...DISPATCH, status: 'waiting' } } as unknown as Task
+  expect(needOf(waiting)).toBe('answer')
 })
 
 test('the menu of a task pauses it and lets it go on', async () => {
@@ -104,7 +107,7 @@ test('the checklist is written with one item per line', async () => {
   await userEvent.type(field, '\n\n Is fast ')
   await click('儲存')
   await waitFor(() =>
-    expect(backend.sent('update_task')).toEqual([{ projectId: 1, taskId: 7, checklist: ['Tests pass', 'Has a hint', 'Is fast'] }]),
+    expect(backend.sent('update_task')).toEqual([{ projectId: 1, taskId: 7, checklist: ['Tests pass', 'Has a hint', 'Is fast'], checklistBefore: ['Tests pass', 'Has a hint'] }]),
   )
 })
 

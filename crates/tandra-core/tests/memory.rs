@@ -42,7 +42,8 @@ impl Fixture {
         title: &str,
         content: &str,
     ) -> tandra_core::Result<tandra_core::Note> {
-        let new = NewNote { id, title: title.into(), content: content.into(), from: None };
+        let new =
+            NewNote { id, title: title.into(), content: content.into(), from: None, seen: None };
         self.store.save_note(self.project, new)
     }
 }
@@ -56,13 +57,13 @@ fn a_paused_task_waits_until_it_is_resumed() {
     let f = fixture();
     let id = f.task("a");
     f.set(id, Status::InProgress).unwrap();
-    assert!(matches!(f.store.pause_task(f.project, id, " "), Err(Error::Invalid(_))));
-    let task = f.store.pause_task(f.project, id, "too early").unwrap();
+    assert!(matches!(f.store.pause_task(f.project, id, " ", false), Err(Error::Invalid(_))));
+    let task = f.store.pause_task(f.project, id, "too early", false).unwrap();
     assert_eq!((task.status, task.paused.as_deref()), (Status::Todo, Some("too early")));
     let error = f.set(id, Status::InProgress).unwrap_err().to_string();
     assert!(error.contains("too early") && error.contains("resume_task"), "{error}");
     assert!(f.store.dispatch_task(f.project, dispatch(id)).is_err());
-    assert_eq!(f.store.resume_task(f.project, id).unwrap().paused, None);
+    assert_eq!(f.store.resume_task(f.project, id, false).unwrap().paused, None);
     f.set(id, Status::InProgress).unwrap();
     let pauses = f.store.task_history(f.project, id).unwrap().pauses;
     let reasons: Vec<_> = pauses.iter().map(|p| p.reason.as_deref()).collect();
@@ -75,9 +76,9 @@ fn a_dispatch_of_a_paused_task_does_not_start() {
     let id = f.task("a");
     f.store.set_auto_dispatch(f.project, true).unwrap();
     f.store.dispatch_task(f.project, dispatch(id)).unwrap();
-    f.store.pause_task(f.project, id, "wait").unwrap();
+    f.store.pause_task(f.project, id, "wait", false).unwrap();
     assert_eq!(f.store.claim_dispatch("r").unwrap(), None);
-    f.store.resume_task(f.project, id).unwrap();
+    f.store.resume_task(f.project, id, false).unwrap();
     assert!(f.store.claim_dispatch("r").unwrap().is_some());
 }
 
@@ -85,9 +86,9 @@ fn a_dispatch_of_a_paused_task_does_not_start() {
 fn work_that_is_done_is_not_paused() {
     let f = fixture();
     let id = f.task("a");
-    f.store.pause_task(f.project, id, "wait").unwrap();
+    f.store.pause_task(f.project, id, "wait", false).unwrap();
     assert_eq!(f.set(id, Status::Done).unwrap().paused, None);
-    assert!(f.store.pause_task(f.project, id, "wait").is_err());
+    assert!(f.store.pause_task(f.project, id, "wait", false).is_err());
 }
 
 #[test]
@@ -176,7 +177,13 @@ fn a_note_of_another_project_stays() {
     let other = f.store.add_project("q", &other.to_string_lossy()).unwrap().id;
     let note = f.note(None, "x", "y").unwrap();
     assert!(f.store.delete_note(other, note.id).is_err());
-    let new = NewNote { id: Some(note.id), title: "z".into(), content: "z".into(), from: None };
+    let new = NewNote {
+        id: Some(note.id),
+        title: "z".into(),
+        content: "z".into(),
+        from: None,
+        seen: None,
+    };
     assert!(f.store.save_note(other, new).is_err());
     assert!(f.store.search(other, "x", 10).unwrap().is_empty());
 }
@@ -213,7 +220,7 @@ fn nothing_is_left_of_what_is_deleted() {
     let new = NewTask { title: "a".into(), checklist: vec!["x".into()], ..Default::default() };
     let id = f.store.create(f.project, new).unwrap().id;
     f.progress(id, "x");
-    f.store.pause_task(f.project, id, "x").unwrap();
+    f.store.pause_task(f.project, id, "x", false).unwrap();
     f.store.delete_task(f.project, id).unwrap();
     let count = |f: &Fixture| {
         let conn = rusqlite::Connection::open(f._dir.path().join("data/tandra.db")).unwrap();
@@ -226,8 +233,121 @@ fn nothing_is_left_of_what_is_deleted() {
     let new = NewTask { title: "b".into(), checklist: vec!["x".into()], ..Default::default() };
     let id = f.store.create(f.project, new).unwrap().id;
     f.progress(id, "x");
-    f.store.pause_task(f.project, id, "x").unwrap();
+    f.store.pause_task(f.project, id, "x", false).unwrap();
     f.note(None, "x", "y").unwrap();
     f.store.remove_project(f.project).unwrap();
     assert_eq!(count(&f), [0; 4]);
+}
+
+#[test]
+fn only_the_word_of_the_user_ends_their_pause() {
+    let f = fixture();
+    let id = f.task("a");
+    f.store.pause_task(f.project, id, "mine", true).unwrap();
+    assert!(f.store.pause_task(f.project, id, "other", false).is_err());
+    let error = f.store.resume_task(f.project, id, false).unwrap_err().to_string();
+    assert!(error.contains("mine") && error.contains("user_asked"), "{error}");
+    // Finishing it and starting again is no way around.
+    f.set(id, Status::Done).unwrap();
+    assert!(f.set(id, Status::InProgress).is_err());
+    let task = f.set(id, Status::Todo).unwrap();
+    assert_eq!((task.paused.as_deref(), task.paused_by_user), (Some("mine"), true));
+    // The user may replace the reason, and start the task in one step.
+    f.store.pause_task(f.project, id, "new", true).unwrap();
+    let start = |checklist| TaskPatch {
+        status: Some(Status::InProgress),
+        resume: true,
+        checklist,
+        ..Default::default()
+    };
+    let bad = Some(vec!["x".to_owned(); 51]);
+    assert!(f.store.update_task(f.project, id, start(bad)).is_err());
+    assert!(f.store.list_tasks(f.project, false).unwrap()[0].paused.is_some());
+    let task = f.store.update_task(f.project, id, start(None)).unwrap();
+    assert_eq!((task.status, task.paused, task.paused_by_user), (Status::InProgress, None, false));
+    f.store.pause_task(f.project, id, "again", true).unwrap();
+    assert_eq!(f.store.resume_task(f.project, id, true).unwrap().paused, None);
+}
+
+#[test]
+fn an_agent_replaces_only_the_note_that_it_has_read() {
+    let f = fixture();
+    let old = f.note(None, "Port", "80").unwrap();
+    let save = |seen: Option<&str>| {
+        let from = Some(Agent::Codex);
+        let (title, content) = ("Port".into(), "8080".into());
+        let new = NewNote { id: Some(old.id), title, content, from, seen: seen.map(Into::into) };
+        f.store.save_note(f.project, new)
+    };
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    let now = f.note(Some(old.id), "Port", "81, said the user").unwrap();
+    for seen in [None, Some(old.updated_at.as_str())] {
+        let error = save(seen).unwrap_err().to_string();
+        assert!(error.contains("81, said the user") && error.contains(&now.updated_at), "{error}");
+    }
+    let shown = f.store.context(f.project).unwrap().notes[0].updated_at.clone();
+    assert_eq!(save(shown.as_deref()).unwrap().content, "8080");
+}
+
+#[test]
+fn a_changed_checklist_keeps_what_was_added_meanwhile() {
+    let f = fixture();
+    let id = f.task("a");
+    let list = |items: &[&str], before: Option<&[&str]>| {
+        let own = |all: &[&str]| all.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (checklist, checklist_before) = (Some(own(items)), before.map(own));
+        let patch = TaskPatch { checklist, checklist_before, ..Default::default() };
+        let task = f.store.update_task(f.project, id, patch).unwrap();
+        task.checklist.into_iter().map(|i| i.text).collect::<Vec<_>>()
+    };
+    list(&["a", "b", "of the agent"], None);
+    assert_eq!(list(&["a", "c"], Some(&["a", "b"])), ["a", "c", "of the agent"]);
+    assert_eq!(list(&["a"], Some(&["a", "c", "of the agent"])), ["a"]);
+}
+
+#[test]
+fn the_search_does_not_flood_the_reader() {
+    let f = fixture();
+    let ids: Vec<i64> =
+        (0..60).map(|n| f.note(None, &format!("n{n}"), &"word ".repeat(700)).unwrap().id).collect();
+    let size = |query: &str| -> usize {
+        let found = f.store.search(f.project, query, 50).unwrap();
+        found.iter().map(|m| m.text.chars().count()).sum()
+    };
+    assert!(size("word") < 32_000, "{}", size("word"));
+    // One note can always be read as a whole.
+    let found = f.store.search(f.project, &format!("note:{}", ids[0]), 20).unwrap();
+    assert_eq!((found.len(), found[0].id), (1, ids[0]));
+    assert!(found[0].text.chars().count() > 3400);
+}
+
+#[test]
+fn a_number_is_not_the_start_of_a_longer_one() {
+    let f = fixture();
+    for n in 1..=12 {
+        f.task(&format!("t{n}"));
+    }
+    f.store.add_decision(f.project, "After #12", "").unwrap();
+    f.store.add_decision(f.project, "Like #1, too", "").unwrap();
+    let found = |query: &str| f.store.search(f.project, query, 50).unwrap().len();
+    assert_eq!((found("#1"), found("#12")), (2, 2));
+}
+
+#[test]
+fn what_an_older_program_leaves_is_cleaned_up() {
+    let f = fixture();
+    let new = NewTask { title: "a".into(), checklist: vec!["x".into()], ..Default::default() };
+    let id = f.store.create(f.project, new).unwrap().id;
+    f.progress(id, "x");
+    f.store.pause_task(f.project, id, "x", true).unwrap();
+    f.note(None, "x", "y").unwrap();
+    let data = f._dir.path().join("data");
+    let conn = rusqlite::Connection::open(data.join("tandra.db")).unwrap();
+    conn.execute_batch("DELETE FROM task_events; DELETE FROM tasks; DELETE FROM projects;")
+        .unwrap();
+    Store::open(&data).unwrap();
+    for table in ["checklist", "task_progress", "task_pauses", "notes"] {
+        let sql = format!("SELECT count(*) FROM {table}");
+        assert_eq!(conn.query_row(&sql, [], |r| r.get::<_, i64>(0)).unwrap(), 0, "{table}");
+    }
 }

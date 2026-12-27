@@ -279,6 +279,7 @@ export function TaskView(props: {
   const t = useTexts()
   const actions = useTaskActions()
   const hintId = useId()
+  const article = useRef<HTMLElement>(null)
   // A second agent would get in the way of the one that runs the dispatch.
   const paused = isPaused(task)
   const [error, setError] = useState<unknown>()
@@ -304,7 +305,7 @@ export function TaskView(props: {
     </li>
   )
   return (
-    <article className={`task-view ${task.status}`} tabIndex={0}>
+    <article ref={article} className={`task-view ${task.status}`} tabIndex={0}>
       {whole && (
         <button className="ghost up" onClick={() => props.onTask(whole.id)}>
           <Icon name="back" size={13} />
@@ -343,7 +344,8 @@ export function TaskView(props: {
             className="primary"
             onClick={() => {
               setError(undefined)
-              actions.resume(task).catch(setError)
+              // The button goes away, and the focus would go with it.
+              actions.resume(task).then(() => article.current?.focus(), setError)
             }}
           >
             {t.goOn}

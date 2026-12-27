@@ -80,6 +80,8 @@ pub struct Task {
     pub after: Vec<i64>,
     /// Why nobody should work on it now.
     pub paused: Option<String>,
+    /// Whether the user has paused it. Then only they decide when it goes on.
+    pub paused_by_user: bool,
     pub checklist: Vec<CheckItem>,
 }
 
@@ -126,6 +128,10 @@ pub struct TaskPatch {
     pub after: Option<Vec<i64>>,
     /// Replaces the whole list. What has the same text stays checked.
     pub checklist: Option<Vec<String>>,
+    /// The list that was changed. What others have added since then stays.
+    pub checklist_before: Option<Vec<String>>,
+    /// Ends a pause, because the user is the one who changes the task.
+    pub resume: bool,
 }
 
 /// A pause of a task, or its end.
@@ -164,6 +170,7 @@ impl Task {
             parent_id: row.get("parent_id")?,
             after,
             paused: row.get("paused")?,
+            paused_by_user: row.get("paused_by_user")?,
             checklist: serde_json::from_str(&items).unwrap_or_default(),
         })
     }
@@ -208,7 +215,7 @@ impl Store {
         insert_event(&tx, id, None, Status::Todo, &at)?;
         set_parent(&tx, project_id, id, new.parent_id)?;
         set_after(&tx, project_id, id, &new.after)?;
-        set_checklist(&tx, id, &new.checklist)?;
+        set_checklist(&tx, id, &new.checklist, None)?;
         let task = find_task(&tx, project_id, id)?;
         tx.commit()?;
         Ok(task)
@@ -216,27 +223,47 @@ impl Store {
 
     /// Nobody should go on with the task until [`Store::resume_task`]. It goes
     /// back to `todo`, so its time does not count any more.
-    pub fn pause_task(&self, project_id: i64, task_id: i64, reason: &str) -> Result<Task> {
+    pub fn pause_task(
+        &self,
+        project_id: i64,
+        task_id: i64,
+        reason: &str,
+        by_user: bool,
+    ) -> Result<Task> {
         let reason = reason.trim();
         if reason.is_empty() {
             return Err(Error::Invalid("say in `reason` why the task is paused".into()));
         }
         let tx = self.write_tx()?;
-        if find_task(&tx, project_id, task_id)?.status == Status::Done {
+        let old = find_task(&tx, project_id, task_id)?;
+        if old.status == Status::Done {
             return Err(Error::Invalid(format!("task {task_id} is already done")));
+        }
+        if let (false, true, Some(reason)) = (by_user, old.paused_by_user, &old.paused) {
+            return Err(Error::Invalid(format!(
+                "the user has already paused task {task_id}: {reason}. Leave it as it is"
+            )));
         }
         let patch = TaskPatch { status: Some(Status::Todo), ..Default::default() };
         patch_task(&tx, project_id, task_id, patch)?;
-        set_paused(&tx, task_id, Some(reason))?;
+        set_paused(&tx, task_id, Some(reason), by_user)?;
         let task = find_task(&tx, project_id, task_id)?;
         tx.commit()?;
         Ok(task)
     }
 
-    pub fn resume_task(&self, project_id: i64, task_id: i64) -> Result<Task> {
+    /// A pause of the user ends only if they want it.
+    pub fn resume_task(&self, project_id: i64, task_id: i64, user_asked: bool) -> Result<Task> {
         let tx = self.write_tx()?;
-        if find_task(&tx, project_id, task_id)?.paused.is_some() {
-            set_paused(&tx, task_id, None)?;
+        let old = find_task(&tx, project_id, task_id)?;
+        if let Some(reason) = &old.paused {
+            if old.paused_by_user && !user_asked {
+                return Err(Error::Invalid(format!(
+                    "the user has paused task {task_id}: {reason}. Ask them, and set \
+                     `user_asked` only if they say that it should go on"
+                )));
+            }
+            set_paused(&tx, task_id, None, false)?;
         }
         let task = find_task(&tx, project_id, task_id)?;
         tx.commit()?;
@@ -365,20 +392,23 @@ pub(crate) fn patch_task(
         set_after(conn, project_id, task_id, after)?;
     }
     if let Some(checklist) = &patch.checklist {
-        set_checklist(conn, task_id, checklist)?;
+        set_checklist(conn, task_id, checklist, patch.checklist_before.as_deref())?;
     }
     let mut old = find_task(conn, project_id, task_id)?;
     if let Some(reason) = &old.paused {
+        // A pause of the user outlives `done`, so that opening the task again does not end it.
+        let over = patch.status == Some(Status::Done) || old.status == Status::Done;
         match patch.status {
+            _ if patch.resume || (over && !old.paused_by_user) => {
+                set_paused(conn, task_id, None, false)?;
+                old.paused = None;
+                old.paused_by_user = false;
+            }
             Some(Status::InProgress) => {
                 return Err(Error::Invalid(format!(
                     "task {task_id} is paused: {reason}. If the user wants it to go on, \
                      call resume_task first"
                 )));
-            }
-            Some(Status::Done) => {
-                set_paused(conn, task_id, None)?;
-                old.paused = None;
             }
             _ => {}
         }
@@ -462,11 +492,16 @@ fn set_after(conn: &Connection, project_id: i64, task_id: i64, after: &[i64]) ->
     Ok(())
 }
 
-fn set_checklist(conn: &Connection, task_id: i64, items: &[String]) -> Result<()> {
+fn set_checklist(
+    conn: &Connection,
+    task_id: i64,
+    items: &[String],
+    before: Option<&[String]>,
+) -> Result<()> {
     if items.len() > MAX_ITEMS {
         return Err(Error::Invalid(format!("a checklist has at most {MAX_ITEMS} items")));
     }
-    let mut old: Vec<CheckItem> = conn
+    let mut left: Vec<CheckItem> = conn
         .prepare("SELECT id, text, done FROM checklist WHERE task_id = ?1 ORDER BY place")?
         .query_map([task_id], |r| {
             Ok(CheckItem { id: r.get(0)?, text: r.get(1)?, done: r.get(2)? })
@@ -476,8 +511,8 @@ fn set_checklist(conn: &Connection, task_id: i64, items: &[String]) -> Result<()
         if text.is_empty() {
             return Err(Error::Invalid("an item of the checklist is empty".into()));
         }
-        if let Some(at) = old.iter().position(|item| item.text == text) {
-            let id = old.remove(at).id;
+        if let Some(at) = left.iter().position(|item| item.text == text) {
+            let id = left.remove(at).id;
             conn.execute("UPDATE checklist SET place = ?1 WHERE id = ?2", params![place, id])?;
         } else {
             conn.execute(
@@ -486,17 +521,25 @@ fn set_checklist(conn: &Connection, task_id: i64, items: &[String]) -> Result<()
             )?;
         }
     }
-    for item in old {
+    let is_new = |item: &CheckItem| before.is_some_and(|before| !before.contains(&item.text));
+    let (added, gone): (Vec<_>, Vec<_>) = left.into_iter().partition(is_new);
+    if items.len() + added.len() > MAX_ITEMS {
+        return Err(Error::Invalid(format!("a checklist has at most {MAX_ITEMS} items")));
+    }
+    for (place, item) in (items.len() as i64..).zip(added) {
+        conn.execute("UPDATE checklist SET place = ?1 WHERE id = ?2", params![place, item.id])?;
+    }
+    for item in gone {
         conn.execute("DELETE FROM checklist WHERE id = ?1", [item.id])?;
     }
     Ok(())
 }
 
-fn set_paused(conn: &Connection, task_id: i64, reason: Option<&str>) -> Result<()> {
+fn set_paused(conn: &Connection, task_id: i64, reason: Option<&str>, by_user: bool) -> Result<()> {
     let at = now(conn)?;
     conn.execute(
-        "UPDATE tasks SET paused = ?1, updated_at = ?2 WHERE id = ?3",
-        params![reason, at, task_id],
+        "UPDATE tasks SET paused = ?1, updated_at = ?2, paused_by_user = ?3 WHERE id = ?4",
+        params![reason, at, by_user, task_id],
     )?;
     conn.execute(
         "INSERT INTO task_pauses (task_id, reason, at) VALUES (?1, ?2, ?3)",

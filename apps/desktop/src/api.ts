@@ -279,6 +279,8 @@ export const removeProject = (projectId: number) => invoke<void>('remove_project
 export type TaskChange = Partial<Pick<Task, 'title' | 'description' | 'status' | 'assignee'>> & {
   /** Items with the same words stay ticked. */
   checklist?: string[]
+  /** The list that was changed. What an agent has added since then stays. */
+  checklistBefore?: string[]
 }
 export const updateTask = ({ project_id, id }: Task, { assignee, ...change }: TaskChange) =>
   invoke<void>('update_task', {

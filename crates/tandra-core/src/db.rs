@@ -247,6 +247,15 @@ impl Store {
         add_column(&tx, "tasks", "parent_id", "INTEGER")?;
         // Not a status: programs of an earlier version cannot read one that they do not know.
         add_column(&tx, "tasks", "paused", "TEXT")?;
+        add_column(&tx, "tasks", "paused_by_user", "INTEGER NOT NULL DEFAULT 0")?;
+        // Programs of an earlier version delete tasks and projects without these.
+        for table in ["checklist", "task_pauses", "task_progress"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE task_id NOT IN (SELECT id FROM tasks)"),
+                [],
+            )?;
+        }
+        tx.execute("DELETE FROM notes WHERE project_id NOT IN (SELECT id FROM projects)", [])?;
         tx.commit()?;
         Ok(store)
     }

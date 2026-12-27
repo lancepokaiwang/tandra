@@ -11,8 +11,8 @@ export type Need = 'answer' | 'allow' | 'look'
 
 /** Work is often called waiting although its dispatch is what waits. */
 export function needOf(task: Task): Need | undefined {
-  // The user or an agent has put it aside, so its dispatch can wait, too.
-  if (isPaused(task)) return task.status === 'waiting' ? 'answer' : undefined
+  // It is put aside. Only a run that still waits for the user counts, because the agent takes no other work until then.
+  if (isPaused(task)) return task.status === 'waiting' || task.latest_dispatch?.status === 'waiting' ? 'answer' : undefined
   const d = task.latest_dispatch
   // What became of the work does not matter any more once the task is done.
   const counts = !!d && (task.status !== 'done' || d.kind === 'review')

@@ -733,7 +733,10 @@ fn cancel_unstarted(conn: &Connection, id: i64, reason: &str) -> Result<()> {
 
 fn require_unpaused(task: &Task) -> Result<()> {
     match &task.paused {
-        Some(reason) => Err(Error::Invalid(format!("task {} is paused: {reason}", task.id))),
+        Some(reason) => Err(Error::Invalid(format!(
+            "task {} is paused: {reason}. If the user wants it to go on, call resume_task first",
+            task.id
+        ))),
         None => Ok(()),
     }
 }
