@@ -4,6 +4,7 @@ mod activity;
 mod db;
 mod dispatch;
 mod link;
+mod memory;
 mod path;
 mod project;
 mod record;
@@ -16,8 +17,9 @@ pub use dispatch::{
     Claimed, Dispatch, DispatchKind, DispatchStatus, NewDispatch, Progress, Review,
 };
 pub use link::{DispatchLink, LinkParent};
+pub use memory::{Checkpoint, ContextNote, Match, NewCheckpoint, NewNote, Note, RecordKind};
 pub use path::normalize_path;
 pub use project::Project;
 pub use record::{Context, Decision, Handoff, NewHandoff, TaskHistory, TaskWithHandoff};
-pub use task::{Agent, Status, Task, TaskEvent, TaskPatch};
+pub use task::{Agent, CheckItem, NewTask, Pause, Status, Task, TaskEvent, TaskPatch};
 pub use work::Work;

@@ -89,6 +89,42 @@ CREATE TABLE IF NOT EXISTS dispatch_conversations (
     conversation TEXT NOT NULL,
     PRIMARY KEY (dispatch_id, attempt)
 );
+-- Without REFERENCES for the same reason as task_order.
+CREATE TABLE IF NOT EXISTS checklist (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    place   INTEGER NOT NULL,
+    text    TEXT NOT NULL,
+    done    INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS checklist_by_task ON checklist(task_id);
+-- A pause has a reason, and its end has none.
+CREATE TABLE IF NOT EXISTS task_pauses (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    reason  TEXT,
+    at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS task_pauses_by_task ON task_pauses(task_id);
+CREATE TABLE IF NOT EXISTS task_progress (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id    INTEGER NOT NULL,
+    from_agent TEXT NOT NULL,
+    done       TEXT NOT NULL,
+    next       TEXT NOT NULL,
+    files      TEXT NOT NULL,
+    at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS task_progress_by_task ON task_progress(task_id);
+CREATE TABLE IF NOT EXISTS notes (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL,
+    title      TEXT NOT NULL,
+    content    TEXT NOT NULL,
+    from_agent TEXT,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS notes_by_project ON notes(project_id);
 ";
 
 #[derive(Debug, thiserror::Error)]
@@ -209,6 +245,8 @@ impl Store {
         add_column(&tx, "handoffs", "request", "TEXT")?;
         add_column(&tx, "projects", "auto_dispatch", "INTEGER NOT NULL DEFAULT 0")?;
         add_column(&tx, "tasks", "parent_id", "INTEGER")?;
+        // Not a status: programs of an earlier version cannot read one that they do not know.
+        add_column(&tx, "tasks", "paused", "TEXT")?;
         tx.commit()?;
         Ok(store)
     }

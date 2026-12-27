@@ -1,4 +1,4 @@
-//! The ten tools. Everything here is read by agents, so it is in English.
+//! The tools. Everything here is read by agents, so it is in English.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -7,7 +7,8 @@ use rmcp::{ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tandra_core::{
-    Agent, Error, NewDispatch, NewHandoff, Project, Review, Status, Store, TaskPatch,
+    Agent, Error, NewCheckpoint, NewDispatch, NewHandoff, NewNote, NewTask, Project, Review,
+    Status, Store, TaskPatch,
 };
 
 use crate::schedule::ScheduleMessageParams;
@@ -51,6 +52,8 @@ struct CreateTaskParams {
     parent_id: Option<i64>,
     /// Numbers of the tasks that must be done before this one.
     after: Option<Vec<i64>>,
+    /// What has to be true before the task is done, one condition each.
+    checklist: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -70,6 +73,8 @@ struct UpdateTaskParams {
     /// Numbers of the tasks that must be done before this one. Replaces the
     /// earlier list.
     after: Option<Vec<i64>>,
+    /// Replaces the whole checklist. Items with the same text stay checked.
+    checklist: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -90,6 +95,78 @@ struct AddHandoffParams {
     /// The request code, if the message that asked for this handoff names one.
     /// Copy it exactly. Otherwise leave it out.
     request: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct CheckItemsParams {
+    /// Absolute path of the folder you are working in, as on the user's
+    /// computer. A path inside a sandbox or virtual machine does not work.
+    project_path: String,
+    task_id: i64,
+    /// The ids of the items in the task's `checklist`.
+    items: Vec<i64>,
+    /// False takes the check away. Defaults to true.
+    done: Option<bool>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct PauseTaskParams {
+    /// Absolute path of the folder you are working in, as on the user's
+    /// computer. A path inside a sandbox or virtual machine does not work.
+    project_path: String,
+    task_id: i64,
+    /// Why it has to wait, and for what.
+    reason: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct ResumeTaskParams {
+    /// Absolute path of the folder you are working in, as on the user's
+    /// computer. A path inside a sandbox or virtual machine does not work.
+    project_path: String,
+    task_id: i64,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct SaveProgressParams {
+    /// Absolute path of the folder you are working in, as on the user's
+    /// computer. A path inside a sandbox or virtual machine does not work.
+    project_path: String,
+    task_id: i64,
+    /// The agent you are. Every Claude app, including Cowork, is `claude-code`.
+    from: Agent,
+    /// What is finished so far.
+    done: String,
+    /// What you do next, and what is still open.
+    next: String,
+    /// The files that you have changed.
+    files: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct SaveNoteParams {
+    /// Absolute path of the folder you are working in, as on the user's
+    /// computer. A path inside a sandbox or virtual machine does not work.
+    project_path: String,
+    /// The agent you are. Every Claude app, including Cowork, is `claude-code`.
+    from: Agent,
+    /// The note to replace. Leave out for a new one.
+    note_id: Option<i64>,
+    /// At most 100 characters.
+    title: String,
+    /// All of the note, at most 4000 characters.
+    content: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct SearchRecordsParams {
+    /// Absolute path of the folder you are working in, as on the user's
+    /// computer. A path inside a sandbox or virtual machine does not work.
+    project_path: String,
+    /// Words that all have to be in the record. `#12` means task 12.
+    query: String,
+    /// Defaults to 20, at most 50.
+    limit: Option<usize>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -149,7 +226,7 @@ impl Tandra {
     }
 
     #[tool(
-        description = "Read the project's unfinished tasks, latest handoffs and latest decisions. Always call this before you start working.",
+        description = "Read the project's unfinished tasks, latest handoffs, progress and decisions, and its notes. Leave a task with `paused` alone until the user wants it to go on. Always call this before you start working.",
         annotations(read_only_hint = true)
     )]
     fn get_project_context(&self, Parameters(p): Parameters<ProjectParams>) -> ToolResult {
@@ -171,9 +248,15 @@ impl Tandra {
     )]
     fn create_task(&self, Parameters(p): Parameters<CreateTaskParams>) -> ToolResult {
         self.run(&p.project_path, |store, project| {
-            let description = p.description.as_deref().unwrap_or_default();
-            let after = p.after.unwrap_or_default();
-            store.create_part(project.id, &p.title, description, p.assignee, p.parent_id, &after)
+            let new = NewTask {
+                title: p.title,
+                description: p.description.unwrap_or_default(),
+                assignee: p.assignee,
+                parent_id: p.parent_id,
+                after: p.after.unwrap_or_default(),
+                checklist: p.checklist.unwrap_or_default(),
+            };
+            store.create(project.id, new)
         })
     }
 
@@ -189,6 +272,7 @@ impl Tandra {
             unassign: false,
             parent_id: p.parent_id,
             after: p.after,
+            checklist: p.checklist,
         };
         self.run(&p.project_path, |store, project| store.update_task(project.id, p.task_id, patch))
     }
@@ -206,6 +290,63 @@ impl Tandra {
             request: p.request,
         };
         self.run(&p.project_path, |store, project| store.add_handoff(project.id, handoff))
+    }
+
+    #[tool(
+        description = "Check items of a task's checklist, each as soon as it is true and you have seen that it is. Check all of them before you set the task to done, or tell the user which are open."
+    )]
+    fn check_items(&self, Parameters(p): Parameters<CheckItemsParams>) -> ToolResult {
+        self.run(&p.project_path, |store, project| {
+            store.check_items(project.id, p.task_id, &p.items, p.done.unwrap_or(true))
+        })
+    }
+
+    #[tool(
+        description = "Pause a task that should not go on for now, for example because the user says so or something outside is missing. It goes back to todo and is not dispatched until it is resumed. If you only need an answer from the user, set its status to waiting instead. Save its progress first."
+    )]
+    fn pause_task(&self, Parameters(p): Parameters<PauseTaskParams>) -> ToolResult {
+        self.run(&p.project_path, |store, project| {
+            store.pause_task(project.id, p.task_id, &p.reason)
+        })
+    }
+
+    #[tool(
+        description = "End the pause of a task. Only call this when the user wants the task to go on, or when what the pause waited for is there."
+    )]
+    fn resume_task(&self, Parameters(p): Parameters<ResumeTaskParams>) -> ToolResult {
+        self.run(&p.project_path, |store, project| store.resume_task(project.id, p.task_id))
+    }
+
+    #[tool(
+        description = "Save how far a task is while you go on working, so that nothing is lost if the conversation ends. Call this after each larger step. It does not change the task. When you stop, call add_handoff instead."
+    )]
+    fn save_progress(&self, Parameters(p): Parameters<SaveProgressParams>) -> ToolResult {
+        let new = NewCheckpoint {
+            task_id: p.task_id,
+            from: p.from,
+            done: p.done,
+            next: p.next,
+            files: p.files.unwrap_or_default(),
+        };
+        self.run(&p.project_path, |store, project| store.save_progress(project.id, new))
+    }
+
+    #[tool(
+        description = "Write down something about the project that every later conversation should know: how to build and test it, conventions, traps. Change an existing note with note_id rather than add a similar one, and keep what is still right in it. Never write passwords or keys. For the state of a task use save_progress, and for a choice with its reason add_decision."
+    )]
+    fn save_note(&self, Parameters(p): Parameters<SaveNoteParams>) -> ToolResult {
+        let new = NewNote { id: p.note_id, title: p.title, content: p.content, from: Some(p.from) };
+        self.run(&p.project_path, |store, project| store.save_note(project.id, new))
+    }
+
+    #[tool(
+        description = "Find earlier tasks, handoffs, progress, decisions and notes of the project by words, newest first. Use this before you repeat work or ask the user about something from before, and to read a note that get_project_context shows without its content.",
+        annotations(read_only_hint = true)
+    )]
+    fn search_records(&self, Parameters(p): Parameters<SearchRecordsParams>) -> ToolResult {
+        self.run(&p.project_path, |store, project| {
+            store.search(project.id, &p.query, p.limit.unwrap_or(20).clamp(1, 50))
+        })
     }
 
     #[tool(description = "Record a project decision and the reason for it.")]
@@ -287,7 +428,7 @@ impl Tandra {
 Pass your working folder as project_path in every call. \
 Before you start, call get_project_context. \
 Set a task to in_progress with update_task when you start it, and to done when finished. \
-Before you stop, call add_handoff with what is done and what is next. \
+Call save_progress after larger steps, and add_handoff before you stop. \
 Use dispatch_task only when asked to. \
 For reminders and anything later or repeated, use schedule_message in Tandra's chat window, not sleep, cron or automations."
 )]

@@ -91,6 +91,10 @@ impl Store {
             "decisions WHERE project_id = ?1",
             "task_events WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?1)",
             "task_order WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?1)",
+            "checklist WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?1)",
+            "task_pauses WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?1)",
+            "task_progress WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?1)",
+            "notes WHERE project_id = ?1",
             "tasks WHERE project_id = ?1",
         ] {
             tx.execute(&format!("DELETE FROM {table}"), [id])?;

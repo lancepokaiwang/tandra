@@ -5,7 +5,10 @@ use serde::Serialize;
 
 use crate::db::now;
 use crate::task::{find_task, patch_task};
-use crate::{Agent, Dispatch, Error, Project, Result, Status, Store, Task, TaskEvent, TaskPatch};
+use crate::{
+    Agent, Checkpoint, ContextNote, Dispatch, Error, Pause, Project, Result, Status, Store, Task,
+    TaskEvent, TaskPatch,
+};
 
 const CONTEXT_HANDOFFS: i64 = 5;
 const CONTEXT_DECISIONS: i64 = 10;
@@ -49,6 +52,8 @@ pub struct TaskWithHandoff {
     #[serde(flatten)]
     pub task: Task,
     pub latest_handoff: Option<Handoff>,
+    /// Only if it is newer than the handoff.
+    pub latest_progress: Option<Checkpoint>,
     /// The latest work dispatch, or its review if there is one.
     pub latest_dispatch: Option<Dispatch>,
 }
@@ -59,6 +64,8 @@ pub struct TaskHistory {
     pub events: Vec<TaskEvent>,
     pub handoffs: Vec<Handoff>,
     pub dispatches: Vec<Dispatch>,
+    pub progress: Vec<Checkpoint>,
+    pub pauses: Vec<Pause>,
 }
 
 /// What an agent needs to resume work. Every list is newest first.
@@ -69,10 +76,13 @@ pub struct Context {
     pub tasks: Vec<Task>,
     pub handoffs: Vec<Handoff>,
     pub decisions: Vec<Decision>,
+    /// Of unfinished tasks, saved after their latest handoff.
+    pub progress: Vec<Checkpoint>,
+    pub notes: Vec<ContextNote>,
 }
 
 impl Handoff {
-    fn from_row(row: &Row) -> rusqlite::Result<Handoff> {
+    pub(crate) fn from_row(row: &Row) -> rusqlite::Result<Handoff> {
         Ok(Handoff {
             id: row.get("id")?,
             task_id: row.get("task_id")?,
@@ -122,12 +132,14 @@ impl Store {
             )?
             .query_map([project_id], |r| Handoff::from_row(r).map(|h| (h.task_id, h)))?
             .collect::<rusqlite::Result<_>>()?;
+        let mut progress = self.latest_progress(project_id)?;
         let mut dispatches = self.latest_dispatches(project_id)?;
         let tasks = self.list_tasks(project_id, include_done)?;
         Ok(tasks
             .into_iter()
             .map(|task| TaskWithHandoff {
                 latest_handoff: latest.remove(&task.id),
+                latest_progress: progress.remove(&task.id),
                 latest_dispatch: dispatches.remove(&task.id),
                 task,
             })
@@ -145,6 +157,8 @@ impl Store {
             events: self.task_events(task_id)?,
             handoffs,
             dispatches: self.dispatches_of(task_id)?,
+            progress: self.progress_of(task_id)?,
+            pauses: self.pauses_of(task_id)?,
         })
     }
 
@@ -187,7 +201,14 @@ impl Store {
             .query_map([project_id, CONTEXT_HANDOFFS], Handoff::from_row)?
             .collect::<rusqlite::Result<_>>()?;
         let decisions = self.latest_decisions(project_id, CONTEXT_DECISIONS)?;
-        Ok(Context { project, tasks: self.list_tasks(project_id, false)?, handoffs, decisions })
+        Ok(Context {
+            project,
+            tasks: self.list_tasks(project_id, false)?,
+            handoffs,
+            decisions,
+            progress: self.context_progress(project_id)?,
+            notes: self.context_notes(project_id)?,
+        })
     }
 }
 

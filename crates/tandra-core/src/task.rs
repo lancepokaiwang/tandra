@@ -78,12 +78,38 @@ pub struct Task {
     pub parent_id: Option<i64>,
     /// Tasks that come before this one, in order of their numbers.
     pub after: Vec<i64>,
+    /// Why nobody should work on it now.
+    pub paused: Option<String>,
+    pub checklist: Vec<CheckItem>,
 }
+
+/// One thing that has to be true before the task is done.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckItem {
+    pub id: i64,
+    pub text: String,
+    pub done: bool,
+}
+
+const MAX_ITEMS: usize = 50;
 
 /// Every task with the tasks that come before it. Some of those can be gone.
 const SELECT: &str = "SELECT tasks.*, (SELECT group_concat(after_id) FROM task_order
     JOIN tasks AS before ON before.id = after_id
-    WHERE task_id = tasks.id) AS after_ids FROM tasks";
+    WHERE task_id = tasks.id) AS after_ids,
+    (SELECT json_group_array(json_object('id', id, 'text', text,
+            'done', json(iif(done, 'true', 'false'))) ORDER BY place)
+        FROM checklist WHERE task_id = tasks.id) AS items FROM tasks";
+
+#[derive(Debug, Clone, Default)]
+pub struct NewTask {
+    pub title: String,
+    pub description: String,
+    pub assignee: Option<Agent>,
+    pub parent_id: Option<i64>,
+    pub after: Vec<i64>,
+    pub checklist: Vec<String>,
+}
 
 /// Fields left as `None` stay unchanged.
 #[derive(Debug, Clone, Default)]
@@ -98,6 +124,16 @@ pub struct TaskPatch {
     pub parent_id: Option<i64>,
     /// Replaces the whole list.
     pub after: Option<Vec<i64>>,
+    /// Replaces the whole list. What has the same text stays checked.
+    pub checklist: Option<Vec<String>>,
+}
+
+/// A pause of a task, or its end.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Pause {
+    /// `None` when it ended.
+    pub reason: Option<String>,
+    pub at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -116,6 +152,7 @@ impl Task {
         let mut after: Vec<i64> =
             after.iter().flat_map(|ids| ids.split(',')).filter_map(|id| id.parse().ok()).collect();
         after.sort_unstable();
+        let items: String = row.get("items")?;
         Ok(Task {
             id: row.get("id")?,
             project_id: row.get("project_id")?,
@@ -126,6 +163,8 @@ impl Task {
             updated_at: row.get("updated_at")?,
             parent_id: row.get("parent_id")?,
             after,
+            paused: row.get("paused")?,
+            checklist: serde_json::from_str(&items).unwrap_or_default(),
         })
     }
 }
@@ -151,21 +190,90 @@ impl Store {
         parent_id: Option<i64>,
         after: &[i64],
     ) -> Result<Task> {
-        require_title(title)?;
+        let (title, description, after) = (title.into(), description.into(), after.to_vec());
+        let new = NewTask { title, description, assignee, parent_id, after, checklist: Vec::new() };
+        self.create(project_id, new)
+    }
+
+    pub fn create(&self, project_id: i64, new: NewTask) -> Result<Task> {
+        require_title(&new.title)?;
         let tx = self.write_tx()?;
         let at = now(&tx)?;
         tx.execute(
             "INSERT INTO tasks (project_id, title, description, status, assignee, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![project_id, title, description, Status::Todo, assignee, at],
+            params![project_id, new.title, new.description, Status::Todo, new.assignee, at],
         )?;
         let id = tx.last_insert_rowid();
         insert_event(&tx, id, None, Status::Todo, &at)?;
-        set_parent(&tx, project_id, id, parent_id)?;
-        set_after(&tx, project_id, id, after)?;
+        set_parent(&tx, project_id, id, new.parent_id)?;
+        set_after(&tx, project_id, id, &new.after)?;
+        set_checklist(&tx, id, &new.checklist)?;
         let task = find_task(&tx, project_id, id)?;
         tx.commit()?;
         Ok(task)
+    }
+
+    /// Nobody should go on with the task until [`Store::resume_task`]. It goes
+    /// back to `todo`, so its time does not count any more.
+    pub fn pause_task(&self, project_id: i64, task_id: i64, reason: &str) -> Result<Task> {
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return Err(Error::Invalid("say in `reason` why the task is paused".into()));
+        }
+        let tx = self.write_tx()?;
+        if find_task(&tx, project_id, task_id)?.status == Status::Done {
+            return Err(Error::Invalid(format!("task {task_id} is already done")));
+        }
+        let patch = TaskPatch { status: Some(Status::Todo), ..Default::default() };
+        patch_task(&tx, project_id, task_id, patch)?;
+        set_paused(&tx, task_id, Some(reason))?;
+        let task = find_task(&tx, project_id, task_id)?;
+        tx.commit()?;
+        Ok(task)
+    }
+
+    pub fn resume_task(&self, project_id: i64, task_id: i64) -> Result<Task> {
+        let tx = self.write_tx()?;
+        if find_task(&tx, project_id, task_id)?.paused.is_some() {
+            set_paused(&tx, task_id, None)?;
+        }
+        let task = find_task(&tx, project_id, task_id)?;
+        tx.commit()?;
+        Ok(task)
+    }
+
+    /// Checks items of the list, or takes the checks away.
+    pub fn check_items(
+        &self,
+        project_id: i64,
+        task_id: i64,
+        items: &[i64],
+        done: bool,
+    ) -> Result<Task> {
+        let tx = self.write_tx()?;
+        find_task(&tx, project_id, task_id)?;
+        for item in items {
+            let sql = "UPDATE checklist SET done = ?1 WHERE id = ?2 AND task_id = ?3";
+            if tx.execute(sql, params![done, item, task_id])? == 0 {
+                return Err(Error::Invalid(format!(
+                    "task {task_id} has no checklist item {item}; read the task again"
+                )));
+            }
+        }
+        tx.execute("UPDATE tasks SET updated_at = ?1 WHERE id = ?2", params![now(&tx)?, task_id])?;
+        let task = find_task(&tx, project_id, task_id)?;
+        tx.commit()?;
+        Ok(task)
+    }
+
+    /// Oldest first.
+    pub(crate) fn pauses_of(&self, task_id: i64) -> Result<Vec<Pause>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT reason, at FROM task_pauses WHERE task_id = ?1 ORDER BY id")?;
+        let rows = stmt.query_map([task_id], |r| Ok(Pause { reason: r.get(0)?, at: r.get(1)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn update_task(&self, project_id: i64, task_id: i64, patch: TaskPatch) -> Result<Task> {
@@ -202,6 +310,9 @@ impl Store {
             "handoffs WHERE task_id = ?1",
             "task_events WHERE task_id = ?1",
             "task_order WHERE task_id = ?1 OR after_id = ?1",
+            "checklist WHERE task_id = ?1",
+            "task_pauses WHERE task_id = ?1",
+            "task_progress WHERE task_id = ?1",
             "tasks WHERE id = ?1",
         ] {
             tx.execute(&format!("DELETE FROM {table}"), [task_id])?;
@@ -253,7 +364,25 @@ pub(crate) fn patch_task(
     if let Some(after) = &patch.after {
         set_after(conn, project_id, task_id, after)?;
     }
-    let old = find_task(conn, project_id, task_id)?;
+    if let Some(checklist) = &patch.checklist {
+        set_checklist(conn, task_id, checklist)?;
+    }
+    let mut old = find_task(conn, project_id, task_id)?;
+    if let Some(reason) = &old.paused {
+        match patch.status {
+            Some(Status::InProgress) => {
+                return Err(Error::Invalid(format!(
+                    "task {task_id} is paused: {reason}. If the user wants it to go on, \
+                     call resume_task first"
+                )));
+            }
+            Some(Status::Done) => {
+                set_paused(conn, task_id, None)?;
+                old.paused = None;
+            }
+            _ => {}
+        }
+    }
     let new = Task {
         title: patch.title.unwrap_or(old.title),
         description: patch.description.unwrap_or(old.description),
@@ -330,6 +459,49 @@ fn set_after(conn: &Connection, project_id: i64, task_id: i64, after: &[i64]) ->
             [task_id, before],
         )?;
     }
+    Ok(())
+}
+
+fn set_checklist(conn: &Connection, task_id: i64, items: &[String]) -> Result<()> {
+    if items.len() > MAX_ITEMS {
+        return Err(Error::Invalid(format!("a checklist has at most {MAX_ITEMS} items")));
+    }
+    let mut old: Vec<CheckItem> = conn
+        .prepare("SELECT id, text, done FROM checklist WHERE task_id = ?1 ORDER BY place")?
+        .query_map([task_id], |r| {
+            Ok(CheckItem { id: r.get(0)?, text: r.get(1)?, done: r.get(2)? })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    for (place, text) in (0_i64..).zip(items.iter().map(|text| text.trim())) {
+        if text.is_empty() {
+            return Err(Error::Invalid("an item of the checklist is empty".into()));
+        }
+        if let Some(at) = old.iter().position(|item| item.text == text) {
+            let id = old.remove(at).id;
+            conn.execute("UPDATE checklist SET place = ?1 WHERE id = ?2", params![place, id])?;
+        } else {
+            conn.execute(
+                "INSERT INTO checklist (task_id, place, text) VALUES (?1, ?2, ?3)",
+                params![task_id, place, text],
+            )?;
+        }
+    }
+    for item in old {
+        conn.execute("DELETE FROM checklist WHERE id = ?1", [item.id])?;
+    }
+    Ok(())
+}
+
+fn set_paused(conn: &Connection, task_id: i64, reason: Option<&str>) -> Result<()> {
+    let at = now(conn)?;
+    conn.execute(
+        "UPDATE tasks SET paused = ?1, updated_at = ?2 WHERE id = ?3",
+        params![reason, at, task_id],
+    )?;
+    conn.execute(
+        "INSERT INTO task_pauses (task_id, reason, at) VALUES (?1, ?2, ?3)",
+        params![task_id, reason, at],
+    )?;
     Ok(())
 }
 

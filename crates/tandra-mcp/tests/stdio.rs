@@ -99,7 +99,7 @@ fn data_dir_with_project() -> tempfile::TempDir {
 }
 
 #[test]
-fn lists_ten_tools() {
+fn lists_its_tools() {
     let dir = data_dir_with_project();
     let mut s = Server::start(dir.path());
     let r = s.request("tools/list", json!({}));
@@ -111,18 +111,24 @@ fn lists_ten_tools() {
         [
             "add_decision",
             "add_handoff",
+            "check_items",
             "create_task",
             "dispatch_task",
             "get_project_context",
             "list_tasks",
+            "pause_task",
+            "resume_task",
             "review_dispatch",
+            "save_note",
+            "save_progress",
             "schedule_message",
+            "search_records",
             "stop_scheduled_message",
             "update_task"
         ]
     );
     // Only the user may do these.
-    for word in ["allow", "retry", "cancel", "accept"] {
+    for word in ["allow", "retry", "cancel", "accept", "delete"] {
         assert!(names.iter().all(|name| !name.contains(word)), "{word}");
     }
     for tool in tools {
@@ -149,6 +155,7 @@ fn introduces_itself_with_instructions() {
         "in_progress",
         "done",
         "add_handoff",
+        "save_progress",
         "project_path",
         "dispatch_task",
         "schedule_message in Tandra's chat window, not sleep, cron or automations.",
@@ -511,10 +518,59 @@ fn says_which_tools_do_no_harm() {
     let tools = r["result"]["tools"].as_array().unwrap();
     let hints =
         |name: &str| tools.iter().find(|t| t["name"] == name).unwrap()["annotations"].clone();
-    for name in ["get_project_context", "list_tasks"] {
+    for name in ["get_project_context", "list_tasks", "search_records"] {
         assert_eq!(hints(name)["readOnlyHint"], true, "{name}");
     }
     let plan = hints("schedule_message");
     assert_eq!(plan["readOnlyHint"], Value::Null);
     assert_eq!((&plan["destructiveHint"], &plan["openWorldHint"]), (&json!(false), &json!(false)));
+}
+
+#[test]
+fn work_can_be_saved_paused_and_found_again() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let p = PROJECT;
+    let task = s.ok(
+        "create_task",
+        json!({ "project_path": p, "title": "登入頁", "checklist": ["表單", "測試"] }),
+    );
+    let id = &task["id"];
+    let task = s.ok(
+        "check_items",
+        json!({ "project_path": p, "task_id": id, "items": [task["checklist"][0]["id"]] }),
+    );
+    assert_eq!(
+        (&task["checklist"][0]["done"], &task["checklist"][1]["done"]),
+        (&json!(true), &json!(false))
+    );
+    s.ok(
+        "save_progress",
+        json!({ "project_path": p, "task_id": id, "from": "codex", "done": "表單好了", "next": "測試", "files": ["a.rs"] }),
+    );
+    s.ok("pause_task", json!({ "project_path": p, "task_id": id, "reason": "等設計" }));
+    let start = json!({ "project_path": p, "task_id": id, "status": "in_progress" });
+    let refused = s.call("update_task", start.clone());
+    assert_eq!(refused["result"]["isError"], true);
+    assert!(refused.to_string().contains("等設計"));
+    let note = s.ok(
+        "save_note",
+        json!({ "project_path": p, "from": "codex", "title": "測試", "content": "用 nextest" }),
+    );
+    s.stop();
+
+    let mut s = Server::start(dir.path());
+    let context = s.ok("get_project_context", json!({ "project_path": p }));
+    assert_eq!(context["tasks"][0]["paused"], "等設計");
+    assert_eq!(context["progress"][0]["files"], json!(["a.rs"]));
+    assert_eq!(context["notes"][0]["content"], "用 nextest");
+    let found = s.ok("search_records", json!({ "project_path": p, "query": "測試" }));
+    assert_eq!(found.as_array().unwrap().len(), 3);
+    let changed = s.ok(
+        "save_note",
+        json!({ "project_path": p, "from": "codex", "note_id": note["id"], "title": "測試", "content": "用 cargo test" }),
+    );
+    assert_eq!(changed["id"], note["id"]);
+    s.ok("resume_task", json!({ "project_path": p, "task_id": id }));
+    assert_eq!(s.ok("update_task", start)["status"], "in_progress");
 }

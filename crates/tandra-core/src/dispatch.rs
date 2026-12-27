@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::db::now;
 use crate::record::insert_handoff;
 use crate::task::{find_task, patch_task, text_enum};
-use crate::{Agent, Error, NewHandoff, Result, Status, Store, TaskPatch};
+use crate::{Agent, Error, NewHandoff, Result, Status, Store, Task, TaskPatch};
 
 /// Active dispatches of one project. The limit stops agents that keep
 /// dispatching to each other.
@@ -142,6 +142,7 @@ impl Store {
                 task.status.as_str()
             )));
         }
+        require_unpaused(&task)?;
         if has_active_dispatch(&tx, task.id)? {
             return Err(Error::Invalid(format!(
                 "task {} is already dispatched; wait for it to end, or ask the user to cancel it",
@@ -281,7 +282,10 @@ impl Store {
                     }
                     continue;
                 }
-                if task.status != Status::Todo || !dependencies_met(&tx, next.id)? {
+                if task.status != Status::Todo
+                    || task.paused.is_some()
+                    || !dependencies_met(&tx, next.id)?
+                {
                     continue;
                 }
             }
@@ -472,6 +476,7 @@ impl Store {
         if has_active_dispatch(&tx, task.id)? {
             return Err(Error::Invalid(format!("task {} is already dispatched", task.id)));
         }
+        require_unpaused(&task)?;
         let newer: bool = tx.query_row(
             &format!(
                 "SELECT EXISTS (SELECT 1 FROM dispatches
@@ -724,6 +729,13 @@ fn cancel_unstarted(conn: &Connection, id: i64, reason: &str) -> Result<()> {
         params![DispatchStatus::Cancelled, reason, now(conn)?, id],
     )?;
     Ok(())
+}
+
+fn require_unpaused(task: &Task) -> Result<()> {
+    match &task.paused {
+        Some(reason) => Err(Error::Invalid(format!("task {} is paused: {reason}", task.id))),
+        None => Ok(()),
+    }
 }
 
 fn has_active_dispatch(conn: &Connection, task_id: i64) -> Result<bool> {

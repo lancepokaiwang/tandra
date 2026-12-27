@@ -8,8 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 use tandra_core::{
-    Activity, Agent, Decision, DispatchKind, DispatchStatus, Project, Status, Store, TaskHistory,
-    TaskPatch, TaskWithHandoff, Work, default_data_dir,
+    Activity, Agent, Decision, DispatchKind, DispatchStatus, NewNote, Note, Project, Status, Store,
+    TaskHistory, TaskPatch, TaskWithHandoff, Work, default_data_dir,
 };
 use tandra_history::{
     Conversation, History, Homes, Ledger, Running, Session, Spent, State as Doing, Tool, Watch,
@@ -723,7 +723,59 @@ pub fn decisions(app: State<App>, project_id: i64) -> Result<Vec<Decision>> {
     Ok(app.store()?.decisions(project_id)?)
 }
 
-/// What is left out stays as it is.
+/// What the user or the agents have written down about the project.
+#[tauri::command(async)]
+pub fn notes(app: State<App>, project_id: i64) -> Result<Vec<Note>> {
+    Ok(app.store()?.notes(project_id)?)
+}
+
+/// Without a number it is a new one.
+#[tauri::command(async)]
+pub fn save_note(
+    app: State<App>,
+    project_id: i64,
+    id: Option<i64>,
+    title: String,
+    content: String,
+) -> Result<()> {
+    app.store()?.save_note(project_id, NewNote { id, title, content, from: None })?;
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn delete_note(app: State<App>, project_id: i64, id: i64) -> Result<()> {
+    Ok(app.store()?.delete_note(project_id, id)?)
+}
+
+/// Pauses the task, or lets it go on if there is no reason.
+#[tauri::command(async)]
+pub fn pause_task(
+    app: State<App>,
+    project_id: i64,
+    task_id: i64,
+    reason: Option<String>,
+) -> Result<()> {
+    let store = app.store()?;
+    match reason {
+        Some(reason) => store.pause_task(project_id, task_id, &reason)?,
+        None => store.resume_task(project_id, task_id)?,
+    };
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn check_item(
+    app: State<App>,
+    project_id: i64,
+    task_id: i64,
+    item: i64,
+    done: bool,
+) -> Result<()> {
+    app.store()?.check_items(project_id, task_id, &[item], done)?;
+    Ok(())
+}
+
+/// What is left out stays as it is. The user may start a paused task.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub fn update_task(
@@ -735,10 +787,24 @@ pub fn update_task(
     status: Option<Status>,
     assignee: Option<Agent>,
     unassign: Option<bool>,
+    checklist: Option<Vec<String>>,
 ) -> Result<()> {
     let unassign = unassign.unwrap_or_default();
-    let patch = TaskPatch { title, description, status, assignee, unassign, ..Default::default() };
-    app.store()?.update_task(project_id, task_id, patch)?;
+    let resumes = status == Some(Status::InProgress);
+    let patch = TaskPatch {
+        title,
+        description,
+        status,
+        assignee,
+        unassign,
+        checklist,
+        ..Default::default()
+    };
+    let store = app.store()?;
+    if resumes {
+        store.resume_task(project_id, task_id)?;
+    }
+    store.update_task(project_id, task_id, patch)?;
     Ok(())
 }
 
