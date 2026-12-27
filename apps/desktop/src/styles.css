@@ -2858,25 +2858,37 @@ header h2 {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.slash .group {
+.slash .heading {
   padding: 6px 9px 3px;
   color: var(--muted);
   font-size: 11px;
 }
-.slash .group:hover {
+.slash .heading:hover {
   background: none;
 }
 .slash code {
+  flex: 0 1 auto;
+  max-width: 40%;
+  overflow: hidden;
   color: var(--muted);
   font-size: 11px;
+  text-overflow: ellipsis;
+}
+.slash li small {
+  flex: 1 1 0;
+  min-width: 0;
 }
 .goal-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 9px;
-  padding: 7px 14px 0;
+  padding: 7px 14px 6px;
   font-size: 12px;
+}
+.choices .persist[aria-pressed='true'] {
+  background: var(--active);
+  border-color: var(--accent);
 }
 .goal-bar .name {
   max-width: 45%;

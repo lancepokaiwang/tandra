@@ -932,6 +932,7 @@ fn event(item: &Value, finished: bool) -> Option<ChatEvent> {
             let title = first.map_or(name.into(), |first| format!("{name} · {first}"));
             tool(title, prompt, None)
         }
+        "contextCompaction" => tool("/compact".into(), None, None),
         "webSearch" => tool(string(&item["query"]).unwrap_or("web".into()), None, None),
         _ => None,
     }

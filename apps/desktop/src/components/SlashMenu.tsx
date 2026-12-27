@@ -33,7 +33,7 @@ export function SlashMenu(props: {
           const heading = i === firstSkill ? t.skills : i === 0 ? t.slashCommands : undefined
           return [
             heading && (
-              <li key={`group ${heading}`} role="presentation" className="group">
+              <li key={`group ${heading}`} role="presentation" className="heading">
                 {heading}
               </li>
             ),

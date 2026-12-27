@@ -24,6 +24,9 @@ import { MarkdownPage } from './Preview'
 
 const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
 
+/** Antigravity ends a goal with this, for programs and not for people. */
+const REACHED = /\s*<!-- GOAL_COMPLETE -->\s*$/
+
 /** Older ones are drawn when they are asked for. */
 const STEP = 100
 /** How long the page can glide on after the user has touched it. */
@@ -330,7 +333,7 @@ const Message = memo((props: MessageProps) => {
   const { item, project } = props
   const t = useTexts()
   // Drawing Markdown again for each piece must not hold up the typing.
-  const text = useDeferredValue(item.kind === 'text' ? item.text : '')
+  const text = useDeferredValue(item.kind === 'text' ? item.text.replace(REACHED, '') : '')
   if (item.kind === 'tool') {
     const { helper } = props
     const step = (

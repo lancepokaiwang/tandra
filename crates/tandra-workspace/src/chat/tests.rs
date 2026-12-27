@@ -1454,3 +1454,24 @@ fn a_model_without_persistent_mode_ends_it() {
     let out = after(|out| codex.send("hi", out));
     assert_eq!(out.write[0]["params"]["effort"], "high");
 }
+
+#[test]
+fn the_user_sees_that_a_conversation_was_shortened() {
+    let step = |id: &str, state| ChatEvent::Tool {
+        id: id.into(),
+        title: Some("/compact".into()),
+        detail: None,
+        output: None,
+        state: Some(state),
+    };
+    let mut claude = claude::Claude::default();
+    let line = r#"{"type":"system","subtype":"compact_boundary","uuid":"b"}"#;
+    assert_eq!(hear(&mut claude, line).events, [step("b", ToolState::Done)]);
+    let mut codex = ready_codex(NO_PERSISTENT);
+    for (method, state) in [("started", ToolState::Running), ("completed", ToolState::Done)] {
+        let line = format!(
+            r#"{{"method":"item/{method}","params":{{"threadId":"t","item":{{"type":"contextCompaction","id":"c"}}}}}}"#
+        );
+        assert_eq!(hear(&mut codex, &line).events, [step("c", state)]);
+    }
+}

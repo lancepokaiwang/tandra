@@ -400,6 +400,16 @@ impl Translator for Claude {
                 conversation: string(&message["session_id"]),
                 model: string(&message["model"]),
             }),
+            // The conversation was shortened, which it does not say in words.
+            "system" if message["subtype"] == "compact_boundary" => {
+                out.events.extend(string(&message["uuid"]).map(|id| ChatEvent::Tool {
+                    id,
+                    title: Some("/compact".into()),
+                    detail: None,
+                    output: None,
+                    state: Some(ToolState::Done),
+                }));
+            }
             "system" if message["subtype"].as_str().is_some_and(|s| s.contains("task")) => {
                 self.task(message, out);
             }

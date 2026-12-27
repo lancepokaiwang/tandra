@@ -126,3 +126,9 @@ test('the goal is shown with what can be done about it', async () => {
   backend.say({ type: 'goal', goal: null })
   expect(screen.queryByRole('group', { name: '目標' })).toBeNull()
 })
+
+test('the mark of Antigravity for a goal that is reached is not shown', async () => {
+  await chat({ type: 'text', id: 'a', role: 'agent', text: 'done\n<!-- GOAL_COMPLETE -->', append: false })
+  expect(await screen.findByText('done')).toBeTruthy()
+  expect(screen.queryByText(/GOAL_COMPLETE/)).toBeNull()
+})
