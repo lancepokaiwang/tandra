@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Answer, ChatEvent, Kind, Out, Setting, Translator};
+use super::{Answer, ChatEvent, GoalAction, Kind, Out, Setting, Translator};
 
 /// A setting that the tool may not offer. Then its own stays.
 #[derive(Debug, Clone, Deserialize)]
@@ -19,8 +19,8 @@ pub struct Wishing {
     tool: Box<dyn Translator>,
     /// In the order in which they apply: what a model offers depends on it.
     wishes: VecDeque<Wish>,
-    /// Messages that wait.
-    held: Vec<String>,
+    /// Messages that wait, and whether the user has typed them.
+    held: Vec<(String, bool)>,
     /// As the tool has told them last.
     settings: Vec<Setting>,
     /// The tool has not said yet what came of the last wish.
@@ -60,8 +60,12 @@ impl Wishing {
             out.events.append(&mut done.events);
         }
         if !self.waits() {
-            for text in std::mem::take(&mut self.held) {
-                self.tool.send(&text, out);
+            for (text, typed) in std::mem::take(&mut self.held) {
+                if typed {
+                    self.tool.send_typed(&text, out);
+                } else {
+                    self.tool.send(&text, out);
+                }
             }
         }
     }
@@ -83,10 +87,30 @@ impl Translator for Wishing {
 
     fn send(&mut self, text: &str, out: &mut Out) {
         if self.waits() {
-            self.held.push(text.into());
+            self.held.push((text.into(), false));
         } else {
             self.tool.send(text, out);
         }
+    }
+
+    fn send_typed(&mut self, text: &str, out: &mut Out) {
+        if self.waits() {
+            self.held.push((text.into(), true));
+        } else {
+            self.tool.send_typed(text, out);
+        }
+    }
+
+    fn steer(&mut self, text: &str, out: &mut Out) {
+        if self.waits() {
+            self.held.push((text.into(), false));
+        } else {
+            self.tool.steer(text, out);
+        }
+    }
+
+    fn goal(&mut self, action: GoalAction, out: &mut Out) {
+        self.tool.goal(action, out);
     }
 
     fn answer(&mut self, id: &str, answer: &Answer, out: &mut Out) {

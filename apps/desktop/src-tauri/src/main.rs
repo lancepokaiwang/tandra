@@ -55,6 +55,8 @@ fn main() {
             commands::chat_interrupt,
             commands::chat_look,
             commands::chat_stop,
+            commands::chat_goal,
+            commands::chat_steer,
             commands::chat_close,
             commands::open_tasks,
             commands::project_tasks,

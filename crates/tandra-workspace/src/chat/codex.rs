@@ -7,15 +7,18 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, ChatEvent, Choice, Command, Grant, HelperKind, Kind, Named, OWN_SERVER, Out, Question,
-    Role, Setting, ToolState, Translator, ask, dispatched, fields, join, news, output, plain,
-    proposals, shorten, string,
+    Answer, ChatEvent, Choice, Command, Goal, GoalAction, GoalStatus, Grant, HelperKind, Kind,
+    Named, OWN_SERVER, Out, Question, Role, Setting, ToolState, Translator, ask, command,
+    dispatched, fields, join, news, output, plain, proposals, shorten, string,
 };
 
 const INITIALIZE: u64 = 1;
 const THREAD: u64 = 2;
 /// Begins the id of a question for what a helper has done.
 const LOOK: &str = "look:";
+
+/// Begins the id of a message in the middle of a turn.
+const STEER: &str = "steer:";
 
 /// What the agent may do without asking, like the choices in Codex itself.
 const READ: &str = "read";
@@ -30,8 +33,8 @@ pub struct Codex {
     resume: Option<String>,
     thread: Option<String>,
     turn: Option<String>,
-    /// Messages from before the tool was ready.
-    waiting: Vec<String>,
+    /// Messages from before the tool was ready, and whether the user has typed them.
+    waiting: Vec<(String, bool)>,
     last_id: u64,
     /// Questions to the user, by the id that the window gets.
     asked: HashMap<String, Value>,
@@ -58,6 +61,10 @@ pub struct Codex {
     skills: Vec<Command>,
     /// The files of the skills, by their names.
     paths: HashMap<String, String>,
+    /// Codex begins the next turn for its goal by itself.
+    pursues: bool,
+    /// Messages in the middle of a turn that Codex has not taken yet.
+    steered: HashMap<String, String>,
 }
 
 impl Codex {
@@ -84,17 +91,88 @@ impl Codex {
             behind: HashSet::new(),
             skills: Vec::new(),
             paths: HashMap::new(),
+            pursues: false,
+            steered: HashMap::new(),
         }
     }
 
-    fn start_turn(&mut self, thread: &str, text: &str, out: &mut Out) {
+    /// Something that begins a turn. If it fails, there is none.
+    fn begin_with(&mut self, method: &str, params: Value, out: &mut Out) {
         self.last_id += 1;
         self.stop = false;
-        let input = json!([{"type": "text", "text": text, "text_elements": []}]);
+        out.write.push(json!({"id": self.last_id, "method": method, "params": params}));
+    }
+
+    fn start_turn(&mut self, thread: &str, text: &str, out: &mut Out) {
+        self.start_with(thread, json!([said(text)]), out);
+    }
+
+    /// Only this brings what the user has chosen since the last turn.
+    fn start_with(&mut self, thread: &str, input: Value, out: &mut Out) {
         let mut params = std::mem::take(&mut self.changes);
         params.insert("threadId".into(), json!(thread));
         params.insert("input".into(), input);
-        out.write.push(json!({"id": self.last_id, "method": "turn/start", "params": params}));
+        self.begin_with("turn/start", Value::Object(params), out);
+    }
+
+    fn set_goal(&self, mut params: Value, out: &mut Out) {
+        params["threadId"] = json!(self.thread);
+        out.write.push(json!({"id": "goal", "method": "thread/goal/set", "params": params}));
+    }
+
+    /// Whether it was a command, which Codex does not look for in a message.
+    fn run(&mut self, text: &str, out: &mut Out) -> bool {
+        let (Some(thread), Some((name, rest))) = (self.thread.clone(), command(text)) else {
+            return false;
+        };
+        match name {
+            "compact" => {
+                self.begin_with("thread/compact/start", json!({"threadId": thread}), out);
+            }
+            "review" if self.changes.is_empty() => {
+                let target = if rest.is_empty() {
+                    json!({"type": "uncommittedChanges"})
+                } else {
+                    json!({"type": "custom", "instructions": rest})
+                };
+                let params = json!({"threadId": thread, "target": target});
+                self.begin_with("review/start", params, out);
+            }
+            // A review of its own would not have the mode that was just chosen.
+            "review" => {
+                let what = if rest.is_empty() { "Look at the uncommitted changes." } else { rest };
+                let text = format!("Review this, and do not change any files. {what}");
+                self.start_turn(&thread, &text, out);
+            }
+            "goal" | PERSISTENT if rest.is_empty() => refuse("the goal is missing", out),
+            "goal" | PERSISTENT if self.model().is_some_and(can_persist) => {
+                self.set("effort", PERSISTENT, out);
+                self.start_turn(&thread, rest, out);
+            }
+            PERSISTENT => refuse("this model has no persistent mode", out),
+            "goal" => {
+                // On its own, the goal would begin without what was chosen.
+                self.set_goal(json!({"objective": rest, "status": "paused"}), out);
+                self.start_turn(&thread, rest, out);
+                self.set_goal(json!({"status": "active"}), out);
+            }
+            name => {
+                let Some(path) = self.paths.get(name) else { return false };
+                let skill = json!({"type": "skill", "name": name, "path": path});
+                self.start_with(&thread, json!([said(text), skill]), out);
+            }
+        }
+        true
+    }
+
+    fn model(&self) -> Option<&Value> {
+        self.models.iter().find(|m| m["model"].as_str() == self.model.as_deref())
+    }
+
+    fn keep_goal(&mut self, goal: &Value, out: &mut Out) {
+        let goal = goal_of(goal);
+        self.pursues = goal.as_ref().is_some_and(|goal| goal.status == GoalStatus::Active);
+        out.events.push(ChatEvent::Goal { goal });
     }
 
     fn settings(&self) -> ChatEvent {
@@ -102,8 +180,7 @@ impl Codex {
             let value = string(&model["model"])?;
             Some(Named { name: string(&model["displayName"]).unwrap_or(value.clone()), value })
         });
-        let model = self.models.iter().find(|m| m["model"].as_str() == self.model.as_deref());
-        let efforts = model.and_then(|m| m["supportedReasoningEfforts"].as_array());
+        let efforts = self.model().and_then(|m| m["supportedReasoningEfforts"].as_array());
         let efforts = efforts.into_iter().flatten().filter_map(|e| e["reasoningEffort"].as_str());
         let efforts = plain(&efforts.collect::<Vec<_>>());
         let modes = plain(&[READ, ASK, AUTO]);
@@ -155,8 +232,7 @@ impl Codex {
     }
 
     fn default_effort(&self) -> Option<String> {
-        let model = self.models.iter().find(|m| m["model"].as_str() == self.model.as_deref())?;
-        string(&model["defaultReasoningEffort"])
+        string(&self.model()?["defaultReasoningEffort"])
     }
 
     fn response(&mut self, id: u64, message: &Value, out: &mut Out) {
@@ -203,10 +279,17 @@ impl Codex {
                 out.write.push(json!({"id": "models", "method": "model/list", "params": {}}));
                 out.events.push(self.settings());
                 out.events.push(ChatEvent::Ready { conversation: Some(thread.clone()), model });
-                for text in std::mem::take(&mut self.waiting) {
-                    self.start_turn(&thread, &text, out);
+                for (text, typed) in std::mem::take(&mut self.waiting) {
+                    if !typed || !self.run(&text, out) {
+                        self.start_turn(&thread, &text, out);
+                    }
                 }
                 self.list_skills(out);
+                if self.resume.is_some() {
+                    let params = json!({"threadId": thread});
+                    out.write
+                        .push(json!({"id": "goal", "method": "thread/goal/get", "params": params}));
+                }
             }
             _ => {
                 let turn = string(&result["turn"]["id"]);
@@ -447,10 +530,17 @@ impl Codex {
         }
         match method {
             "skills/changed" => self.list_skills(out),
+            "thread/goal/updated" => self.keep_goal(&params["goal"], out),
+            "thread/goal/cleared" => self.keep_goal(&Value::Null, out),
             "turn/started" => {
                 out.events.push(ChatEvent::Working);
                 self.begin(string(&params["turn"]["id"]), out);
             }
+            "item/started" if item["type"] == "sleep" => {
+                let end = item["startedAtMs"].as_i64().zip(item["durationMs"].as_i64());
+                out.events.push(ChatEvent::Resting { until: end.map(|(at, long)| at + long) });
+            }
+            "item/completed" if item["type"] == "sleep" => out.events.push(ChatEvent::Awake),
             // The window shows what the user sends by itself.
             _ if params["item"]["type"] == "userMessage" => {}
             "turn/completed" => {
@@ -501,6 +591,18 @@ impl Translator for Codex {
                     let items = turns.into_iter().flatten().filter_map(|t| t["items"].as_array());
                     let events = items.flatten().filter_map(|item| event(item, true)).collect();
                     out.events.push(ChatEvent::Inside { id: helper.into(), events });
+                } else if let Some(text) = id.as_str().and_then(|id| self.steered.remove(id)) {
+                    // The turn has ended meanwhile.
+                    if message["error"].is_object() {
+                        out.events.push(ChatEvent::Working);
+                        self.send(&text, out);
+                    }
+                } else if id == "goal" {
+                    if let Some(error) = string(&message["error"]["message"]) {
+                        out.events.push(ChatEvent::Problem { error });
+                    } else if let Some(goal) = message["result"].get("goal") {
+                        self.keep_goal(goal, out);
+                    }
                 } else if id == "skills" {
                     self.keep_skills(&message["result"]);
                     out.events.push(self.commands());
@@ -521,7 +623,45 @@ impl Translator for Codex {
     fn send(&mut self, text: &str, out: &mut Out) {
         match self.thread.clone() {
             Some(thread) => self.start_turn(&thread, text, out),
-            None => self.waiting.push(text.into()),
+            None => self.waiting.push((text.into(), false)),
+        }
+    }
+
+    fn send_typed(&mut self, text: &str, out: &mut Out) {
+        if self.thread.is_none() {
+            self.waiting.push((text.into(), true));
+        } else if !self.run(text, out) {
+            self.send(text, out);
+        }
+    }
+
+    fn steer(&mut self, text: &str, out: &mut Out) {
+        let (Some(thread), Some(turn)) = (&self.thread, &self.turn) else {
+            return self.send(text, out);
+        };
+        self.last_id += 1;
+        let id = format!("{STEER}{}", self.last_id);
+        let params = json!({"threadId": thread, "expectedTurnId": turn, "input": [said(text)]});
+        out.write.push(json!({"id": id, "method": "turn/steer", "params": params}));
+        self.steered.insert(id, text.into());
+    }
+
+    fn goal(&mut self, action: GoalAction, out: &mut Out) {
+        let Some(thread) = self.thread.clone() else { return };
+        match action {
+            GoalAction::Pause => self.set_goal(json!({"status": "paused"}), out),
+            GoalAction::Resume => {
+                self.stop = false;
+                if !self.changes.is_empty() && self.turn.is_none() {
+                    self.start_turn(&thread, "Go on with the goal.", out);
+                }
+                self.set_goal(json!({"status": "active"}), out);
+            }
+            GoalAction::Clear => {
+                let params = json!({"threadId": thread});
+                out.write
+                    .push(json!({"id": "goal", "method": "thread/goal/clear", "params": params}));
+            }
         }
     }
 
@@ -623,6 +763,10 @@ impl Translator for Codex {
             out.events.push(ChatEvent::Unsent);
             return;
         }
+        // Codex would begin the next turn at once.
+        if std::mem::take(&mut self.pursues) {
+            self.set_goal(json!({"status": "paused"}), out);
+        }
         let (Some(thread), Some(turn)) = (&self.thread, &self.turn) else {
             self.stop = self.thread.is_some();
             return;
@@ -634,6 +778,29 @@ impl Translator for Codex {
             "params": {"threadId": thread, "turnId": turn},
         }));
     }
+}
+
+fn said(text: &str) -> Value {
+    json!({"type": "text", "text": text, "text_elements": []})
+}
+
+/// Gives the message back to the user, with the reason.
+fn refuse(error: &str, out: &mut Out) {
+    out.events.push(ChatEvent::Problem { error: error.into() });
+    out.events.push(ChatEvent::Unsent);
+}
+
+fn goal_of(goal: &Value) -> Option<Goal> {
+    let status = match goal["status"].as_str()? {
+        "active" => GoalStatus::Active,
+        "blocked" => GoalStatus::Blocked,
+        "usageLimited" => GoalStatus::UsageLimited,
+        "budgetLimited" => GoalStatus::BudgetLimited,
+        "complete" => GoalStatus::Complete,
+        _ => GoalStatus::Paused,
+    };
+    let seconds = goal["timeUsedSeconds"].as_u64().unwrap_or_default();
+    Some(Goal { objective: string(&goal["objective"])?, status, seconds })
 }
 
 fn can_persist(model: &Value) -> bool {

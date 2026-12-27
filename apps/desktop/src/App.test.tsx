@@ -1232,7 +1232,7 @@ test('a chat shows the message and the answer', async () => {
   expect(sent('chat_open')[0]).toMatchObject({ projectId: 1, tool: 'codex', resume: null })
   await say(READY)
   await userEvent.type(await composer(), 'Do it{Shift>}{Enter}{/Shift}now{Enter}')
-  expect(sent('chat_send')).toEqual([{ id: 1, text: 'Do it\nnow' }])
+  expect(sent('chat_send')).toEqual([{ id: 1, text: 'Do it\nnow', typed: true }])
   expect((await composer()).value).toBe('')
   const log = within(screen.getByRole('log'))
   expect(log.getByText(/Do it/)).toBeTruthy()
@@ -2109,7 +2109,7 @@ test('a message is not lost when the tool cannot be started', async () => {
   expect(sent('chat_send')).toEqual([])
   await say(READY)
   await userEvent.type(await composer(), '{Enter}')
-  expect(sent('chat_send')).toEqual([{ id: 2, text: 'unsent message\nlater draft' }])
+  expect(sent('chat_send')).toEqual([{ id: 2, text: 'unsent message\nlater draft', typed: true }])
 })
 
 test('a task that could not be handed over is sent again by hand, apart from the draft', async () => {

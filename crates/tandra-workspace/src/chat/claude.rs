@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 
 use super::{
     Answer, ChatEvent, Choice, Command, Grant, HelperKind, Kind, Named, OWN_SERVER, Out,
-    PastHelper, Question, Role, Setting, ToolState, Translator, ask, dispatched, fields, join,
-    news, output, plain, proposals, shorten, string,
+    PastHelper, Question, Role, Setting, ToolState, Translator, ask, command, dispatched, fields,
+    join, news, output, plain, proposals, shorten, string,
 };
 
 #[derive(Default)]
@@ -474,6 +474,20 @@ impl Translator for Claude {
             "parent_tool_use_id": null,
             "session_id": "default",
         }));
+    }
+
+    fn send_typed(&mut self, text: &str, out: &mut Out) {
+        match command(text) {
+            Some(("plan", rest)) => {
+                self.set("mode", "plan", out);
+                if rest.is_empty() {
+                    out.events.push(ChatEvent::Idle { error: None });
+                } else {
+                    self.send(rest, out);
+                }
+            }
+            _ => self.send(text, out),
+        }
     }
 
     fn answer(&mut self, id: &str, answer: &Answer, out: &mut Out) {

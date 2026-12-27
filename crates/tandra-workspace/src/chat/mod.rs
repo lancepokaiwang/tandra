@@ -42,6 +42,8 @@ pub enum ChatEvent {
     Settings { settings: Vec<Setting> },
     /// What the user can call with a slash, all of it.
     Commands { commands: Vec<Command> },
+    /// What the agent works towards, turn after turn. `None` if there is nothing.
+    Goal { goal: Option<Goal> },
     /// Something did not work, but the conversation goes on.
     Problem { error: String },
     /// More output of a tool that is running.
@@ -62,6 +64,11 @@ pub enum ChatEvent {
     Answered { id: String },
     /// The agent works, also if nobody has written to it.
     Working,
+    /// The agent waits in the middle of a turn, and goes on by itself. `until`
+    /// is in milliseconds since 1970.
+    Resting { until: Option<i64> },
+    /// It goes on.
+    Awake,
     /// The last message was stopped before the tool has got it.
     Unsent,
     /// The agent has finished and waits for the next message.
@@ -187,6 +194,40 @@ pub struct Command {
     pub hint: Option<String>,
     /// Comes from a skill or a plugin, and not from the tool itself.
     pub skill: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Goal {
+    pub objective: String,
+    pub status: GoalStatus,
+    /// How long the agent has worked on it.
+    pub seconds: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalStatus {
+    Active,
+    Paused,
+    Blocked,
+    UsageLimited,
+    BudgetLimited,
+    Complete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalAction {
+    Pause,
+    Resume,
+    Clear,
+}
+
+/// The name after a slash at the beginning, and what follows it.
+fn command(text: &str) -> Option<(&str, &str)> {
+    let text = text.strip_prefix('/')?;
+    let (name, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    (!name.is_empty()).then(|| (name, rest.trim()))
 }
 
 impl Command {
@@ -336,6 +377,15 @@ trait Translator: Send {
     fn start(&mut self, out: &mut Out);
     fn line(&mut self, message: &Value, out: &mut Out);
     fn send(&mut self, text: &str, out: &mut Out);
+    /// From the user, who can call a command with it. Tandra itself cannot.
+    fn send_typed(&mut self, text: &str, out: &mut Out) {
+        self.send(text, out);
+    }
+    /// Says something in the middle of the turn, without an end to it.
+    fn steer(&mut self, text: &str, out: &mut Out) {
+        self.send(text, out);
+    }
+    fn goal(&mut self, _action: GoalAction, _out: &mut Out) {}
     fn answer(&mut self, id: &str, answer: &Answer, out: &mut Out);
     fn interrupt(&mut self, out: &mut Out);
     fn set(&mut self, id: &str, value: &str, out: &mut Out);
@@ -474,13 +524,29 @@ impl Chats {
         Ok(())
     }
 
-    pub fn send(&self, id: u32, text: &str) -> Result<()> {
+    /// `typed` says that it is from the user, and may be a command.
+    pub fn send(&self, id: u32, text: &str, typed: bool) -> Result<()> {
         let chat = self.get(id)?;
         let mut state = chat.lock();
         if state.process.is_none() {
             chat.run(&mut state)?;
         }
-        chat.with(&mut state, |translator, out| translator.send(text, out));
+        chat.with(&mut state, |translator, out| match typed {
+            true => translator.send_typed(text, out),
+            false => translator.send(text, out),
+        });
+        Ok(())
+    }
+
+    pub fn steer(&self, id: u32, text: &str) -> Result<()> {
+        let chat = self.get(id)?;
+        chat.with(&mut chat.lock(), |translator, out| translator.steer(text, out));
+        Ok(())
+    }
+
+    pub fn goal(&self, id: u32, action: GoalAction) -> Result<()> {
+        let chat = self.get(id)?;
+        chat.with(&mut chat.lock(), |translator, out| translator.goal(action, out));
         Ok(())
     }
 

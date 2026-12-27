@@ -552,7 +552,7 @@ export class Chats {
       failure: undefined,
       items: [...state.items, { kind: 'text', id, role: 'user', text }],
     }))
-    entry.chat.send(text).catch((error) => {
+    entry.chat.send(text, author === 'user').catch((error) => {
       if (!this.isOpen(key, entry.chat)) return
       this.change(key, (state) => withdraw({ ...state, items: [...state.items] }, id))
       this.fail(key, entry.chat, error)

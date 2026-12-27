@@ -1208,3 +1208,249 @@ fn a_tool_without_commands_goes_on() {
     assert_eq!(commands(&out).len(), 3);
     assert_eq!(out.events.len(), 1);
 }
+
+fn typed(tool: &mut dyn Translator, text: &str) -> Out {
+    after(|out| tool.send_typed(text, out))
+}
+
+/// The methods of all that was written, in order.
+fn methods(out: &Out) -> Vec<&str> {
+    out.write.iter().map(|line| line["method"].as_str().unwrap_or("?")).collect()
+}
+
+#[test]
+fn codex_translates_what_the_user_types() {
+    let mut codex = ready_codex(NO_PERSISTENT);
+    let mut sent = |text: &str| typed(&mut codex, text).write.remove(0);
+    let line = sent("/compact");
+    assert_eq!(
+        (&line["method"], &line["params"]),
+        (&json!("thread/compact/start"), &json!({"threadId": "t"}))
+    );
+    let line = sent("/review");
+    assert_eq!(line["method"], "review/start");
+    assert_eq!(line["params"]["target"], json!({"type": "uncommittedChanges"}));
+    let target = json!({"type": "custom", "instructions": "focus on x"});
+    assert_eq!(sent("/review focus on x")["params"]["target"], target);
+    let line = sent("/pdf make it");
+    assert_eq!(line["method"], "turn/start");
+    assert_eq!(line["params"]["input"][0]["text"], "/pdf make it");
+    assert_eq!(
+        line["params"]["input"][1],
+        json!({"type": "skill", "name": "pdf", "path": "/s/pdf"})
+    );
+}
+
+#[test]
+fn a_review_does_not_go_around_a_new_mode() {
+    let mut codex = ready_codex(NO_PERSISTENT);
+    after(|out| codex.set("mode", "read", out));
+    let out = typed(&mut codex, "/review");
+    assert_eq!(methods(&out), ["turn/start"]);
+    assert_eq!(out.write[0]["params"]["sandboxPolicy"]["type"], "readOnly");
+    assert_eq!(methods(&typed(&mut codex, "/review")), ["review/start"]);
+}
+
+#[test]
+fn codex_starts_a_goal() {
+    let mut codex = ready_codex(NO_PERSISTENT);
+    after(|out| codex.set("mode", "read", out));
+    let out = typed(&mut codex, "/goal fix it");
+    // Only a message can bring the mode that the user has chosen.
+    assert_eq!(methods(&out), ["thread/goal/set", "turn/start", "thread/goal/set"]);
+    let goal = json!({"threadId": "t", "objective": "fix it", "status": "paused"});
+    assert_eq!(out.write[0]["params"], goal);
+    assert_eq!(out.write[1]["params"]["input"][0]["text"], "fix it");
+    assert_eq!(out.write[1]["params"]["sandboxPolicy"]["type"], "readOnly");
+    assert_eq!(out.write[2]["params"], json!({"threadId": "t", "status": "active"}));
+
+    for text in ["/goal fix it", "/persistent fix it"] {
+        let mut codex = ready_codex(PERSISTENT);
+        let out = typed(&mut codex, text);
+        assert_eq!(methods(&out), ["turn/start"]);
+        assert_eq!(out.write[0]["params"]["effort"], "persistent");
+        assert_eq!(out.write[0]["params"]["input"][0]["text"], "fix it");
+        assert_eq!(settings(&out)[1].1, "persistent");
+    }
+}
+
+#[test]
+fn a_goal_keeps_its_files() {
+    let mut codex = ready_codex(NO_PERSISTENT);
+    let out = typed(&mut codex, "/goal fix it\n\nAttached files:\n- C:/a.png");
+    assert_eq!(out.write[0]["params"]["objective"], "fix it\n\nAttached files:\n- C:/a.png");
+}
+
+#[test]
+fn persistent_needs_a_model_that_has_it() {
+    let mut codex = ready_codex(NO_PERSISTENT);
+    for text in ["/persistent x", "/goal", "/persistent"] {
+        let out = typed(&mut codex, text);
+        assert!(out.write.is_empty(), "{text}");
+        assert!(
+            matches!(&out.events[..], [ChatEvent::Problem { .. }, ChatEvent::Unsent]),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn what_is_no_command_is_a_message() {
+    let mut codex = ready_codex(NO_PERSISTENT);
+    for text in ["/usr/bin 是什麼", "/", "/unknown x", "a /compact"] {
+        let out = typed(&mut codex, text);
+        assert_eq!(methods(&out), ["turn/start"], "{text}");
+        assert_eq!(
+            out.write[0]["params"]["input"],
+            json!([{"type": "text", "text": text, "text_elements": []}])
+        );
+    }
+}
+
+#[test]
+fn only_what_the_user_types_is_a_command() {
+    let mut codex = ready_codex(NO_PERSISTENT);
+    assert_eq!(methods(&after(|out| codex.send("/compact", out))), ["turn/start"]);
+}
+
+#[test]
+fn a_command_waits_for_the_settings() {
+    let mut codex = wishing(codex(None), &[(Kind::Mode, "auto")]);
+    assert!(typed(&mut codex, "/compact").write.is_empty());
+    hear(&mut codex, THREAD);
+    assert_eq!(methods(&hear(&mut codex, NO_PERSISTENT)), ["thread/compact/start"]);
+}
+
+fn goal(status: &str) -> String {
+    format!(
+        r#"{{"method":"thread/goal/updated","params":{{"threadId":"t","turnId":null,"goal":{{"threadId":"t","objective":"fix it","status":"{status}","timeUsedSeconds":90}}}}}}"#
+    )
+}
+
+#[test]
+fn codex_tells_of_its_goal() {
+    let mut codex = ready_codex(NO_PERSISTENT);
+    let expected = |status| {
+        [ChatEvent::Goal { goal: Some(Goal { objective: "fix it".into(), status, seconds: 90 }) }]
+    };
+    assert_eq!(hear(&mut codex, &goal("usageLimited")).events, expected(GoalStatus::UsageLimited));
+    assert_eq!(hear(&mut codex, &goal("active")).events, expected(GoalStatus::Active));
+    let of_a_helper =
+        goal("active").replace(r#""params":{"threadId":"t""#, r#""params":{"threadId":"h""#);
+    assert!(hear(&mut codex, &of_a_helper).events.is_empty());
+    let cleared = r#"{"method":"thread/goal/cleared","params":{"threadId":"t"}}"#;
+    assert_eq!(hear(&mut codex, cleared).events, [ChatEvent::Goal { goal: None }]);
+}
+
+#[test]
+fn a_goal_of_an_earlier_conversation_is_asked_for() {
+    let mut codex = codex(Some("t"));
+    let out = hear(&mut codex, THREAD);
+    let asked = json!({"id": "goal", "method": "thread/goal/get", "params": {"threadId": "t"}});
+    assert!(out.write.contains(&asked), "{:?}", out.write);
+    let answer = r#"{"id":"goal","result":{"goal":{"objective":"a","status":"paused","timeUsedSeconds":1}}}"#;
+    let goal = Goal { objective: "a".into(), status: GoalStatus::Paused, seconds: 1 };
+    assert_eq!(hear(&mut codex, answer).events, [ChatEvent::Goal { goal: Some(goal) }]);
+}
+
+#[test]
+fn the_goal_can_be_paused() {
+    let mut codex = ready_codex(NO_PERSISTENT);
+    let mut act = |action| after(|out| codex.goal(action, out)).write.remove(0);
+    assert_eq!(act(GoalAction::Pause)["params"], json!({"threadId": "t", "status": "paused"}));
+    assert_eq!(act(GoalAction::Resume)["params"], json!({"threadId": "t", "status": "active"}));
+    assert_eq!(act(GoalAction::Clear)["method"], "thread/goal/clear");
+    let out = hear(&mut codex, r#"{"id":"goal","error":{"message":"no goal"}}"#);
+    assert_eq!(out.events, [ChatEvent::Problem { error: "no goal".into() }]);
+}
+
+#[test]
+fn a_goal_goes_on_with_the_mode_that_was_chosen() {
+    let mut codex = ready_codex(NO_PERSISTENT);
+    after(|out| codex.set("mode", "read", out));
+    let out = after(|out| codex.goal(GoalAction::Resume, out));
+    assert_eq!(methods(&out), ["turn/start", "thread/goal/set"]);
+    assert_eq!(out.write[0]["params"]["sandboxPolicy"]["type"], "readOnly");
+}
+
+#[test]
+fn stopping_a_goal_does_not_start_its_next_turn() {
+    let mut codex = ready_codex(NO_PERSISTENT);
+    hear(&mut codex, &goal("active"));
+    let turn = r#"{"method":"turn/started","params":{"threadId":"t","turn":{"id":"u"}}}"#;
+    hear(&mut codex, turn);
+    let out = after(|out| codex.interrupt(out));
+    assert_eq!(methods(&out), ["thread/goal/set", "turn/interrupt"]);
+    assert_eq!(out.write[0]["params"]["status"], "paused");
+    // Between two turns, too.
+    hear(&mut codex, &goal("active"));
+    hear(&mut codex, r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u"}}}"#);
+    assert_eq!(methods(&after(|out| codex.interrupt(out))), ["thread/goal/set"]);
+    assert_eq!(methods(&hear(&mut codex, turn)), ["turn/interrupt"]);
+}
+
+#[test]
+fn claude_plans_first() {
+    let mut claude = claude::Claude::default();
+    let out = typed(&mut claude, "/plan x");
+    assert_eq!(requests(&out), ["set_permission_mode", "user"]);
+    assert_eq!(out.write[0]["request"]["mode"], "plan");
+    assert_eq!(out.write[1]["message"]["content"], "x");
+    let out = typed(&mut claude, "/compact");
+    assert_eq!(out.write[0]["message"]["content"], "/compact");
+}
+
+const TURN: &str = r#"{"method":"turn/started","params":{"threadId":"t","turn":{"id":"u"}}}"#;
+
+fn sleep(method: &str, thread: &str) -> String {
+    format!(
+        r#"{{"method":"item/{method}","params":{{"threadId":"{thread}","item":{{"type":"sleep","id":"z","startedAtMs":1000,"durationMs":15500}}}}}}"#
+    )
+}
+
+#[test]
+fn codex_says_when_it_rests() {
+    let mut codex = ready_codex(PERSISTENT);
+    hear(&mut codex, TURN);
+    let rests = ChatEvent::Resting { until: Some(16500) };
+    assert_eq!(hear(&mut codex, &sleep("started", "t")).events, [rests]);
+    assert_eq!(hear(&mut codex, &sleep("completed", "t")).events, [ChatEvent::Awake]);
+    // A helper that rests is not the agent.
+    assert!(hear(&mut codex, &sleep("started", "h")).events.is_empty());
+}
+
+#[test]
+fn codex_can_be_spoken_to_while_it_rests() {
+    let mut codex = ready_codex(PERSISTENT);
+    hear(&mut codex, TURN);
+    let out = after(|out| codex.steer("hi", out));
+    assert_eq!(methods(&out), ["turn/steer"]);
+    assert_eq!(out.write[0]["params"]["expectedTurnId"], "u");
+    assert_eq!(out.write[0]["params"]["input"][0]["text"], "hi");
+}
+
+#[test]
+fn nothing_is_lost_if_the_turn_has_just_ended() {
+    let mut codex = ready_codex(PERSISTENT);
+    assert_eq!(methods(&after(|out| codex.steer("hi", out))), ["turn/start"]);
+    hear(&mut codex, TURN);
+    let id = after(|out| codex.steer("again", out)).write[0]["id"].clone();
+    hear(&mut codex, r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u"}}}"#);
+    let failed = json!({"id": id, "error": {"message": "no such turn"}}).to_string();
+    let out = hear(&mut codex, &failed);
+    assert_eq!(methods(&out), ["turn/start"]);
+    assert_eq!(out.write[0]["params"]["input"][0]["text"], "again");
+    assert_eq!(out.events, [ChatEvent::Working]);
+    // Only once.
+    assert!(hear(&mut codex, &failed).write.is_empty());
+}
+
+#[test]
+fn a_model_without_persistent_mode_ends_it() {
+    let mut codex = ready_codex(PERSISTENT);
+    after(|out| codex.set("effort", "persistent", out));
+    let out = after(|out| codex.set("model", "n", out));
+    assert_eq!(settings(&out)[1].1, "high");
+    let out = after(|out| codex.send("hi", out));
+    assert_eq!(out.write[0]["params"]["effort"], "high");
+}

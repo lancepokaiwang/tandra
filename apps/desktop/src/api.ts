@@ -524,13 +524,19 @@ export type ChatEvent =
     }
   | { type: 'inside'; id: string; events: ChatEvent[] }
 
+export type GoalAction = 'pause' | 'resume' | 'clear'
+
 export type Chat = {
   /** Fails if the tool could not be started. */
   opened: Promise<unknown>
   /** Starts a tool that waits for the user, so that it can offer its settings. */
   prepare(): Promise<void>
   set(setting: string, value: string): Promise<void>
-  send(text: string): Promise<void>
+  /** `typed` says that it is from the user, and may be a command. */
+  send(text: string, typed: boolean): Promise<void>
+  /** Says something in the middle of the turn, for example while the agent rests. */
+  steer(text: string): Promise<void>
+  goal(action: GoalAction): Promise<void>
   answer(ask: string, answer: Answer): Promise<void>
   interrupt(): Promise<void>
   /** Asks for what a helper has done, which comes as events. */
@@ -569,7 +575,9 @@ export function openChat(
     opened,
     prepare: () => call('chat_prepare'),
     set: (setting, value) => call('chat_set', { setting, value }),
-    send: (text) => call('chat_send', { text }),
+    send: (text, typed) => call('chat_send', { text, typed }),
+    steer: (text) => call('chat_steer', { text }),
+    goal: (action) => call('chat_goal', { action }),
     answer: (ask, answer) => call('chat_answer', { ask, answer }),
     interrupt: () => call('chat_interrupt'),
     look: (helper) => call('chat_look', { helper }),

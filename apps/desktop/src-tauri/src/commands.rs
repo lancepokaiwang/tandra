@@ -15,8 +15,8 @@ use tandra_history::{
     Conversation, History, Homes, Ledger, Running, Session, Spent, State as Doing, Tool, Watch,
 };
 use tandra_workspace::{
-    Account, Answer, ChatEvent, Chats, ClaudeSession, Diff, Entry, Limit, Opener, PastHelper,
-    Preview, Program, Pulls, Repository, TerminalEvent, Terminals, ToolSchedule, Wish,
+    Account, Answer, ChatEvent, Chats, ClaudeSession, Diff, Entry, GoalAction, Limit, Opener,
+    PastHelper, Preview, Program, Pulls, Repository, TerminalEvent, Terminals, ToolSchedule, Wish,
     account as ask_account, claude_sessions, create_folder,
     delete_conversation as delete_with_tool, find_repositories, git_diff, git_init, list_dir,
     list_files, old_picture, open_file, open_in, open_in_vscode, open_pulls,
@@ -417,8 +417,18 @@ pub async fn chat_open(
 }
 
 #[tauri::command]
-pub async fn chat_send(handle: AppHandle, id: u32, text: String) -> Result<()> {
-    in_background(move || Ok(handle.state::<App>().chats.send(id, &text)?)).await
+pub async fn chat_send(handle: AppHandle, id: u32, text: String, typed: bool) -> Result<()> {
+    in_background(move || Ok(handle.state::<App>().chats.send(id, &text, typed)?)).await
+}
+
+#[tauri::command(async)]
+pub fn chat_steer(app: State<App>, id: u32, text: String) -> Result<()> {
+    Ok(app.chats.steer(id, &text)?)
+}
+
+#[tauri::command(async)]
+pub fn chat_goal(app: State<App>, id: u32, action: GoalAction) -> Result<()> {
+    Ok(app.chats.goal(id, action)?)
 }
 
 /// Starts the tool before the first message, so that it can say what there is

@@ -15,7 +15,7 @@ mod usage;
 
 pub use account::{Account, account};
 pub use agents::{ClaudeSession, claude_sessions};
-pub use chat::{Answer, ChatEvent, Chats, PastHelper, Wish};
+pub use chat::{Answer, ChatEvent, Chats, GoalAction, PastHelper, Wish};
 pub use conversation::delete_conversation;
 #[cfg(windows)]
 use editor::find_in;
