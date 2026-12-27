@@ -220,6 +220,16 @@ export const chooseFolder = () => open({ directory: true })
 /** Files to send with a message. Gives none if the user changes their mind. */
 export const chooseFiles = async (): Promise<string[]> => (await open({ multiple: true })) ?? []
 
+/** Gives `null` if the user changes their mind. */
+export const choosePicture = () => open({ filters: [{ name: 'PNG, SVG, ICO, WebP, JPEG', extensions: ['png', 'svg', 'ico', 'webp', 'jpg', 'jpeg'] }] })
+
+/** `own` is one that the user has chosen. */
+export type ProjectIcon = { url: string; own: boolean }
+export const readIcon = (projectId: number) => invoke<ProjectIcon | null>('project_icon', { projectId })
+/** Without a path, the one of the project itself counts again. */
+export const setIcon = (projectId: number, path: string | null) =>
+  invoke<ProjectIcon | null>('set_project_icon', { projectId, path })
+
 /** Keeps a picture that has no file yet, and gives the path of its new one. */
 export const keepPicture = async (png: Blob) =>
   invoke<string>('keep_picture', new Uint8Array(await png.arrayBuffer()))

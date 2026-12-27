@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState } from 'react'
 import { setWindowTheme, type Subscription } from './api'
 import type { Chosen } from './chats'
 import type { Language } from './i18n'
+import { type Entry, type PlaceSetting, readPlaces, readTree } from './sidebar'
 import { VOLUME } from './sound'
 
 export type ConversationOrder = 'time' | 'tool'
@@ -44,6 +45,12 @@ export type Settings = {
   volume: number
   /** The program that opened a project last. */
   opener: string
+  /** The order of what the sidebar shows above the projects. */
+  places: PlaceSetting[]
+  /** Whether the sidebar shows what is left of each subscription. */
+  usageRings: boolean
+  /** The projects in the order of the user, some of them in folders. It can lack new ones. */
+  projectTree: Entry[]
   /** The order and the size of what the overview shows. */
   widgets: Widget[]
 }
@@ -91,6 +98,9 @@ const DEFAULTS: Settings = {
   sound: true,
   volume: VOLUME,
   opener: 'vscode',
+  places: readPlaces(undefined),
+  usageRings: true,
+  projectTree: [],
   widgets: DEFAULT_WIDGETS,
 }
 
@@ -194,6 +204,9 @@ function read(): Settings {
         ? Math.max(0, Math.min(saved.volume, 100))
         : DEFAULTS.volume,
     opener: typeof saved.opener === 'string' ? saved.opener : DEFAULTS.opener,
+    places: readPlaces(saved.places),
+    usageRings: choose(saved.usageRings, [true, false], DEFAULTS.usageRings),
+    projectTree: readTree(saved.projectTree),
     widgets: readWidgets(saved.widgets),
   }
 }

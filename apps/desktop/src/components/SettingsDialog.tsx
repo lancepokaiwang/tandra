@@ -2,10 +2,12 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { notify, type Project } from '../api'
 import { describeError, useTexts } from '../i18n'
 import { FONT_SIZES, PALETTES, type Palette, type Settings } from '../settings'
+import { PLACES } from '../sidebar'
 import { chime } from '../sound'
 import type { Updates } from '../updates'
 import { Accounts } from './Accounts'
 import { Icon, type IconName } from './Icon'
+import { placeNames } from './ProjectList'
 import { Records } from './Records'
 
 const PALETTE_SWATCH: Record<Palette, { bg: string; dot: string }> = {
@@ -211,6 +213,27 @@ export function SettingsDialog(props: {
                       {t.palettes[palette]}
                     </label>
                   ))}
+                </div>
+              </fieldset>
+              <fieldset>
+                <legend>{t.sidebarSection}</legend>
+                <div className="shown-places">
+                  {PLACES.map((id) => (
+                    <label key={id}>
+                      <input
+                        type="checkbox"
+                        checked={!settings.places.find((place) => place.id === id)?.hidden}
+                        onChange={(e) =>
+                          onChange({ places: settings.places.map((place) => (place.id === id ? { id, hidden: !e.target.checked } : place)) })
+                        }
+                      />
+                      {placeNames(t)[id]}
+                    </label>
+                  ))}
+                  <label>
+                    <input type="checkbox" checked={settings.usageRings} onChange={(e) => onChange({ usageRings: e.target.checked })} />
+                    {t.usageRings}
+                  </label>
                 </div>
               </fieldset>
             </Section>

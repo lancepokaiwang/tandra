@@ -23,6 +23,7 @@ import { MenuProvider } from './components/Menu'
 import { LOOKS, Notices, noticeText } from './components/Notices'
 import { Overview } from './components/Overview'
 import { ProjectActionsProvider } from './components/ProjectActions'
+import { ProjectIconsProvider } from './components/ProjectIcons'
 import { type Place, ProjectList } from './components/ProjectList'
 import { ProjectView, type Target, type Visible } from './components/ProjectView'
 import { usePulls } from './components/Pulls'
@@ -43,6 +44,7 @@ import { MOST, needKey, type News, newsOf, type Notice, readNotices, saveNotices
 import { type Schedule, SchedulesProvider, useSchedules } from './schedules'
 import { needOf } from './tasks'
 import { SettingsContext, useSettingsStore } from './settings'
+import { arrange, type Entry } from './sidebar'
 import { chime } from './sound'
 import { forgetTabs } from './tabs'
 import { useUpdates } from './updates'
@@ -65,6 +67,9 @@ function readPlace(): Place {
   }
 }
 
+/** Always the same one, so that nothing is done again for it. */
+const NONE: Project[] = []
+
 export function App() {
   const [settings, changeSettings] = useSettingsStore()
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -84,7 +89,7 @@ export function App() {
   const [deleted, setDeleted] = useState<number[]>([])
   const tasks = useLoaded('tasks', refresh, listOpenTasks, edits)
   const activity = useLoaded('activity', refresh, listActivity)
-  const usage = useUsage(selected === null && !!projects?.length, refresh)
+  const usage = useUsage((selected === null || settings.usageRings) && !!projects?.length, refresh)
   const shown = projects?.filter((p) => p.exists && !p.general && (selected === null || p.id === selected)) ?? []
   const pulls = usePulls(shown.map((p) => p.id), refresh)
   const [look] = useRefresh(true, AGENTS_MS)
@@ -259,6 +264,10 @@ export function App() {
   }
   /** Without the place for chats that belong to none. */
   const folders = useMemo(() => projects?.filter((p) => !p.general), [projects])
+  const arranged = (tree: Entry[]) => arrange(tree, folders?.map((p) => p.id) ?? [])
+  /** While the list is not known, nothing is taken out of the order. */
+  const changeTree = (change: (tree: Entry[]) => Entry[]) =>
+    changeSettings(({ projectTree }) => ({ projectTree: change(folders ? arranged(projectTree) : projectTree) }))
   const general = projects?.find((p) => p.general)
   const openGeneral = () =>
     general ? select(general.id) : generalProject().then(enter).catch(setActionError)
@@ -369,10 +378,16 @@ export function App() {
               if (gone) setDeleted((all) => [...all, id])
             }}
           >
+            <ProjectIconsProvider projects={folders ?? NONE}>
             <ProjectActionsProvider live={live} onRename={rename} onRemove={remove}>
               <div className={settings.sidebarPinned ? 'app' : 'app narrow'}>
                 <ProjectList
                   projects={folders ?? []}
+                  tree={arranged(settings.projectTree)}
+                  onTree={changeTree}
+                  places={settings.places}
+                  onPlaces={(places) => changeSettings({ places })}
+                  usage={settings.usageRings ? usage : null}
                   general={general}
                   onGeneral={openGeneral}
                   selected={selected}
@@ -517,8 +532,10 @@ export function App() {
               {quick && (
                 <QuickOpen
                   projects={folders ?? []}
+                  places={projects ?? []}
                   project={projects?.find((p) => p.id === selected)}
                   tasks={tasks.value ?? []}
+                  agents={agents}
                   onPlace={select}
                   onTarget={openTarget}
                   onSettings={() => setSettingsOpen(true)}
@@ -550,6 +567,7 @@ export function App() {
                 />
               )}
             </ProjectActionsProvider>
+            </ProjectIconsProvider>
           </TaskActionsProvider>
         </MenuProvider>
         </SchedulesProvider>

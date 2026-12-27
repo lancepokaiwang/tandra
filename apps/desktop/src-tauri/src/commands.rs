@@ -18,10 +18,10 @@ use tandra_workspace::{
     Account, Act, Answer, ChatEvent, Chats, ClaudeSession, Diff, Entry, Fork, GoalAction, Limit,
     Opener, PastHelper, Preview, Program, Pulls, Repository, TerminalEvent, Terminals,
     ToolSchedule, Wish, account as ask_account, claude_sessions, create_folder,
-    delete_conversation as delete_with_tool, find_repositories, git_diff, git_init, list_dir,
-    list_files, old_picture, open_file, open_in, open_in_vscode, open_pulls,
-    openers as find_openers, picture as read_picture, preview, repositories, show_in_file_manager,
-    usage, write_file,
+    delete_conversation as delete_with_tool, find_icon, find_repositories, forget_icon, git_diff,
+    git_init, keep_icon, list_dir, list_files, old_picture, open_file, open_in, open_in_vscode,
+    open_pulls, openers as find_openers, own_icon, picture as read_picture, preview, repositories,
+    show_in_file_manager, usage, write_file,
 };
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{AppHandle, Manager, State, UserAttentionType, WebviewWindow};
@@ -648,7 +648,46 @@ pub fn rename_project(app: State<App>, project_id: i64, name: String) -> Result<
 /// Its folder stays.
 #[tauri::command(async)]
 pub fn remove_project(app: State<App>, project_id: i64) -> Result<()> {
-    Ok(app.store()?.remove_project(project_id)?)
+    app.store()?.remove_project(project_id)?;
+    // The project is gone, whatever happens to its picture.
+    let _ = icon_folder().map(|folder| forget_icon(&folder, project_id));
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProjectIcon {
+    /// With the whole picture in it.
+    url: String,
+    /// The user has chosen it.
+    own: bool,
+}
+
+fn icon_folder() -> Result<PathBuf> {
+    Ok(default_data_dir()?.join("icons"))
+}
+
+#[tauri::command(async)]
+pub fn project_icon(app: State<App>, project_id: i64) -> Result<Option<ProjectIcon>> {
+    if let Some(url) = own_icon(&icon_folder()?, project_id) {
+        return Ok(Some(ProjectIcon { url, own: true }));
+    }
+    let found = find_icon(&app.root(project_id)?);
+    Ok(found.map(|url| ProjectIcon { url, own: false }))
+}
+
+/// Without a path, the one of the project itself counts again.
+#[tauri::command(async)]
+pub fn set_project_icon(
+    app: State<App>,
+    project_id: i64,
+    path: Option<PathBuf>,
+) -> Result<Option<ProjectIcon>> {
+    app.root(project_id)?;
+    match path {
+        Some(path) => keep_icon(&icon_folder()?, project_id, &path)?,
+        None => forget_icon(&icon_folder()?, project_id)?,
+    }
+    project_icon(app, project_id)
 }
 
 /// Gives its number.

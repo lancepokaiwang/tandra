@@ -8,6 +8,7 @@ mod conversation;
 mod editor;
 mod files;
 mod git;
+mod icon;
 mod pulls;
 mod schedules;
 mod terminal;
@@ -29,6 +30,7 @@ pub use git::{
     ChangeKind, Diff, FileChange, GitStatus, Repository, find_repositories, git_diff, git_init,
     git_status, old_picture, repositories,
 };
+pub use icon::{find_icon, forget_icon, keep_icon, own_icon};
 pub use pulls::{Checks, Pull, Pulls, Review, open_pulls};
 pub use schedules::{ToolSchedule, tool_schedules};
 pub use terminal::{Program, TerminalEvent, Terminals};
@@ -45,6 +47,8 @@ pub enum Error {
     Changed,
     #[error("this name cannot be used for a folder")]
     Name,
+    #[error("the picture cannot be used as an icon")]
+    Icon,
     #[error("the folder exists and is not empty")]
     Exists,
     #[error("git: {0}")]
@@ -79,6 +83,7 @@ impl Error {
             Error::NotFound => "not_found",
             Error::Changed => "changed",
             Error::Name => "name",
+            Error::Icon => "icon",
             Error::Exists => "exists",
             Error::Git(_) => "git",
             Error::Terminal(_) => "terminal",

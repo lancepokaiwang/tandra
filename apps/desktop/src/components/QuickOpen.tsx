@@ -1,9 +1,12 @@
-import { useEffect, useId, useRef, useState } from 'react'
-import { type Conversation, listConversations, listFiles, listTasks, type Project, type Subscription, type Task } from '../api'
+import { Fragment, useEffect, useId, useRef, useState } from 'react'
+import type { Now } from '../agents'
+import { type Conversation, listConversations, listFiles, listTasks, type Project, type Task } from '../api'
 import { useLoaded } from '../hooks'
 import { useTexts } from '../i18n'
 import { rank, search } from '../mentions'
-import { nameIn, useSettings } from '../settings'
+import { isArchived, nameIn, useSettings } from '../settings'
+import { needOf } from '../tasks'
+import { shortTitle } from '../words'
 import { Dialog } from './Dialogs'
 import { TOOLS } from './Editor'
 import { fileIcon, Icon, type IconName } from './Icon'
@@ -13,7 +16,12 @@ import { useTaskActions } from './TaskActions'
 
 const MOST = 40
 
-type Item = { key: string; icon: IconName; label: string; where?: string; at: number; run: () => void }
+/** How many projects are read at the same time. */
+const AT_ONCE = 3
+const RECENT = 8
+
+type Chat = { project: number; conversation: Conversation }
+type Item = { key: string; group?: string; icon: IconName; label: string; where?: string; at: number; run: () => void }
 
 /** On a Mac, Ctrl+K belongs to the text field. */
 const isMac = /Mac/.test(navigator.platform)
@@ -39,10 +47,13 @@ export function useQuickKeys(open: () => void) {
 /** One field that finds projects, files, tasks, conversations and actions. */
 export function QuickOpen(props: {
   projects: Project[]
-  /** Its files, tasks and conversations can be found. */
+  /** Also the one of the chats without a project. */
+  places: Project[]
+  /** Its files and all of its tasks can be found. */
   project: Project | undefined
   /** The open ones of all projects. */
   tasks: Task[]
+  agents: Now[]
   onPlace: (place: Place) => void
   onTarget: (project: number, target: Target) => void
   onSettings: () => void
@@ -51,29 +62,92 @@ export function QuickOpen(props: {
   const t = useTexts()
   const { project, onTarget } = props
   const actions = useTaskActions()
-  const { names } = useSettings()
+  const { names, archived } = useSettings()
   const id = useId()
   const [query, setQuery] = useState('')
-  const [chosen, setChosen] = useState(0)
+  /** By its key, because more can come in above it. */
+  const [chosen, setChosen] = useState<string>()
   const list = useRef<HTMLUListElement>(null)
   const found = useLoaded(`${project?.id}`, 0, async () => {
-    if (!project) return { files: [], tasks: [], conversations: [] }
+    if (!project) return { files: [], tasks: [] }
     // One that cannot be read does not hide the others.
-    const [files, tasks, tools] = await Promise.all([
+    const [files, tasks] = await Promise.all([
       project.exists ? listFiles(project.id).catch(() => []) : [],
       listTasks(project.id).catch(() => []),
-      listConversations(project.id).catch(() => []),
     ])
-    const named = tools.flatMap((tool) => tool.conversations).map((c) => ({ ...c, title: nameIn(names, c) ?? c.title }))
-    return { files, tasks, conversations: named }
+    return { files, tasks }
   })
+  const [chats, setChats] = useState<Chat[]>([])
+  /** How many projects are still to be read. */
+  const [unread, setUnread] = useState(props.places.length)
+  useEffect(() => {
+    let gone = false
+    // What the user looks at comes first.
+    const waiting = props.places.toSorted((a, b) => Number(b.id === project?.id) - Number(a.id === project?.id))
+    const read = async () => {
+      for (let one = waiting.shift(); one && !gone; one = waiting.shift()) {
+        const { id } = one
+        const tools = await listConversations(id).catch(() => [])
+        if (gone) return
+        setChats((all) => [...all, ...tools.flatMap((tool) => tool.conversations).map((conversation) => ({ project: id, conversation }))])
+        setUnread((count) => count - 1)
+      }
+    }
+    // The records of three tools are read for each, so not all at once.
+    for (let i = 0; i < AT_ONCE; i++) read()
+    return () => void (gone = true)
+  }, [])
+  const titleOf = (c: Conversation) => nameIn(names, c) ?? (c.title ? shortTitle(c.title) : t.untitled)
+  const projectName = (id: number) => props.places.find((p) => p.id === id)?.name
   const wanted = query.trim().toLowerCase()
   const items = (): Item[] => {
     const all: Item[] = []
     const add = (item: Omit<Item, 'at'>) => {
       const at = wanted ? rank(item.label, wanted) : 0
       // Letters that are only somewhere in a sentence mean nothing.
-      if (at !== null && at < 3) all.push({ ...item, at })
+      if (at !== null && at < 3) all.push({ ...item, at, group: wanted ? undefined : t.searchGo })
+    }
+    if (!wanted) {
+      const group = t.searchWaiting
+      const waiting = props.agents.filter((agent) => agent.state === 'waiting')
+      waiting.forEach((agent, i) => {
+        const { tool, id, project_id } = agent
+        const conversation = chats.find(({ conversation: c }) => c.tool === tool && c.id === id)?.conversation
+        all.push({
+          key: `agent ${tool} ${id ?? agent.chat ?? i}`,
+          group,
+          icon: tool,
+          label: conversation ? titleOf(conversation) : t.programs[tool],
+          where: projectName(project_id),
+          at: 0,
+          run: () => onTarget(project_id, { agent }),
+        })
+      })
+      for (const task of props.tasks.filter(needOf)) {
+        all.push({
+          key: `task ${task.id}`,
+          group,
+          icon: 'task',
+          label: `#${task.id} ${task.title}`,
+          where: projectName(task.project_id),
+          at: 0,
+          run: () => onTarget(task.project_id, { task: task.id }),
+        })
+      }
+      const recent = chats
+        .filter(({ conversation: c }) => !isArchived(archived, c) && !waiting.some((agent) => agent.tool === c.tool && agent.id === c.id))
+        .sort((a, b) => b.conversation.at - a.conversation.at)
+      for (const { project, conversation } of recent.slice(0, RECENT)) {
+        all.push({
+          key: `conversation ${conversation.tool} ${conversation.id}`,
+          group: t.searchRecent,
+          icon: conversation.tool,
+          label: titleOf(conversation),
+          where: projectName(project),
+          at: 0,
+          run: () => onTarget(project, { conversation }),
+        })
+      }
     }
     for (const one of props.projects) {
       if (one.exists) add({ key: `project ${one.id}`, icon: 'folder', label: one.name, where: t.project, run: () => props.onPlace(one.id) })
@@ -100,14 +174,13 @@ export function QuickOpen(props: {
         run: () => onTarget(task.project_id, { task: task.id }),
       })
     }
-    for (const conversation of found.value?.conversations ?? []) {
-      const { tool, id, title } = conversation as Conversation & { tool: Subscription }
+    for (const { project: id, conversation } of chats) {
       add({
-        key: `conversation ${tool} ${id}`,
-        icon: tool,
-        label: title ?? t.untitled,
-        where: t.conversations,
-        run: () => onTarget(project!.id, { conversation }),
+        key: `conversation ${conversation.tool} ${conversation.id}`,
+        icon: conversation.tool,
+        label: titleOf(conversation),
+        where: id === project?.id ? t.conversations : `${t.conversations} · ${projectName(id)}`,
+        run: () => onTarget(id, { conversation }),
       })
     }
     for (const path of search(found.value?.files ?? [], wanted, MOST)) {
@@ -124,9 +197,10 @@ export function QuickOpen(props: {
     return all.sort((a, b) => a.at - b.at).slice(0, MOST)
   }
   const shown = items()
-  const at = Math.min(chosen, shown.length - 1)
+  const at = Math.max(0, shown.findIndex((item) => item.key === chosen))
+  const go = (by: number) => setChosen(shown[(at + by + shown.length) % Math.max(1, shown.length)]?.key)
   useEffect(() => {
-    list.current?.children[at]?.scrollIntoView({ block: 'nearest' })
+    list.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' })
   }, [at])
   return (
     <Dialog title={t.quickOpen} onClose={props.onClose}>
@@ -150,28 +224,35 @@ export function QuickOpen(props: {
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value)
-                setChosen(0)
+                setChosen(undefined)
               }}
               onKeyDown={(e) => {
                 // The keys of an input method belong to it.
                 if (e.nativeEvent.isComposing) return
                 if (e.key === 'Enter') pick(shown[at])
-                else if (e.key === 'ArrowDown') setChosen((at + 1) % Math.max(1, shown.length))
-                else if (e.key === 'ArrowUp') setChosen((at - 1 + shown.length) % Math.max(1, shown.length))
+                else if (e.key === 'ArrowDown') go(1)
+                else if (e.key === 'ArrowUp') go(-1)
                 else return
                 e.preventDefault()
               }}
             />
             <ul id={id} role="listbox" aria-label={t.quickOpen} ref={list}>
               {shown.map((item, i) => (
-                <li key={item.key} id={`${id}-${i}`} role="option" aria-selected={i === at} onClick={() => pick(item)}>
-                  <Icon name={item.icon} size={15} />
-                  <span className="name">{item.label}</span>
-                  {item.where && <small>{item.where}</small>}
-                </li>
+                <Fragment key={item.key}>
+                  {item.group && item.group !== shown[i - 1]?.group && (
+                    <li role="presentation" className="group-name">
+                      {item.group}
+                    </li>
+                  )}
+                  <li id={`${id}-${i}`} role="option" aria-selected={i === at} onClick={() => pick(item)}>
+                    <Icon name={item.icon} size={15} />
+                    <span className="name">{item.label}</span>
+                    {item.where && <small>{item.where}</small>}
+                  </li>
+                </Fragment>
               ))}
             </ul>
-            {shown.length === 0 && <p className="empty">{found.value ? t.nothingFound : t.searching}</p>}
+            {shown.length === 0 && <p className="empty">{found.value && unread === 0 ? t.nothingFound : t.searching}</p>}
           </div>
         )
       }}

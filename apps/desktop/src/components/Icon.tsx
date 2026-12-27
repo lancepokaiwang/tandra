@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import antigravity from '../assets/antigravity.svg'
 import claude from '../assets/claude.svg'
 import codex from '../assets/codex.svg'
@@ -25,6 +26,7 @@ const PATHS = {
   image: 'M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9.5h.01',
   branch: 'M7 4v11M7 15a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM17 4a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM17 9c0 4-5 3-9 6.500',
   down: 'M6 9l6 6 6-6',
+  up: 'M6 15l6-6 6 6',
   chat: 'M4 5h16v11H10l-4 4v-4H4z',
   stop: 'M7 7h10v10H7z',
   send: 'M12 19V5M6 11l6-6 6 6',
@@ -84,12 +86,15 @@ export function fileIcon(path: string): IconName {
  * The first letter of a project, in a color that stays the same. A number is
  * for projects that share their name.
  */
-export function Avatar({ name, number }: { name: string; number?: number }) {
+export function Avatar({ name, number, icon }: { name: string; number?: number; icon?: string }) {
+  /** One that cannot be drawn. */
+  const [broken, setBroken] = useState<string>()
+  const pictured = icon !== undefined && icon !== broken
   let hash = 0
   for (const char of name) hash = (hash * 31 + char.codePointAt(0)!) % 360
   return (
-    <span className="avatar" style={{ '--hue': hash } as React.CSSProperties} aria-hidden="true">
-      {[...name][0]?.toUpperCase()}
+    <span className={pictured ? 'avatar pictured' : 'avatar'} style={{ '--hue': hash } as React.CSSProperties} aria-hidden="true">
+      {pictured ? <img src={icon} alt="" draggable={false} onError={() => setBroken(icon)} /> : [...name][0]?.toUpperCase()}
       {number !== undefined && <span className="number">{number}</span>}
     </span>
   )

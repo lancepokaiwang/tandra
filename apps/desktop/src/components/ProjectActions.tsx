@@ -2,6 +2,7 @@ import { createContext, type ReactNode, useContext, useState } from 'react'
 import type { Project } from '../api'
 import { useTexts } from '../i18n'
 import { ConfirmDialog, RenameDialog } from './Dialogs'
+import { useProjectIcons } from './ProjectIcons'
 import { type MenuItem, usePathItems } from './Menu'
 
 const ActionsContext = createContext<(project: Project) => MenuItem[]>(() => [])
@@ -17,10 +18,13 @@ export function ProjectActionsProvider(props: {
 }) {
   const t = useTexts()
   const pathItems = usePathItems()
+  const pictures = useProjectIcons()
   const [asked, setAsked] = useState<{ act: 'rename' | 'remove'; project: Project }>()
   const items = (project: Project): MenuItem[] => [
     ...pathItems(project),
     { label: t.rename, icon: 'edit', run: () => setAsked({ act: 'rename', project }) },
+    ...(project.exists ? [{ label: t.chooseIcon, icon: 'image' as const, run: () => pictures.choose(project) }] : []),
+    ...(pictures.icons[project.id]?.own ? [{ label: t.resetIcon, icon: 'refresh' as const, run: () => pictures.reset(project) }] : []),
     { label: t.removeProject, icon: 'clear', run: () => setAsked({ act: 'remove', project }) },
   ]
   const close = () => setAsked(undefined)

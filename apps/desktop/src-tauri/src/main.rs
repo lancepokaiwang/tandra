@@ -76,6 +76,8 @@ fn main() {
             commands::create_project,
             commands::rename_project,
             commands::remove_project,
+            commands::project_icon,
+            commands::set_project_icon,
             commands::create_task,
             commands::update_task,
             commands::task_history,

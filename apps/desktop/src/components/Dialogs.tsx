@@ -135,6 +135,24 @@ export function RenameDialog(props: { project: Project; onRename: (name: string)
   )
 }
 
+export function FolderDialog(props: { title: string; name?: string; act: string; onName: (name: string) => unknown; onClose: Close }) {
+  const t = useTexts()
+  const [name, setName] = useState(props.name ?? '')
+  return (
+    <Dialog form title={props.title} onClose={props.onClose}>
+      {(close) => (
+        <Form close={close} act={props.act} ready={!!name.trim()} onSubmit={() => props.onName(name.trim())}>
+          <label className="field">
+            {t.folderName}
+            <input autoFocus maxLength={60} value={name} onFocus={(e) => e.target.select()} onChange={(e) => setName(e.target.value)} />
+            <small>{t.folderHint}</small>
+          </label>
+        </Form>
+      )}
+    </Dialog>
+  )
+}
+
 /** An empty name gives the title of the tool back. */
 export function RenameChatDialog(props: { name: string; onRename: (name: string) => unknown; onClose: Close }) {
   const t = useTexts()

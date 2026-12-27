@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react'
 import { type Limit, readUsage, type Subscription } from '../api'
 import { clockTime, describeError, resetTime, timeAgo, useTexts } from '../i18n'
 import { Icon } from './Icon'
@@ -37,6 +37,47 @@ export function useUsage(active: boolean, refresh: number): Usage {
     }
   }, [active, refresh, ask])
   return { answers, ask }
+}
+
+const isKnown = (limit: Limit) => limit.used !== null
+const usedOf = ({ used }: Limit) => Math.round(Math.min(100, Math.max(0, used ?? 0)))
+const levelOf = (used: number) => (used < 80 ? '' : used < 95 ? 'high' : 'full')
+
+/** The percent of the limit that is reached first. What is paid beyond the subscription is none. */
+export function leftOver(limits: Limit[]): number | null {
+  const all = limits.filter((limit) => isKnown(limit) && limit.window !== 'extra').map(usedOf)
+  return all.length > 0 ? 100 - Math.max(...all) : null
+}
+
+/** What is left of each subscription, small enough for the sidebar. */
+export function UsageRings({ usage, onOpen }: { usage: Usage; onOpen: () => void }) {
+  const t = useTexts()
+  const rings = SUBSCRIPTIONS.flatMap((s) => {
+    const limits = usage.answers[s]?.limits ?? []
+    const left = leftOver(limits)
+    return left === null ? [] : [{ s, limits, left }]
+  })
+  if (rings.length === 0) return null
+  return (
+    <div className="rings" role="group" aria-label={t.usageRings}>
+      {rings.map(({ s, limits, left }) => {
+        const lines = limits.filter(isKnown).map((limit) =>
+          [
+            limit.name ? `${t.windows[limit.window]} (${limit.name})` : t.windows[limit.window],
+            t.left(100 - usedOf(limit)),
+            ...(limit.resets_at === null ? [] : [t.resets(resetTime(limit.resets_at, t))]),
+          ].join(' · '),
+        )
+        const label = [t.programs[s], ...lines].join('\n')
+        return (
+          <button key={s} className={`ring ${levelOf(100 - left)}`} aria-label={label} title={label} onClick={onOpen}>
+            <i style={{ '--part': left / 100 } as CSSProperties} />
+            <Icon name={s} size={12} />
+          </button>
+        )
+      })}
+    </div>
+  )
 }
 
 export function UsagePanel({ usage }: { usage: Usage }) {
@@ -89,8 +130,8 @@ function Subscribed(props: { name: string; answer: Answer | undefined; onAsk: ()
 function LimitRow({ limit }: { limit: Limit }) {
   const t = useTexts()
   const label = limit.name ? `${t.windows[limit.window]} · ${limit.name}` : t.windows[limit.window]
-  const used = limit.used === null ? null : Math.round(Math.min(100, Math.max(0, limit.used)))
-  const level = used === null || used < 80 ? '' : used < 95 ? 'high' : 'full'
+  const used = isKnown(limit) ? usedOf(limit) : null
+  const level = used === null ? '' : levelOf(used)
   return (
     <li className={level}>
       <span className="what">

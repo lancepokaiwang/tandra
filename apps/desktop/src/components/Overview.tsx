@@ -4,9 +4,10 @@ import { useLoaded } from '../hooks'
 import { describeError, timeAgo, type Texts, useTexts } from '../i18n'
 import { DEFAULT_WIDGETS, useSettings, type Widget } from '../settings'
 import { needOf } from '../tasks'
-import { Avatar, Icon, type IconName } from './Icon'
+import { Icon, type IconName } from './Icon'
 import { useMenu } from './Menu'
 import { OPENS_NOTICES } from './Notices'
+import { ProjectAvatar } from './ProjectIcons'
 import { useProjectActions } from './ProjectActions'
 import { type AllPulls, PullsPanel } from './Pulls'
 import { useTaskActions } from './TaskActions'
@@ -265,7 +266,7 @@ function ProjectCard(props: {
       onClick={() => props.onSelect(project.id)}
       onContextMenu={(e) => openMenu(e, projectItems(project))}
     >
-      <Avatar name={project.name} />
+      <ProjectAvatar project={project} />
       <strong>{project.name}</strong>
       <span className="path" title={project.path}>
         {project.path}

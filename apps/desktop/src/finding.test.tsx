@@ -209,7 +209,7 @@ test('Ctrl+K finds projects, files, tasks, conversations and actions', async () 
   await openProject('one')
   const find = async (text: string) => {
     await userEvent.keyboard('{Control>}k{/Control}')
-    await userEvent.type(await screen.findByRole('combobox', { name: '快速開啟' }), text)
+    await userEvent.type(await screen.findByRole('combobox', { name: '搜尋' }), text)
     await wait(20)
     await userEvent.keyboard('{Enter}')
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -232,7 +232,7 @@ test('Ctrl+K belongs to the terminal while the user is in it', async () => {
   await click('終端機')
   await waitFor(() => expect(document.activeElement?.closest('.screen')).toBeTruthy())
   await userEvent.keyboard('{Control>}k{/Control}')
-  expect(screen.queryByRole('combobox', { name: '快速開啟' })).toBeNull()
+  expect(screen.queryByRole('combobox', { name: '搜尋' })).toBeNull()
 })
 
 test('an agent outside of this window is shown in the list, with the place to answer', async () => {
