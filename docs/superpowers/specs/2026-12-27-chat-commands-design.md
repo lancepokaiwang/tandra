@@ -46,7 +46,11 @@ Tandra 任務 #37。使用者於 2026-12-27 在對話中同意方向、順序與
 - 休息中用 `turn/steer` 送訊息，AI 會立刻醒來回答，再繼續休息。`turn/interrupt` 可以在休息中停止。
 - `model/list`、`skills/list`、`thread/goal/get`、`turn/steer` 不需要 `experimentalApi`；`thread/settings/update` 需要，因此不使用。
 
-尚未驗證，實作時先測：三家 `/goal` 的實際執行；Codex 的 `thread/goal/set` 是否會自己開始一輪；`/compact` 與 `/review` 的事件；計畫模式是否需要 `experimentalApi`。
+- 三家的 `/goal` 與 `/compact` 都能執行並正常結束。Claude Code 與 Antigravity 不回報目標狀態，所以沒有目標列。
+- Codex 的 `thread/goal/set` 會自己開始一輪，每輪結束後立刻接著下一輪，直到目標完成。只中斷目前這一輪沒有用，要先把目標改成 `paused`。
+- Codex 的模型與權限跟著 `turn/start` 送出，`thread/goal/set`、`review/start` 與 `thread/resume` 都帶不了。因此 `/goal` 依序送出：暫停的目標、帶著設定的 `turn/start`、啟用目標。實測能正常跑到 `complete`。
+- `thread/compact/start` 是完整的一輪，有 `turn/started` 與 `turn/completed`。
+- 計畫模式（`collaborationMode`）需要 `experimentalApi`，因此 Codex 不列出 `/plan`。
 
 ## 斜線選單
 
@@ -64,11 +68,10 @@ Tandra 任務 #37。使用者於 2026-12-27 在對話中同意方向、順序與
 | 輸入 | 動作 |
 | --- | --- |
 | `/persistent 目標` | 開啟持續模式並送出目標。模型不支援時顯示原因，不送出 |
-| `/goal 目標` | 模型支援時同 `/persistent`，否則用 `thread/goal/set` |
+| `/goal 目標` | 模型支援時同 `/persistent`，否則用目標模式 |
 | `/goal pause`、`resume`、`clear` | 控制目標模式的目標 |
 | `/compact` | `thread/compact/start` |
-| `/review [說明]` | `review/start`，沒有說明時審查尚未提交的變更 |
-| `/plan 內容` | 計畫模式。若需要 `experimentalApi` 才能用，就不列出 |
+| `/review [說明]` | `review/start`，沒有說明時審查尚未提交的變更。剛改過模型或權限而還沒送出過訊息時，改用一般訊息請它審查，才會套用這些設定 |
 | `/skill 名稱` | 送出文字，並附上該 skill |
 
 只有使用者自己送出的訊息會轉換。Tandra 交接與派工的文字不會。
@@ -87,7 +90,9 @@ Tandra 任務 #37。使用者於 2026-12-27 在對話中同意方向、順序與
 
 - 目標模式進行中，在輸入框上方顯示目標、狀態與經過時間，以及「暫停／繼續」與「清除」。
 - Codex 由 `thread/goal/updated` 與 `thread/goal/cleared` 更新，接續舊對話時用 `thread/goal/get` 取得。
-- Claude Code 與 Antigravity 只有在實測收得到目標狀態時才顯示，不從文字猜測。
+- 按「停止」時，會先暫停目標再停止這一輪。
+- 目標進行中，兩輪之間不算完成，也不發出完成通知。
+- Claude Code 與 Antigravity 不回報目標狀態，不顯示目標列，也不從文字猜測。
 
 ## 我決定的細節
 
