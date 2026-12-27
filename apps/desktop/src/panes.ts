@@ -1,4 +1,5 @@
 import type { Conversation, FileChange, Subscription } from './api'
+import type { From } from './chats'
 
 export type Shown =
   /** With `preview`, it starts as a page instead of its text. */
@@ -6,8 +7,11 @@ export type Shown =
   | { type: 'change'; change: FileChange }
   | { type: 'task'; id: number }
   | { type: 'conversation'; conversation: Conversation }
-  /** A new one. The number tells them apart. A `quiet` one did not come from the user. */
-  | { type: 'chat'; tool: Subscription; number: number; quiet?: boolean }
+  /**
+   * A new one. The number tells them apart. A `quiet` one did not come from the
+   * user. `from` is the conversation that it goes on with, until it has its own.
+   */
+  | { type: 'chat'; tool: Subscription; number: number; quiet?: boolean; from?: From; mode?: string }
 
 /** A tab that is not kept gives way to the next one, like in VS Code. */
 export type Tab = {

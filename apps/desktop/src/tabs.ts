@@ -10,8 +10,8 @@ function lasting(tab: Tab, state: ChatState | undefined, hasDraft: boolean): Sho
   const { item } = tab
   if (item.type === 'change') return
   if (item.type !== 'chat') return item
-  if (!state?.conversation) return hasDraft ? { type: 'chat', tool: item.tool, number: item.number } : undefined
-  const { tool } = item
+  const { tool, number, from, mode } = item
+  if (!state?.conversation) return hasDraft || from ? { type: 'chat', tool, number, from, mode } : undefined
   return {
     type: 'conversation',
     conversation: { tool, id: state.conversation, title: titleOf(state) ?? null, at: Date.now(), origin: 'unknown', resumable: true },

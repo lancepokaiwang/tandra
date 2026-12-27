@@ -112,6 +112,7 @@ impl Claude {
                 let files = answer["filesChanged"].as_array().into_iter().flatten();
                 out.events.push(ChatEvent::Restored {
                     message,
+                    dry,
                     files: files.filter_map(string).collect(),
                     done: can && !dry,
                     error: (!can).then(|| error.unwrap_or_else(unknown)),
@@ -934,6 +935,15 @@ pub fn history(lines: &[Value]) -> Vec<ChatEvent> {
 
 fn said_by(line: &Value) -> Option<String> {
     string(&line["uuid"])
+}
+
+/// Those that a fork keeps: the steps that have started them are still there.
+pub fn kept(helpers: Vec<PastHelper>, lines: &[Value]) -> Vec<PastHelper> {
+    let blocks = |line: &Value| line["message"]["content"].as_array().cloned().unwrap_or_default();
+    let steps: Vec<_> =
+        lines.iter().flat_map(blocks).filter_map(|block| string(&block["id"])).collect();
+    let is_kept = |one: &PastHelper| one.tool.as_ref().is_some_and(|tool| steps.contains(tool));
+    helpers.into_iter().filter(is_kept).collect()
 }
 
 /// The lines that a fork keeps.

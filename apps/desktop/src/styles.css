@@ -2940,7 +2940,6 @@ header h2 {
 }
 .capacity,
 .servers,
-.servers > [role='group'],
 .server {
   display: flex;
   flex-wrap: wrap;
@@ -2962,8 +2961,19 @@ header h2 {
   border-radius: 3px;
 }
 .capacity.full,
-.servers > button {
+.servers > .failed {
   color: var(--amber);
+}
+.servers > [role='group'] {
+  flex: 1 1 100%;
+  max-height: 160px;
+  overflow: auto;
+}
+.servers:has([role='group']) {
+  flex: 1 1 100%;
+}
+.server > strong {
+  flex: 1;
 }
 .capacity.full .gauge {
   --accent: var(--amber);

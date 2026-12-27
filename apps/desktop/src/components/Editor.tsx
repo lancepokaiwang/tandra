@@ -17,7 +17,7 @@ import {
   type Subscription,
   type Task,
 } from '../api'
-import { type Chats, goesOn, isWorking, titleOf } from '../chats'
+import { type Chats, type From, goesOn, isWorking, titleOf } from '../chats'
 import type { Drafts } from '../drafts'
 import { type Texts, useTexts } from '../i18n'
 import * as panes from '../panes'
@@ -372,7 +372,7 @@ const Content = (props: Props & { at: number; tab: Tab; visible: boolean }) => {
     const copy: MenuItem = { label: t.copy, icon: 'copy', disabled: !text, run: () => copyText(text) }
     openMenu(e, [copy, ...itemsOf(project, item, pathItems)])
   }
-  const chat = (tool: Subscription, resume: string | null, quiet?: boolean) => props.tab.asleep ? (
+  const chat = (tool: Subscription, resume: string | null, more: { quiet?: boolean; from?: From; mode?: string } = {}) => props.tab.asleep ? (
     <div className="blank asleep">
       <Icon name={tool} size={36} />
       <p>{t.chatAsleep(t.programs[tool])}</p>
@@ -392,7 +392,9 @@ const Content = (props: Props & { at: number; tab: Tab; visible: boolean }) => {
       tool={tool}
       resume={resume}
       visible={visible}
-      quiet={quiet}
+      quiet={more.quiet}
+      from={more.from}
+      mode={more.mode}
       // Next to the chat, which then stays in sight.
       onOpenFile={(path) =>
         props.onChange((p) => panes.openBeside(p, props.tab.key, { type: 'file', path, preview: true }))
@@ -461,7 +463,7 @@ const Content = (props: Props & { at: number; tab: Tab; visible: boolean }) => {
       )
       break
     case 'chat':
-      view = chat(item.tool, null, item.quiet)
+      view = chat(item.tool, null, item)
   }
   const taskId = item.type === 'chat' || item.type === 'conversation' ? props.taskOfChat(item) : undefined
   const job = tasks?.find((task) => task.id === taskId)
@@ -513,7 +515,7 @@ function describe(
       return [item.conversation.tool, title, title]
     }
     case 'chat': {
-      const title = titleOf(chats.state(panes.keyOf(item))) || t.newChatWith(t.programs[item.tool])
+      const title = titleOf(chats.state(panes.keyOf(item))) || item.from?.title || t.newChatWith(t.programs[item.tool])
       return [item.tool, title, title]
     }
   }

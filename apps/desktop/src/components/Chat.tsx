@@ -10,7 +10,7 @@ import {
 } from 'react'
 import { type Answer, type Ask, type Plan, type Project, type Subscription, type Task } from '../api'
 import { split } from '../attachments'
-import { canPersist, type Chats, type Helper, isPersistent, type Item, isWorking, type Offer, PERSISTENT, START, titleOf } from '../chats'
+import { canPersist, type Chats, type From, type Helper, isPersistent, type Item, isWorking, type Offer, PERSISTENT, START, titleOf } from '../chats'
 import { describeError, useTexts } from '../i18n'
 import { fromPlan, useAllSchedules } from '../schedules'
 import { groupSteps } from '../steps'
@@ -51,6 +51,9 @@ export function ChatView(props: {
   id: string
   tool: Subscription
   resume: string | null
+  /** What a new one begins with. */
+  from?: From
+  mode?: string
   visible: boolean
   /** Did not come from the user, so it does not take the focus when it opens. */
   quiet?: boolean
@@ -93,7 +96,8 @@ export function ChatView(props: {
   const flow = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
 
-  useEffect(() => chats.open(id, tool, resume), [chats, id, tool, resume])
+  const { from, mode } = props
+  useEffect(() => chats.open(id, tool, resume, mode, from), [chats, id, tool, resume])
   const quiet = useRef(props.quiet)
   useEffect(() => {
     if (props.visible && !resume && !quiet.current) input.current?.focus()
@@ -132,6 +136,11 @@ export function ChatView(props: {
   const [restarting, setRestarting] = useState<string>()
   /** The files that the agent has changed since the message that the user takes back. */
   const [changed, setChanged] = useState<{ start: Restart; restore: string; files: string[] }>()
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => void (mounted.current = false)
+  }, [])
   const mayRestart = !helper && !missing && !isWorking(chat) && restarting === undefined
   const restart = async (item: Item) => {
     const anchor = chat.anchors[item.id]
@@ -142,9 +151,24 @@ export function ChatView(props: {
     if (restore === null || chat.closed) return props.onRestart(start)
     setRestarting(item.id)
     const all = await chats.restore(id, restore, true)
+    // The chat, or this view of it, is closed.
+    if (!mounted.current) return
     setRestarting(undefined)
+    if (!all) return
     if (all.files.length > 0) setChanged({ start, restore, files: all.files })
     else props.onRestart(all.error === null ? start : { ...start, hint: t.restoreNone })
+  }
+  const why = (error: unknown) => t.restoreFailed(typeof error === 'string' ? error : error === null ? '' : describeError(error, t))
+  /** Gives the reason if it did not work. The user has to know of all files that change. */
+  const bringBack = async ({ start, restore, files }: NonNullable<typeof changed>) => {
+    const now = await chats.restore(id, restore, true)
+    if (!now || now.error !== null) return why(now?.error ?? null)
+    if (now.files.length !== files.length || now.files.some((file) => !files.includes(file))) {
+      setChanged({ start, restore, files: now.files })
+      return t.restoreChanged
+    }
+    const all = await chats.restore(id, restore, false)
+    return all?.done ? null : why(all?.error ?? null)
   }
   /** For the messages, which are not drawn again for each new one. */
   const latest = useRef(restart)
@@ -245,6 +269,11 @@ export function ChatView(props: {
               </footer>
             </div>
           )}
+          {restarting !== undefined && (
+            <p role="status" className="hint">
+              {t.restarting}
+            </p>
+          )}
           {chat.hint !== null && (
             <p role="status" className="hint">
               {chat.hint}
@@ -283,7 +312,7 @@ export function ChatView(props: {
       <Activity chat={chat} name={name} shown={helper?.id ?? null} onShow={show} />
       <GoalBar chats={chats} id={id} chat={chat} />
       <TimerBar chat={chat} name={name} />
-      <TodoBar chat={chat} />
+      <TodoBar chats={chats} id={id} chat={chat} />
       <AsideCard
         chats={chats}
         id={id}
@@ -348,16 +377,14 @@ export function ChatView(props: {
           <Icon name="arrow" size={13} />
           {t.passOn}
         </button>
-        <ServerStatus chats={chats} id={id} chat={chat} />
         <Capacity chats={chats} id={id} chat={chat} />
+        <ServerStatus chats={chats} id={id} chat={chat} />
       </div>
       {changed && (
         <RestartDialog
           files={changed.files.map((file) => insideRoot(props.project.path, file))}
-          onRestore={async () => {
-            const { done, error } = await chats.restore(id, changed.restore, false)
-            return done ? null : (error ?? '')
-          }}
+          working={isWorking(chat)}
+          onRestore={() => bringBack(changed)}
           onRestart={() => props.onRestart(changed.start)}
           onClose={() => setChanged(undefined)}
         />

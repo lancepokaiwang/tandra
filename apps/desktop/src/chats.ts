@@ -498,9 +498,13 @@ type Entry = {
   from?: From
   /** Began here. `asked` waits for the title that the tool finds. */
   naming?: 'new' | 'asked'
-  /** The tool does not know the name yet. */
-  unwritten?: boolean
+  /** The name that the tool does not know yet. */
+  unwritten?: string
 }
+
+/** How long the tool may need for the files. */
+const DRY_MS = 30_000
+const RESTORE_MS = 120_000
 
 /** What the user has chosen last in a chat with a tool. */
 export type Chosen = Partial<Record<'model' | 'effort', string>>
@@ -656,9 +660,9 @@ export class Chats {
     const { conversation, name, title } = state
     if (conversation === null) return
     if (name !== null && this.memory.name?.(tool, conversation) !== name) this.memory.keepName?.(tool, conversation, name)
-    if (name !== null && entry.unwritten && state.settings.length > 0) {
-      this.all.set(key, { ...entry, unwritten: false })
-      chat.act({ type: 'name', name }).catch(() => {})
+    if (entry.unwritten && state.settings.length > 0) {
+      this.all.set(key, { ...entry, unwritten: undefined })
+      chat.act({ type: 'name', name: entry.unwritten }).catch(() => {})
       return
     }
     if (naming === 'asked' && events.some(({ type }) => type === 'titled')) {
@@ -681,7 +685,8 @@ export class Chats {
     if (!entry) return
     const { tool, state } = entry
     if (state.conversation !== null) this.memory.keepName?.(tool, state.conversation, name)
-    this.all.set(key, { ...entry, unwritten: name !== '' })
+    // Without a name, the tool gets back what it had before.
+    this.all.set(key, { ...entry, unwritten: name || titleOf({ ...state, name: null }) })
     this.change(key, (state) => ({ ...state, name: name || null }))
     this.keepTitle(key, [])
   }
@@ -699,26 +704,42 @@ export class Chats {
     return entry ? entry.chat.act(act) : Promise.resolve()
   }
 
-  /** Who waits for the files to be back, or for their list. */
-  private restoring = new Map<string, (answer: Restored) => void>()
+  /** Who waits for the files to be back, or for their list. One at a time for each chat. */
+  private restoring = new Map<string, { message: string; dry: boolean; settle: (answer: Restored | null) => void }>()
 
-  /** Brings the files back as they were before a message. `dry` only says which. */
-  restore(key: string, message: string, dry: boolean): Promise<Restored> {
+  /**
+   * Brings the files back as they were before a message. `dry` only says which.
+   * Gives `null` if the chat is gone, or is asked for another one already.
+   */
+  restore(key: string, message: string, dry: boolean): Promise<Restored | null> {
+    const state = this.state(key)
+    if (!state || this.restoring.has(key)) return Promise.resolve(null)
+    const failed = (error: unknown): Restored => ({ files: [], done: false, error })
+    if (isWorking(state)) return Promise.resolve(failed({ code: 'restore_busy', detail: '' }))
     return new Promise((resolve) => {
-      const fail = (error: unknown) => resolve({ files: [], done: false, error: String(error ?? '') })
-      this.restoring.get(key)?.({ files: [], done: false, error: '' })
-      this.restoring.set(key, resolve)
-      this.act(key, { type: 'restore', message, dry }).catch(fail)
+      const settle = (answer: Restored | null) => {
+        clearTimeout(timer)
+        if (this.restoring.get(key)?.settle === settle) this.restoring.delete(key)
+        resolve(answer)
+      }
+      // The tool may have to start first.
+      const timer = setTimeout(() => settle(failed({ code: 'restore_silent', detail: '' })), dry ? DRY_MS : RESTORE_MS)
+      this.restoring.set(key, { message, dry, settle })
+      this.act(key, { type: 'restore', message, dry }).catch((error) => settle(failed(error)))
     })
   }
 
   private tellRestored(key: string, events: ChatEvent[]) {
     const waits = this.restoring.get(key)
-    const answer = events.find((event) => event.type === 'restored')
-    const over = events.some(({ type }) => type === 'closed') || !this.all.has(key)
-    if (!waits || (!answer && !over)) return
-    this.restoring.delete(key)
-    waits(answer ?? { files: [], done: false, error: '' })
+    if (!waits) return
+    const answer = events.find((one) => one.type === 'restored' && one.message === waits.message && one.dry === waits.dry)
+    if (answer?.type === 'restored') return waits.settle(answer)
+    const end = events.find((one) => one.type === 'closed')
+    if (end?.type === 'closed') waits.settle({ files: [], done: false, error: end.error ?? { code: 'restore_silent', detail: '' } })
+  }
+
+  hideTodo(key: string) {
+    this.change(key, (state) => ({ ...state, todo: [] }))
   }
 
   /** Asks something beside the work. Neither the turn nor the conversation knows of it. */
@@ -749,7 +770,12 @@ export class Chats {
     const state = this.state(key)
     if (!state || state.closed) return
     const text = '/compact'
-    if (!state.busy) return this.send(key, text, 'user', true)
+    if (!state.busy) {
+      const held = state.held || (state.queue.length > 0 && (state.stopped || state.failure !== undefined))
+      this.send(key, text, 'user', true)
+      // This is no word about the rest of the queue.
+      return this.change(key, (state) => ({ ...state, held }))
+    }
     if (state.queue.some((one) => one.text === text)) return
     this.change(key, (state) => ({ ...state, queue: [...state.queue, { id: ++this.queued, text }] }))
   }
@@ -1113,7 +1139,7 @@ export class Chats {
     const entry = this.all.get(key)
     if (!entry) return Promise.resolve()
     this.all.delete(key)
-    this.tellRestored(key, [])
+    this.restoring.get(key)?.settle(null)
     this.loseTimers(key, entry.state)
     const left = this.leave(key, entry.chat)
     this.tell()
@@ -1128,6 +1154,7 @@ export class Chats {
     const entry = this.all.get(key)
     const tools = new Set(this.leaving.get(key))
     if (entry && !entry.ended) {
+      this.restoring.get(key)?.settle(null)
       tools.add(entry.chat)
       const { state } = entry
       // What the user wrote without an answer comes back to the draft. For all else the turn ends first,

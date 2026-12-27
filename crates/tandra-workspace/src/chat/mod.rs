@@ -117,7 +117,7 @@ pub enum ChatEvent {
         restore: Option<String>,
     },
     /// The files that change to be as before `message`, or that have.
-    Restored { message: String, files: Vec<String>, done: bool, error: Option<String> },
+    Restored { message: String, dry: bool, files: Vec<String>, done: bool, error: Option<String> },
     /// The answer to a question beside the conversation.
     Aside { id: String, text: Option<String>, error: Option<String> },
     /// The agent has made it.
@@ -629,6 +629,7 @@ impl Chats {
         upto.map_or(Ok(()), check_id)?;
         let history = claude::upto(history, upto);
         let mut before = claude::history(history);
+        let helpers = if upto.is_some() { claude::kept(helpers, history) } else { helpers };
         before.extend(helpers.iter().map(claude::past));
         let chat = Arc::new(Chat {
             program,

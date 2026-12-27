@@ -578,13 +578,13 @@ export type ChatEvent =
   | { type: 'titled'; title: string }
   /** Where to begin again without a message. `message` is null for the one that was sent last. */
   | { type: 'anchor'; message: string | null; before: string | null; restore: string | null }
-  | ({ type: 'restored'; message: string } & Restored)
+  | ({ type: 'restored'; message: string; dry: boolean } & Restored)
   | { type: 'aside'; id: string; text: string | null; error: string | null }
   | { type: 'picture'; id: string; path: string }
   | { type: 'servers'; servers: Server[] }
 
 /** The files that would change, or that have if it is `done`. */
-export type Restored = { files: string[]; done: boolean; error: string | null }
+export type Restored = { files: string[]; done: boolean; error: unknown }
 
 export type GoalAction = 'pause' | 'resume' | 'clear'
 

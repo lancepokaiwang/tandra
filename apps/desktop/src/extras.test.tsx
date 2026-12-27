@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, test } from 'vitest'
 import { App } from './App'
@@ -149,18 +149,40 @@ test('the files that would change are listed first', async () => {
   await click('從這裡重來')
   const restores = () => acts().filter(({ type }) => type === 'restore')
   expect(restores()).toEqual([{ type: 'restore', message: 'r', dry: true }])
-  backend.say({ type: 'restored', message: 'r', files: ['C:\\work\\one\\src\\a.ts'], done: false, error: null })
+  backend.say({ type: 'restored', message: 'r', dry: true, files: ['C:\\work\\one\\src\\a.ts'], done: false, error: null })
   const dialog = await screen.findByRole('dialog', { name: '從這裡重來' })
   expect(dialog.textContent).toContain('src\\a.ts')
   expect(dialog.textContent).not.toContain('C:\\work')
+  const list = (...files: string[]) =>
+    backend.say({ type: 'restored', message: 'r', dry: true, files: files.map((one) => `C:\\work\\one\\src\\${one}`), done: false, error: null })
+  const last = (dry: boolean, count: number) =>
+    waitFor(() => {
+      expect(restores()).toHaveLength(count)
+      expect(restores().at(-1)).toEqual({ type: 'restore', message: 'r', dry })
+    })
+  const yes = () => userEvent.click(within(dialog).getByRole('button', { name: '從這裡重來' }))
   await userEvent.click(within(dialog).getByRole('checkbox', { name: /檔案也還原/ }))
-  await userEvent.click(within(dialog).getByRole('button', { name: '從這裡重來' }))
-  expect(restores()[1]).toEqual({ type: 'restore', message: 'r', dry: false })
+  // One more has changed in between, so the user has to see it first.
+  await yes()
+  await last(true, 2)
+  expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: '取消' }).disabled).toBe(true)
+  list('a.ts', 'b.ts')
+  await within(dialog).findByText(/再確認一次/)
+  expect(dialog.textContent).toContain('b.ts')
+  await yes()
+  await last(true, 3)
+  list('a.ts', 'b.ts')
+  await last(false, 4)
   expect(backend.sent('chat_open')).toHaveLength(1)
-  backend.say({ type: 'restored', message: 'r', files: [], done: false, error: 'locked' })
+  // An answer to another question does not count.
+  backend.say({ type: 'restored', message: 'other', dry: false, files: [], done: true, error: null })
+  backend.say({ type: 'restored', message: 'r', dry: false, files: [], done: false, error: 'locked' })
   await within(dialog).findByText(/locked/)
-  await userEvent.click(within(dialog).getByRole('button', { name: '從這裡重來' }))
-  backend.say({ type: 'restored', message: 'r', files: [], done: true, error: null })
+  await yes()
+  await last(true, 5)
+  list('a.ts', 'b.ts')
+  await last(false, 6)
+  backend.say({ type: 'restored', message: 'r', dry: false, files: [], done: true, error: null })
   await waitFor(() => expect(backend.sent('chat_open')).toHaveLength(2))
   expect(backend.sent('chat_open')[1]).toMatchObject({ resume: 'id-1', fork: { upto: 'x' } })
 })
@@ -170,7 +192,7 @@ test('without files to bring back nobody is asked', async () => {
   await userEvent.type(input, 'hi{Enter}')
   backend.say({ type: 'working' }, { type: 'anchor', message: null, before: 'x', restore: 'r' }, IDLE)
   await click('從這裡重來')
-  backend.say({ type: 'restored', message: 'r', files: [], done: false, error: null })
+  backend.say({ type: 'restored', message: 'r', dry: true, files: [], done: false, error: null })
   await waitFor(() => expect(backend.sent('chat_open')).toHaveLength(2))
   expect(screen.queryByRole('dialog', { name: '從這裡重來' })).toBeNull()
 })
@@ -293,4 +315,81 @@ test('a conversation in the archive stands at the end, until something new is in
   await click('重新整理')
   await waitFor(() => expect(screen.queryByRole('button', { name: '已封存（1）' })).toBeNull())
   await row(/Old title/)
+})
+
+test('closing the chat while its files are looked at starts nothing', async () => {
+  const input = await chat('Claude Code')
+  await userEvent.type(input, 'hi{Enter}')
+  backend.say({ type: 'working' }, { type: 'anchor', message: null, before: 'x', restore: 'r' }, IDLE)
+  await click('從這裡重來')
+  await userEvent.click(screen.getByRole('button', { name: /^關閉 / }))
+  await wait(100)
+  expect(backend.sent('chat_open')).toHaveLength(1)
+})
+
+test('a copy of Claude Code that nobody has written in is still a copy after a restart', async () => {
+  listed(past('a', 'Old title'))
+  await openList()
+  await pick(/Old title/, '分出新對話')
+  await waitFor(() => expect(backend.sent('chat_open')).toHaveLength(1))
+  backend.say({ ...READY, conversation: null })
+  await waitFor(() => expect(localStorage.getItem('tandra.tabs.1')).toContain('"from"'))
+  cleanup()
+  render(<App />)
+  await openProject('one')
+  await click(/繼續|喚醒|開始/)
+  await waitFor(() => expect(backend.sent('chat_open')).toHaveLength(2))
+  expect(backend.sent('chat_open')[1]).toMatchObject({ resume: 'a', fork: { upto: null } })
+})
+
+test('a comment that is being written stays when the change moves', async () => {
+  let diff = DIFF
+  backend.answers.project_changes = () => [
+    { path: '', branch: 'main', changes: [{ path: 'src/a.ts', old_path: null, kind: 'modified', repo: '' }] },
+  ]
+  backend.answers.project_diff = () => ({ text: diff, truncated: false })
+  await chat('Codex')
+  await click(/^變更/)
+  await userEvent.click(await row(/a\.ts/))
+  await click('對第 2 行留言')
+  await userEvent.type(await screen.findByRole('textbox', { name: '意見' }), 'half')
+  diff = ['@@ -1,2 +1,1 @@', ' same', '-old', ''].join('\n')
+  await click('重新整理')
+  await waitFor(() => expect(screen.queryByText('new')).toBeNull())
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '意見' }).value).toBe('half')
+  await click('加入')
+  expect(await screen.findByText(/第 2 行，現在已經不在這裡/)).toBeTruthy()
+})
+
+test('a name that is taken back gives the tool its own title back', async () => {
+  listed(past('id-1', 'Old title', 'codex'))
+  await chat('Codex', { type: 'settings', settings: [{ id: 'model', kind: 'model', value: 'm', options: [] }] }, { type: 'titled', title: 'Of the tool' })
+  await click('對話')
+  for (const name of ['Mine', '']) {
+    await pick(name ? /Old title/ : /Mine.*前/, '重新命名…')
+    const field = await screen.findByRole('textbox', { name: /名稱/ })
+    await userEvent.clear(field)
+    if (name) await userEvent.type(field, name)
+    await userEvent.type(field, '{Enter}')
+  }
+  await waitFor(() => expect(acts()).toEqual([{ type: 'name', name: 'Mine' }, { type: 'name', name: 'Of the tool' }]))
+})
+
+test('making room does not send what the user holds back', async () => {
+  const input = await chat('Codex', { type: 'usage', used: 190_000, size: 200_000 })
+  await userEvent.type(input, 'one{Enter}')
+  backend.say({ type: 'working' })
+  await userEvent.type(input, 'two{Enter}')
+  await click('停止')
+  backend.say(IDLE)
+  await click('壓縮')
+  backend.say({ type: 'working' }, IDLE)
+  await wait(50)
+  expect(backend.sent('chat_send').map(({ text }) => text)).toEqual(['one', '/compact'])
+})
+
+test('a list that the agent has left can be put away', async () => {
+  await chat('Codex', { type: 'todo', steps: [{ text: 'Read', state: 'active' }] })
+  await click('不再顯示')
+  expect(screen.queryByRole('group', { name: '待辦進度' })).toBeNull()
 })

@@ -1,4 +1,4 @@
-import { Fragment, memo, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Fragment, type KeyboardEvent, memo, type MouseEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import {
   type FileChange,
@@ -465,74 +465,112 @@ const TextContent = memo(({ text, path }: { text: string; path: string }) => {
 })
 
 const NO_COMMENTS: Comment[] = []
+const silent = () => () => {}
+const none = () => NO_COMMENTS
+
+type Place = Pick<Comment, 'line' | 'old' | 'code'>
+const placeOf = ({ newNo, oldNo, text }: DiffLine): Place | undefined =>
+  newNo !== undefined ? { line: newNo, old: false, code: text } : oldNo !== undefined ? { line: oldNo, old: true, code: text } : undefined
+/** The same number can stand for another line after the next change. */
+const isAt = (a: Place, b: Place) => a.line === b.line && a.old === b.old && a.code === b.code
+const keyAt = ({ line, old, code }: Place) => `${old} ${line} ${code}`
 
 const DiffContent = memo(({ path, text, truncated }: { path: string; text: string; truncated: boolean }) => {
   const t = useTexts()
   const shared = useComments()
-  const all = useSyncExternalStore(shared?.comments.subscribe ?? (() => () => {}), shared?.comments.all ?? (() => NO_COMMENTS))
-  const ours = all.filter((one) => one.path === path)
+  const all = useSyncExternalStore(shared?.comments.subscribe ?? silent, shared?.comments.all ?? none)
   /** The line on which the user writes now. */
-  const [writing, setWriting] = useState<string>()
+  const [writing, setWriting] = useState<Place>()
+  /** What is written there, which outlives its line. */
+  const written = useRef('')
   const lines = useMemo(() => {
     const all = parseDiff(text)
     // The file names are already in the title.
-    return all.filter((l) => l.kind !== 'meta' || !/^(diff|index|---|\+\+\+) /.test(l.text))
+    return all.filter((l) => l.kind !== 'meta' || !/^(diff|index|---|\+\+\+) /.test(l.text)).slice(0, MAX_DIFF_LINES + 1)
   }, [text])
-  if (lines.length === 0) return <p className="hint">{t.noChanges}</p>
-  const placeOf = (line: DiffLine) => (line.newNo !== undefined ? `${line.newNo}` : line.oldNo !== undefined ? `-${line.oldNo}` : undefined)
-  const on = (line: DiffLine) =>
-    ours.filter((one) => `${one.old ? '-' : ''}${one.line}` === placeOf(line) && one.code === line.text)
-  const found = new Set(ours.length > 0 ? lines.slice(0, MAX_DIFF_LINES).flatMap(on) : [])
-  const number = (line: DiffLine, no: number | undefined, own: boolean) => {
-    if (no === undefined || !own || !shared) return no
-    const label = line.newNo === undefined ? t.commentOnOld(no) : t.commentOn(no)
+  const ours = useMemo(() => all.filter((one) => one.path === path), [all, path])
+  const shown = useMemo(() => new Set(lines.flatMap((line) => placeOf(line) ?? []).map(keyAt)), [lines])
+  const begin = useCallback((place: Place) => {
+    written.current = ''
+    setWriting(place)
+  }, [])
+  const form = writing && shared && (
+    <CommentForm
+      written={written}
+      onClose={() => setWriting(undefined)}
+      onAdd={(text) => {
+        shared.comments.add({ path, ...writing, text })
+        setWriting(undefined)
+      }}
+    />
+  )
+  const lost = ours.filter((one) => !shown.has(keyAt(one)))
+  /** The lines are many, so only the first one is reached with Tab. */
+  const move = (e: KeyboardEvent) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key]
+    if (!step || !(e.target as Element).matches('td > button')) return
+    e.preventDefault()
+    const buttons = [...e.currentTarget.querySelectorAll<HTMLElement>('td > button')]
+    buttons[buttons.indexOf(e.target as HTMLElement) + step]?.focus()
+  }
+  if (lines.length === 0 && lost.length === 0 && !form) return <p className="hint">{t.noChanges}</p>
+  const first = lines.findIndex((line) => placeOf(line))
+  return (
+    <>
+      {lost.map((one) => (
+        <CommentText key={one.id} comment={one} moved />
+      ))}
+      {writing && !shown.has(keyAt(writing)) && form}
+      {(truncated || lines.length > MAX_DIFF_LINES) && <p className="notice">{t.truncated}</p>}
+      <div className="code" tabIndex={0}>
+        <table>
+          <tbody onKeyDown={move}>
+            {lines.slice(0, MAX_DIFF_LINES).map((line, i) => {
+              const place = placeOf(line)
+              const here = place && ours.length > 0 ? ours.filter((one) => isAt(one, place)) : []
+              return (
+                <Fragment key={i}>
+                  <DiffRow line={line} first={i === first} onComment={shared ? begin : undefined} />
+                  {here.map((one) => (
+                    <tr key={one.id} className="commented">
+                      <td colSpan={3}>
+                        <CommentText comment={one} />
+                      </td>
+                    </tr>
+                  ))}
+                  {writing && place && isAt(writing, place) && (
+                    <tr className="commented">
+                      <td colSpan={3}>{form}</td>
+                    </tr>
+                  )}
+                </Fragment>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </>
+  )
+})
+
+const DiffRow = memo(({ line, first, onComment }: { line: DiffLine; first: boolean; onComment?: (place: Place) => void }) => {
+  const t = useTexts()
+  const place = placeOf(line)
+  const number = (no: number | undefined, own: boolean) => {
+    if (!place || !own || !onComment) return no
+    const label = place.old ? t.commentOnOld(place.line) : t.commentOn(place.line)
     return (
-      <button aria-label={label} title={label} onClick={() => setWriting(placeOf(line))}>
+      <button aria-label={label} title={label} tabIndex={first ? 0 : -1} onClick={() => onComment(place)}>
         {no}
       </button>
     )
   }
   return (
-    <>
-      {ours.filter((one) => !found.has(one)).map((one) => <CommentText key={one.id} comment={one} moved />)}
-      {(truncated || lines.length > MAX_DIFF_LINES) && <p className="notice">{t.truncated}</p>}
-      <div className="code" tabIndex={0}>
-        <table>
-          <tbody>
-            {lines.slice(0, MAX_DIFF_LINES).map((line, i) => (
-              <Fragment key={i}>
-                <tr className={line.kind}>
-                  <td>{number(line, line.oldNo, line.newNo === undefined)}</td>
-                  <td>{number(line, line.newNo, true)}</td>
-                  <td>{line.text}</td>
-                </tr>
-                {(found.size > 0 ? on(line) : []).map((one) => (
-                  <tr key={one.id} className="commented">
-                    <td colSpan={3}>
-                      <CommentText comment={one} />
-                    </td>
-                  </tr>
-                ))}
-                {writing !== undefined && placeOf(line) === writing && (
-                  <tr className="commented">
-                    <td colSpan={3}>
-                      <CommentForm
-                        onClose={() => setWriting(undefined)}
-                        onAdd={(text) => {
-                          const old = line.newNo === undefined
-                          shared!.comments.add({ path, line: (old ? line.oldNo : line.newNo)!, old, code: line.text, text })
-                          setWriting(undefined)
-                        }}
-                      />
-                    </td>
-                  </tr>
-                )}
-              </Fragment>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </>
+    <tr className={line.kind}>
+      <td>{number(line.oldNo, line.newNo === undefined)}</td>
+      <td>{number(line.newNo, line.newNo !== undefined)}</td>
+      <td>{line.text}</td>
+    </tr>
   )
 })
 

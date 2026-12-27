@@ -39,7 +39,7 @@ export function Capacity({ chats, id, chat }: Bar) {
 }
 
 /** What the agent wants to do, as long as something is left. */
-export function TodoBar({ chat }: { chat: ChatState }) {
+export function TodoBar({ chats, id, chat }: Bar) {
   const t = useTexts()
   const [open, setOpen] = useState(false)
   const { todo } = chat
@@ -60,6 +60,9 @@ export function TodoBar({ chat }: { chat: ChatState }) {
           <span className="arrow">
             <Icon name="chevron" size={13} />
           </span>
+        </button>
+        <button aria-label={t.todoClose} title={t.todoClose} onClick={() => chats.hideTodo(id)}>
+          <Icon name="close" size={13} />
         </button>
       </div>
       {open && (
@@ -119,7 +122,8 @@ export function ServerStatus({ chats, id, chat }: Bar) {
   if (servers.length === 0) return null
   return (
     <span className="servers">
-      <button aria-label={t.serversBad(servers.length)} title={t.serversBad(servers.length)} aria-expanded={open} onClick={() => setOpen(!open)}>
+      {/* One that only needs a sign-in may never have been wanted. */}
+      <button className={servers.some(({ state }) => state === 'failed') ? 'failed' : undefined} aria-label={t.serversBad(servers.length)} title={t.serversBad(servers.length)} aria-expanded={open} onClick={() => setOpen(!open)}>
         <Icon name="plug" size={13} />
         {servers.length}
       </button>
@@ -155,6 +159,8 @@ export function ServerStatus({ chats, id, chat }: Bar) {
 /** Asks what should happen to the files that the agent has changed since a message. */
 export function RestartDialog(props: {
   files: string[]
+  /** The agent works, and nobody should change its files. */
+  working: boolean
   /** Gives the reason if they could not be brought back. */
   onRestore: () => Promise<string | null>
   onRestart: () => void
@@ -176,7 +182,7 @@ export function RestartDialog(props: {
     props.onRestart()
   }
   return (
-    <Dialog title={t.restart} onClose={props.onClose}>
+    <Dialog title={t.restart} busy={busy} onClose={props.onClose}>
       {(close) => (
         <div>
           <p>{t.restartHint}</p>
@@ -195,12 +201,14 @@ export function RestartDialog(props: {
           {restore && <p>{t.restoreHint}</p>}
           {error !== null && (
             <p role="alert" className="error">
-              {t.restoreFailed(error)}
+              {error}
             </p>
           )}
           <footer>
-            <button onClick={close}>{t.cancel}</button>
-            <button autoFocus className={restore ? 'danger' : 'primary'} disabled={busy} onClick={() => start(close)}>
+            <button disabled={busy} onClick={close}>
+              {t.cancel}
+            </button>
+            <button autoFocus className={restore ? 'danger' : 'primary'} disabled={busy || (restore && props.working)} onClick={() => start(close)}>
               {t.restart}
             </button>
           </footer>

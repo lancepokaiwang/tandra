@@ -23,6 +23,8 @@ const STEER: &str = "steer:";
 
 /// Begins the id of the fork for a question beside the conversation.
 const ASIDE: &str = "aside:";
+/// Begins the id of the question itself, before the thread that it goes to.
+const QUESTION: &str = "question:";
 
 /// What the agent may do without asking, like the choices in Codex itself.
 const READ: &str = "read";
@@ -143,10 +145,12 @@ impl Codex {
             return;
         };
         let text = format!(
-            "This is a question beside the work. Answer only this, and do not go on with the work: {question}"
+            "This is a question beside the work. Answer only this, change nothing, and do not go on with the work: {question}"
         );
         let params = json!({"threadId": thread, "input": [said(&text)]});
-        out.write.push(json!({"id": "aside", "method": "turn/start", "params": params}));
+        out.write.push(
+            json!({"id": format!("{QUESTION}{thread}"), "method": "turn/start", "params": params}),
+        );
         self.asides.insert(thread, (id.into(), None));
     }
 
@@ -484,10 +488,13 @@ impl Codex {
         let id = message["id"].to_string();
         // It was only asked, and must not do anything.
         if params["threadId"].as_str().is_some_and(|thread| self.asides.contains_key(thread)) {
-            let result = if method == "mcpServer/elicitation/request" {
-                json!({"action": "decline", "content": null, "_meta": null})
-            } else {
-                json!({"decision": "decline"})
+            let result = match method {
+                "mcpServer/elicitation/request" => {
+                    json!({"action": "decline", "content": null, "_meta": null})
+                }
+                "item/tool/requestUserInput" => json!({"answers": {}}),
+                "item/permissions/requestApproval" => json!({"permissions": {}, "scope": "turn"}),
+                _ => json!({"decision": "decline"}),
             };
             out.write.push(json!({"id": message["id"], "result": result}));
             return;
@@ -795,6 +802,12 @@ impl Translator for Codex {
                     self.response(id, message, out);
                 } else if let Some(aside) = id.as_str().and_then(|id| id.strip_prefix(ASIDE)) {
                     self.begin_aside(aside, message, out);
+                } else if let Some(thread) = id.as_str().and_then(|id| id.strip_prefix(QUESTION))
+                    && message["error"].is_object()
+                    && let Some((id, _)) = self.asides.remove(thread)
+                {
+                    let error = string(&message["error"]["message"]);
+                    out.events.push(ChatEvent::Aside { id, text: None, error });
                 } else if let Some(helper) = id.as_str().and_then(|id| id.strip_prefix(LOOK)) {
                     if let Some(error) = string(&message["error"]["message"]) {
                         self.unread.insert(helper.into());

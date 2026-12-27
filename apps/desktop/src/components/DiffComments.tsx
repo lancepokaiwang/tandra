@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from 'react'
+import { type RefObject, useState, useSyncExternalStore } from 'react'
 import { type Comment, useComments } from '../comments'
 import { useTexts } from '../i18n'
 import { Icon } from './Icon'
@@ -25,9 +25,11 @@ export function CommentText({ comment, moved }: { comment: Comment; moved?: bool
   )
 }
 
-export function CommentForm({ onAdd, onClose }: { onAdd: (text: string) => void; onClose: () => void }) {
+/** `written` keeps the text if the form has to move. */
+export function CommentForm(props: { written: RefObject<string>; onAdd: (text: string) => void; onClose: () => void }) {
+  const { written, onAdd, onClose } = props
   const t = useTexts()
-  const [text, setText] = useState('')
+  const [text, setText] = useState(written.current)
   const add = () => {
     if (text.trim()) onAdd(text.trim())
   }
@@ -38,7 +40,10 @@ export function CommentForm({ onAdd, onClose }: { onAdd: (text: string) => void;
         rows={2}
         aria-label={t.commentText}
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => {
+          written.current = e.target.value
+          setText(e.target.value)
+        }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || e.keyCode === 229) return
           if (e.key === 'Escape' && !text.trim()) onClose()

@@ -124,6 +124,7 @@ fn claude_brings_files_back() {
     let files = json!({"canRewind": true, "filesChanged": ["/a"]});
     let restored = |files: &[&str], done, error: Option<&str>| ChatEvent::Restored {
         message: "u".into(),
+        dry: !done && error.is_none(),
         files: files.iter().map(|f| f.to_string()).collect(),
         done,
         error: error.map(Into::into),
@@ -327,6 +328,12 @@ fn an_answer_of_codex_beside_the_conversation_can_fail() {
     let id = ask(&mut codex);
     let out = hear(&mut codex, &[json!({"id": id, "error": {"message": "no"}})]);
     assert_eq!(out.events, [failed("no")]);
+    // The fork is there, but the question does not get in.
+    let id = ask(&mut codex);
+    let out = hear(&mut codex, &[json!({"id": id, "result": {"thread": {"id": "side"}}})]);
+    let start = out.write[0]["id"].clone();
+    let out = hear(&mut codex, &[json!({"id": start, "error": {"message": "too busy"}})]);
+    assert_eq!(out.events, [failed("too busy")]);
     let id = ask(&mut codex);
     hear(&mut codex, &[json!({"id": id, "result": {"thread": {"id": "side"}}})]);
     let ends = json!({"threadId": "side", "turn": {"id": "s", "error": {"message": "no quota"}}});
@@ -394,4 +401,18 @@ fn antigravity_forks_and_tells_about_itself() {
         steps(&STEPS),
     ];
     assert_eq!(out.events, expected);
+}
+
+#[test]
+fn a_fork_has_only_the_helpers_that_it_kept() {
+    let helper = |id: &str, tool: Option<&str>| PastHelper {
+        id: id.into(),
+        title: None,
+        tool: tool.map(Into::into),
+        file: "x".into(),
+    };
+    let call = |id: &str| json!({"type": "assistant", "uuid": id, "message": {"id": id, "content": [{"type": "tool_use", "id": id, "name": "Agent", "input": {}}]}});
+    let all = vec![helper("a", Some("one")), helper("b", Some("two")), helper("c", None)];
+    let kept = claude::kept(all, &[call("one")]);
+    assert_eq!(kept.iter().map(|one| one.id.as_str()).collect::<Vec<_>>(), ["a"]);
 }

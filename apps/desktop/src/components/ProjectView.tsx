@@ -44,7 +44,7 @@ import { fromPlan, type Schedule, type Schedules } from '../schedules'
 import { needOf } from '../tasks'
 import { timerText } from '../timers'
 import { guessLink } from '../tree'
-import { BROWSE_WIDTH, PREVIEW_MIN, type Settings, nameIn, useSettings, withArchived, withMode, withName } from '../settings'
+import { BROWSE_WIDTH, PREVIEW_MIN, type ChangeSettings, nameIn, useSettings, withArchived, withMode, withName } from '../settings'
 import { Changes } from './Changes'
 import type { Restart } from './Chat'
 import { Conversations, DeleteDialog, type Doomed } from './Conversations'
@@ -102,7 +102,7 @@ export function ProjectView(props: {
   runner: Runner
   schedules: Schedules
   browse: boolean
-  onSettings: (change: Partial<Settings>) => void
+  onSettings: ChangeSettings
   onLive: (id: number, count: number) => void
   onLocal: (id: number, now: Local[]) => void
   onError: (error: unknown) => void
@@ -145,7 +145,7 @@ export function ProjectView(props: {
   const show = (item: Shown) => setPanes((p) => open(p, item))
   const settings = useSettings()
   const keepName = (one: { tool: Subscription; id: string }, name: string) =>
-    latest.current.onSettings({ names: withName(latest.current.settings.names, one, name) })
+    latest.current.onSettings(({ names }) => ({ names: withName(names, one, name) }))
   const [comments] = useState(() => new Comments(project.id))
   /** The conversation that the user wants to call something else. */
   const [renamed, setRenamed] = useState<Conversation>()
@@ -213,7 +213,7 @@ export function ProjectView(props: {
   }
   /** Begins a chat with what was said in another one, or with nothing if there is no `from`. */
   const newFork = (tool: Subscription, from: From | undefined, start?: Restart, mode?: string) => {
-    const item: Shown = { type: 'chat', tool, number: ++lastChat.current }
+    const item: Shown = { type: 'chat', tool, number: ++lastChat.current, from, mode }
     const key = keyOf(item)
     chats.open(key, tool, null, mode, from)
     if (start) {
@@ -240,7 +240,7 @@ export function ProjectView(props: {
     else keepName(c, name)
   }
   const archive = (all: Conversation[], on: boolean) =>
-    props.onSettings({ archived: all.reduce((now, c) => withArchived(now, c, on), latest.current.settings.archived) })
+    props.onSettings(({ archived }) => ({ archived: all.reduce((now, c) => withArchived(now, c, on), archived) }))
   const readers = (): Reader[] =>
     (JSON.parse(chats.now()) as Local[]).flatMap(({ chat, tool, title }) =>
       chat && !chats.state(chat)?.closed ? [{ key: chat, tool, label: title || t.newChatWith(t.programs[tool]) }] : [],
@@ -259,6 +259,14 @@ export function ProjectView(props: {
     comments.clear()
     if (!tool) bring(key)
   }
+  const commenting = useRef({ readers, sendComments })
+  commenting.current = { readers, sendComments }
+  /** Stays the same, so that long changes are not drawn again and again. */
+  const [shared] = useState(() => ({
+    comments,
+    readers: () => commenting.current.readers(),
+    onSend: (to: string) => commenting.current.sendComments(to),
+  }))
   /** The chats that were started here for a task, and the conversations that they became. */
   const [taken, setTaken] = useState<Record<string, number>>({})
   const [taskChats, setTaskChats] = useState(() => readTaskChats(project.id))
@@ -733,8 +741,7 @@ export function ProjectView(props: {
       await deleteConversation(project.id, c)
       chatDrafts.drop(`${c.tool} ${c.id}`)
       latest.current.schedules.removeFrom(c.id, null)
-      const { names, archived } = latest.current.settings
-      props.onSettings({ names: withName(names, c, ''), archived: withArchived(archived, c, false) })
+      props.onSettings(({ names, archived }) => ({ names: withName(names, c, ''), archived: withArchived(archived, c, false) }))
       leaveBehind([keyOf(item)])
       setPanes((p) => forget(p, item))
       setGone((all) => [...all, keyOf({ type: 'conversation', conversation: c })])
@@ -986,7 +993,7 @@ export function ProjectView(props: {
           onDoubleClick={() => props.onSettings({ browseWidth: BROWSE_WIDTH.normal })}
           onKeyDown={widthKeys}
         />
-        <CommentsContext value={{ comments, readers, onSend: sendComments }}>
+        <CommentsContext value={shared}>
         <Editor
           project={project}
           panes={shownIn}

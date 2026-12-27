@@ -6,7 +6,7 @@ import { Icon } from './Icon'
 type Close = () => void
 
 /** One that asks for something does not close by a click next to it, which could lose what was written. */
-export function Dialog(props: { title: string; form?: boolean; onClose: Close; children: (close: Close) => ReactNode }) {
+export function Dialog(props: { title: string; form?: boolean; /** It cannot be closed now. */ busy?: boolean; onClose: Close; children: (close: Close) => ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const id = useId()
   // The browser gives the focus back only when the dialog itself closes.
@@ -18,7 +18,8 @@ export function Dialog(props: { title: string; form?: boolean; onClose: Close; c
       className={props.form ? 'settings confirm asking' : 'settings confirm'}
       aria-labelledby={id}
       onClose={props.onClose}
-      onClick={(e) => !props.form && e.target === e.currentTarget && close()}
+      onCancel={(e) => props.busy && e.preventDefault()}
+      onClick={(e) => !props.form && !props.busy && e.target === e.currentTarget && close()}
     >
       <div className="settings-body">
         <h2 id={id}>{props.title}</h2>

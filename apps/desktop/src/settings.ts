@@ -190,7 +190,10 @@ function read(): Settings {
   }
 }
 
-export function useSettingsStore(): [Settings, (change: Partial<Settings>) => void] {
+/** A function gets what is saved now, for a part that grows. */
+export type ChangeSettings = (change: Partial<Settings> | ((now: Settings) => Partial<Settings>)) => void
+
+export function useSettingsStore(): [Settings, ChangeSettings] {
   const [settings, setSettings] = useState(read)
   const { theme, palette, motion } = settings
   useEffect(() => {
@@ -213,8 +216,9 @@ export function useSettingsStore(): [Settings, (change: Partial<Settings>) => vo
       window.removeEventListener('focus', again)
     }
   }, [])
-  const change = (part: Partial<Settings>) => {
-    const next = { ...read(), ...part }
+  const change: ChangeSettings = (part) => {
+    const now = read()
+    const next = { ...now, ...(typeof part === 'function' ? part(now) : part) }
     localStorage.setItem(KEY, JSON.stringify(next))
     setSettings(next)
   }

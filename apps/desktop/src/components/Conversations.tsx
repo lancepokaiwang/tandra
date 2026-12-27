@@ -315,6 +315,7 @@ export function Conversations(props: {
               <Icon name="chevron" size={12} />
             </span>
             <span className="name">{t.archived(stored.length)}</span>
+            {!archiveOpen && stored.some((c) => stateOf(c) === 'waiting') && <AgentState state="waiting" />}
           </button>
           {archiveOpen && (
             <ul aria-label={t.archived(stored.length)}>
