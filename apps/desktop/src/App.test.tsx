@@ -1480,24 +1480,26 @@ const showChats = async () => {
 }
 const below = (name: string) => screen.queryByRole('list', { name: `「${name}」派出的對話` })
 
-test('dispatched conversations are below the one that dispatched them, and fold away', async () => {
+test('dispatched conversations are below the one that dispatched them, and unfold', async () => {
   dispatchedChats()
   await showChats()
   await screen.findByText('Plan the login')
+  const fold = screen.getByRole('button', { name: '「Plan the login」派出的對話' })
+  expect(fold.getAttribute('aria-expanded')).toBe('false')
+  expect(below('Plan the login')).toBeNull()
+  await userEvent.click(fold)
+  expect(fold.getAttribute('aria-expanded')).toBe('true')
   const rows = within(below('Plan the login')!).getAllByRole('button')
   expect(rows.map((row) => row.textContent)).toEqual([
     expect.stringMatching(/驗收 #21.*Login API/),
     expect.stringMatching(/執行 #21.*Login API/),
   ])
-  const fold = screen.getByRole('button', { name: '「Plan the login」派出的對話' })
-  expect(fold.getAttribute('aria-expanded')).toBe('true')
-  await userEvent.click(fold)
-  expect(fold.getAttribute('aria-expanded')).toBe('false')
-  expect(below('Plan the login')).toBeNull()
   // It stays that way while another list is shown.
   await click('檔案')
   await click('對話')
   await screen.findByText('Plan the login')
+  expect(below('Plan the login')).toBeTruthy()
+  await click('「Plan the login」派出的對話')
   expect(below('Plan the login')).toBeNull()
   await click('「Plan the login」派出的對話')
   await userEvent.click(within(below('Plan the login')!).getByRole('button', { name: /執行 #21/ }))
@@ -1509,6 +1511,7 @@ test('grouped by tool, dispatched conversations stay with the one that dispatche
   await showChats()
   await click('依平台')
   expect(within(screen.getByRole('list', { name: 'Codex' })).getAllByRole('button')).toHaveLength(1)
+  await click('「Plan the login」派出的對話')
   expect(within(screen.getByRole('list', { name: 'Claude Code' })).getByRole('button', { name: /執行 #21/ })).toBeTruthy()
 })
 
@@ -1520,7 +1523,8 @@ test('work whose dispatcher is deleted is listed below its task', async () => {
   await userEvent.click(await screen.findByRole('menuitem', { name: '刪除…' }))
   await userEvent.click(await screen.findByRole('button', { name: '刪除' }))
   const task = await screen.findByRole('button', { name: '#21 Login API' })
-  expect(task.getAttribute('aria-expanded')).toBe('true')
+  expect(task.getAttribute('aria-expanded')).toBe('false')
+  await userEvent.click(task)
   expect(within(screen.getByRole('list', { name: '#21 Login API' })).getAllByRole('button')).toHaveLength(2)
 })
 
@@ -1570,6 +1574,7 @@ test('a group in which an agent still works cannot be deleted at once', async ()
   dispatchedChats()
   answers.agents = () => [agent({ tool: 'codex', id: 'work', state: 'busy' })]
   await showChats()
+  await click('「Plan the login」派出的對話')
   await screen.findByRole('button', { name: /執行 #21/ })
   await menuOf(BOSS)
   const item = await screen.findByRole<HTMLButtonElement>('menuitem', { name: '刪除整組對話（還有對話在執行）' })
@@ -1583,6 +1588,7 @@ test('when one of a group cannot be deleted, its dispatcher stays', async () => 
     return null
   }
   await showChats()
+  await click('「Plan the login」派出的對話')
   await menuOf(BOSS)
   await userEvent.click(await screen.findByRole('menuitem', { name: /刪除整組/ }))
   await userEvent.click(await screen.findByRole('button', { name: '刪除' }))
@@ -1594,6 +1600,7 @@ test('when one of a group cannot be deleted, its dispatcher stays', async () => 
 test('the menu of a dispatched conversation is its own', async () => {
   dispatchedChats()
   await showChats()
+  await click('「Plan the login」派出的對話')
   await userEvent.pointer({ keys: '[MouseRight]', target: await screen.findByRole('button', { name: /執行 #21/ }) })
   await userEvent.click(await screen.findByRole('menuitem', { name: '開啟對話' }))
   await waitFor(() => expect(sent('chat_open')).toMatchObject([{ resume: 'work' }]))
@@ -1855,10 +1862,10 @@ test('a group that is folded away shows that something in it waits', async () =>
   await showChats()
   const fold = await screen.findByRole('button', { name: /「Plan the login」派出的對話/ })
   const boss = () => screen.getByRole('button', { name: /^Claude Code.*Plan the login/ }).textContent
-  await waitFor(() => expect(screen.getByRole('button', { name: /執行 #21/ }).textContent).toContain('等你回覆'))
-  expect(boss()).not.toContain('等你回覆')
+  await waitFor(() => expect(boss()).toContain('等你回覆'))
   await userEvent.click(fold)
-  expect(boss()).toContain('等你回覆')
+  expect(screen.getByRole('button', { name: /執行 #21/ }).textContent).toContain('等你回覆')
+  expect(boss()).not.toContain('等你回覆')
 })
 
 test('a task is handed to another agent with one click', async () => {

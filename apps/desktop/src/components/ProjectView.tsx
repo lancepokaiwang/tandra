@@ -390,8 +390,8 @@ export function ProjectView(props: {
   const [removed, setRemoved] = useState(0)
   /** Deleted conversations. A list that was being read may still have them. */
   const [gone, setGone] = useState<string[]>([])
-  /** The groups of conversations that are folded away. */
-  const [folded, setFolded] = useState<string[]>([])
+  /** The groups of conversations that the user looks into. All others are folded away. */
+  const [unfolded, setUnfolded] = useState<string[]>([])
   const [height, setHeight] = useState(300)
   /** The refresh icon turns once for each click. */
   const [turns, setTurns] = useState(0)
@@ -805,15 +805,15 @@ export function ProjectView(props: {
             <div className="scroll">
               <Conversations
                 gone={gone}
-                folded={folded}
+                unfolded={unfolded}
                 reveal={reveal}
                 onRevealed={(found) => {
                   setReveal(undefined)
                   if (!found) onError(t.chatGone)
                 }}
-                onUnfold={(keys) => setFolded((all) => all.filter((one) => !keys.includes(one)))}
+                onUnfold={(keys) => setUnfolded((all) => [...new Set([...all, ...keys])])}
                 onFold={(key) =>
-                  setFolded((all) => (all.includes(key) ? all.filter((one) => one !== key) : [...all, key]))
+                  setUnfolded((all) => (all.includes(key) ? all.filter((one) => one !== key) : [...all, key]))
                 }
                 exists={exists}
                 isOpen={(c) =>

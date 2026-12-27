@@ -53,8 +53,8 @@ export function Conversations(props: {
   selected: string | undefined
   /** The keys of those that were deleted here. */
   gone: string[]
-  /** The keys of the nodes whose conversations are folded away. */
-  folded: string[]
+  /** The keys of the nodes whose conversations are shown. */
+  unfolded: string[]
   onFold: (key: string) => void
   onUnfold: (keys: string[]) => void
   /** One that should be found in the list. A new object for each request. */
@@ -167,7 +167,7 @@ export function Conversations(props: {
     : []
   const away = lit && props.agents.find((a) => `${a.tool} ${a.id}` === lit && a.state !== 'idle' && !a.chat)
   const row = (node: Node, depth = 0) => {
-    const open = !props.folded.includes(node.key)
+    const open = props.unfolded.includes(node.key)
     /** What is folded away must not be missed. */
     const hides = !open && waits(node)
     const label =

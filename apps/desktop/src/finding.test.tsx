@@ -257,7 +257,7 @@ test('an agent that is folded away is unfolded', async () => {
   render(<App />)
   await openProject('one')
   await click('對話')
-  await click('「Plan it」派出的對話')
+  await button('「Plan it」派出的對話')
   expect(screen.queryByRole('button', { name: /執行 #7/ })).toBeNull()
   const center = await notices()
   await userEvent.click(await center.findByRole('button', { name: /Take over/ }))
