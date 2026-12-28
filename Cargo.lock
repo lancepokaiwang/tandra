@@ -4124,7 +4124,7 @@ dependencies = [
 
 [[package]]
 name = "tandra-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "serde",
@@ -4139,7 +4139,7 @@ dependencies = [
 
 [[package]]
 name = "tandra-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "directories",
  "rusqlite",
@@ -4152,7 +4152,7 @@ dependencies = [
 
 [[package]]
 name = "tandra-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4174,7 +4174,7 @@ dependencies = [
 
 [[package]]
 name = "tandra-history"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "memchr",
  "rusqlite",
@@ -4186,7 +4186,7 @@ dependencies = [
 
 [[package]]
 name = "tandra-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jiff",
  "rmcp",
@@ -4199,7 +4199,7 @@ dependencies = [
 
 [[package]]
 name = "tandra-workspace"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "ignore",
