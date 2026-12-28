@@ -3,9 +3,9 @@ import { notify, type Project } from '../api'
 import type { SettingsPage } from '../guide'
 import { describeError, type Texts, useTexts } from '../i18n'
 import { useSlider } from '../hooks'
-import { CORNERS, DENSITIES, FONT_SIZES, PALETTES, type Palette, type Settings, TEXT_SIZES } from '../settings'
+import { type ChangeSettings, CORNERS, DENSITIES, FONT_SIZES, PALETTES, type Palette, type Settings, TEXT_SIZES } from '../settings'
 import { PLACES, TABS } from '../sidebar'
-import { chime } from '../sound'
+import { chime, SOUND_KINDS, type SoundId, soundsOf } from '../sound'
 import type { Updates } from '../updates'
 import { Accounts, GitHubAccount } from './Accounts'
 import { TAB_ICONS, tabNames } from './BrowseTabs'
@@ -100,7 +100,7 @@ function Choice<T extends string>(props: {
 
 export function SettingsDialog(props: {
   settings: Settings
-  onChange: (change: Partial<Settings>) => void
+  onChange: ChangeSettings
   updates: Updates
   projects: Project[]
   /** Where it opens. */
@@ -404,22 +404,43 @@ export function SettingsDialog(props: {
                   onChange={(e) => onChange({ sound: e.target.checked })}
                 />
               </div>
+              {SOUND_KINDS.map((kind) => (
+                <div key={kind} className="setting">
+                  <Icon name="sound" />
+                  <label htmlFor={`sound-${kind}`}>{t.sounds[kind]}</label>
+                  <span className="volume">
+                    <select
+                      id={`sound-${kind}`}
+                      value={settings.sounds[kind]}
+                      disabled={!settings.sound}
+                      onChange={(e) => {
+                        const id = e.target.value as SoundId
+                        onChange((now) => ({ sounds: { ...now.sounds, [kind]: id } }))
+                        chime(id, settings.volume)
+                      }}
+                    >
+                      {soundsOf(kind).map((id, i) => (
+                        <option key={id} value={id}>
+                          {i === 0 ? t.defaultSound(t.soundNames[id]) : t.soundNames[id]}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      aria-label={t.hear(t.sounds[kind])}
+                      title={t.hear(t.sounds[kind])}
+                      disabled={!settings.sound}
+                      onClick={() => chime(settings.sounds[kind], settings.volume)}
+                    >
+                      <Icon name="sound" size={12} />
+                      {t.hearShort}
+                    </button>
+                  </span>
+                </div>
+              ))}
               <div className="setting">
                 <Icon name="sound" />
                 <label htmlFor="volume">{t.volume}</label>
                 <span className="volume">
-                  {(['waiting', 'done'] as const).map((kind) => (
-                    <button
-                      key={kind}
-                      aria-label={t.hear(t.sounds[kind])}
-                      title={t.hear(t.sounds[kind])}
-                      disabled={!settings.sound}
-                      onClick={() => chime(kind, settings.volume)}
-                    >
-                      <Icon name="bell" size={12} />
-                      {t.sounds[kind]}
-                    </button>
-                  ))}
                   <input
                     id="volume"
                     type="range"
@@ -435,7 +456,7 @@ export function SettingsDialog(props: {
               <div>
                 <button
                   onClick={() => {
-                    if (settings.sound) chime('waiting', settings.volume)
+                    if (settings.sound) chime(settings.sounds.waiting, settings.volume)
                     if (settings.notify) notify('Tandra', t.noticeExample).then(() => setProblem(undefined), setProblem)
                   }}
                 >

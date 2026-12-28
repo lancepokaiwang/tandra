@@ -164,6 +164,8 @@ export function App() {
       setNotices((all) => all.map((one) => (!one.read && sees(one) ? { ...one, read: true } : one)))
     }
   }, [notices, visible, looked, refresh])
+  /** For a click on a message of the system, which can come much later. */
+  const clicked = useRef<(one: News) => void>(() => {})
   const announce = (news: News[]) => {
     if (news.length === 0) return
     const at = new Date().toISOString()
@@ -173,14 +175,15 @@ export function App() {
     const unseen = news.filter((_, i) => !fresh[i]!.read)
     if (unseen.length === 0) return
     // One sound for all, and the one that needs the user counts most.
-    if (settings.sound) chime(LOOKS[(unseen.find((one) => LOOKS[one.kind] === 'waiting') ?? unseen[0]!).kind], settings.volume)
+    const first = unseen.find((one) => LOOKS[one.kind] === 'waiting') ?? unseen[0]!
+    if (settings.sound) chime(settings.sounds[LOOKS[first.kind]], settings.volume)
     if (!settings.notify || document.hasFocus()) return
     for (const one of unseen) {
       const name = projects?.find((p) => p.id === one.project_id)?.name
       // The notice in the window is still there if the system shows none.
       const what = noticeText(one, t)
       const body = one.kind === 'failed' ? [what, one.text].filter(Boolean).join('\n') : (one.text ?? what)
-      notify([name, one.title].filter(Boolean).join(' · ') || 'Tandra', body).catch(() => {})
+      notify([name, one.title].filter(Boolean).join(' · ') || 'Tandra', body, () => clicked.current(one)).catch(() => {})
     }
   }
   /** Undefined until the first list of agents is there. What was before is no news. */
@@ -247,7 +250,22 @@ export function App() {
     select(project)
     setTarget({ project, ...target })
   }
+  const openNotice = ({ tool, session, project_id, chat, mine, task }: News) => {
+    if (task !== undefined) return openTask(project_id, task)
+    if (!tool) return
+    const now = agents.find((one) => one.project_id === project_id && one.tool === tool && one.id === session)
+    const agent = now ?? { tool, id: session, project_id, chat, state: 'idle', since: null }
+    openTarget(project_id, { agent, mine: mine || chat !== undefined })
+  }
   const [quick, setQuick] = useState(false)
+  clicked.current = (one) => {
+    if (!projects?.find((p) => p.id === one.project_id)?.exists) return
+    // Nothing may lie above what is opened.
+    setSettingsOpen(undefined)
+    setQuick(false)
+    if (noticesOpen) showNotices(false)
+    openNotice(one)
+  }
   useQuickKeys(
     () => setQuick(true),
     () => {
@@ -451,13 +469,9 @@ export function App() {
                       showNotices(false)
                       openTarget(agent.project_id, { agent })
                     }}
-                    onNotice={({ tool, session, project_id, chat, mine, task }) => {
+                    onNotice={(notice) => {
                       showNotices(false)
-                      if (task !== undefined) return openTask(project_id, task)
-                      if (!tool) return
-                      const now = agents.find((one) => one.project_id === project_id && one.tool === tool && one.id === session)
-                      const agent = now ?? { tool, id: session, project_id, chat, state: 'idle', since: null }
-                      openTarget(project_id, { agent, mine: mine || chat !== undefined })
+                      openNotice(notice)
                     }}
                     onClear={() => setNotices([])}
                     onClose={() => showNotices(false)}

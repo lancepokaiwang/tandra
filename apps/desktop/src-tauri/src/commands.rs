@@ -26,7 +26,6 @@ use tandra_workspace::{
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{AppHandle, Manager, State, UserAttentionType, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
-use tauri_plugin_notification::NotificationExt;
 
 use crate::dispatch::runner_name;
 
@@ -527,12 +526,36 @@ pub async fn github_account(handle: AppHandle) -> Result<GitHubAccount> {
 }
 
 /// Shows a message of the system, and lets the window ask for attention until
-/// it gets the focus.
+/// it gets the focus. A click brings the window to the front, and `clicked`
+/// tells the page. Only Windows reports clicks.
 #[tauri::command(async)]
-pub fn notify(window: WebviewWindow, title: String, body: String) -> Result<()> {
+pub fn notify(
+    window: WebviewWindow,
+    title: String,
+    body: String,
+    clicked: Channel<()>,
+) -> Result<()> {
     let _ = window.request_user_attention(Some(UserAttentionType::Informational));
-    let message = window.notification().builder().title(title).body(body);
-    message.show().map_err(|e| CommandError { code: "notify", detail: e.to_string() })
+    let failed = |detail: String| CommandError { code: "notify", detail };
+    #[cfg(windows)]
+    {
+        let id = window.config().identifier.clone();
+        let folder = window.path().app_local_data_dir().map_err(|e| failed(e.to_string()))?;
+        let front = move || {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+            let _ = clicked.send(());
+        };
+        crate::toast::show(&id, &folder, &title, &body, front).map_err(failed)
+    }
+    #[cfg(not(windows))]
+    {
+        use tauri_plugin_notification::NotificationExt;
+        drop(clicked);
+        let message = window.notification().builder().title(title).body(body);
+        message.show().map_err(|e| failed(e.to_string()))
+    }
 }
 
 /// Keeps a picture from the clipboard, so that an agent can read it. Gives its

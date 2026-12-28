@@ -3025,6 +3025,9 @@ ol.steps-to {
   padding: 2px calc(8 * var(--u));
   font-size: calc(12 * var(--f));
 }
+.volume select {
+  width: 190px;
+}
 .volume input {
   width: 130px;
   accent-color: var(--accent);

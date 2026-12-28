@@ -6,6 +6,8 @@ mod commands;
 mod dispatch;
 mod ime;
 mod setup;
+#[cfg(windows)]
+mod toast;
 mod update;
 
 use commands::App;
@@ -21,10 +23,13 @@ fn main() {
     {
         eprintln!("tandra and tandra-mcp could not be updated: {e}");
     }
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // On Windows, Tandra shows its messages itself.
+    #[cfg(not(windows))]
+    let builder = builder.plugin(tauri_plugin_notification::init());
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_notification::init())
         .plugin(
             // The window decides itself what to do with a link.
             tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build(),

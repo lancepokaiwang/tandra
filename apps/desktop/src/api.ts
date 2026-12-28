@@ -223,8 +223,9 @@ export const readAccount = (program: Subscription) => invoke<Account>('account',
 /** Whether the GitHub CLI can read pull requests, and as whom. */
 export const readGitHub = () => invoke<{ state: Account; name: string | null }>('github_account')
 
-/** A message of the system, outside of the window. */
-export const notify = (title: string, body: string) => invoke<void>('notify', { title, body })
+/** A message of the system, outside of the window. Only Windows tells of a click, and brings the window to the front. */
+export const notify = (title: string, body: string, onClick: () => void = () => {}) =>
+  invoke<void>('notify', { title, body, clicked: new Channel<null>(onClick) })
 
 export const chooseFolder = () => open({ directory: true })
 

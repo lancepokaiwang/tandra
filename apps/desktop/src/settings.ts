@@ -4,7 +4,7 @@ import type { Chosen } from './chats'
 import { fitAccent, isColor } from './colors'
 import type { Language } from './i18n'
 import { type Entry, PLACES, type PlaceSetting, readShown, readTree, TABS, type TabSetting } from './sidebar'
-import { VOLUME } from './sound'
+import { DEFAULT_SOUNDS, type SoundId, type SoundKind, soundsOf, VOLUME } from './sound'
 
 export type ConversationOrder = 'time' | 'tool'
 
@@ -56,6 +56,8 @@ export type Settings = {
   sound: boolean
   /** From 0 to 100. */
   volume: number
+  /** What is played at each moment. */
+  sounds: Record<SoundKind, SoundId>
   /** The program that opened a project last. */
   opener: string
   /** The order of what the sidebar shows above the projects. */
@@ -119,6 +121,7 @@ const DEFAULTS: Settings = {
   notify: true,
   sound: true,
   volume: VOLUME,
+  sounds: DEFAULT_SOUNDS,
   opener: 'vscode',
   places: readShown(PLACES, undefined),
   tabs: readShown(TABS, undefined),
@@ -200,6 +203,7 @@ function read(): Settings {
   }
   const choose = <T>(value: unknown, allowed: readonly T[], fallback: T) =>
     allowed.includes(value as T) ? (value as T) : fallback
+  const sounds = saved.sounds as Record<string, unknown> | null | undefined
   return {
     language: choose(saved.language, ['system', 'zh-TW', 'en'], DEFAULTS.language),
     theme: choose(saved.theme, ['system', 'light', 'dark'], DEFAULTS.theme),
@@ -232,6 +236,11 @@ function read(): Settings {
       typeof saved.volume === 'number' && Number.isFinite(saved.volume)
         ? Math.max(0, Math.min(saved.volume, 100))
         : DEFAULTS.volume,
+    sounds: {
+      waiting: choose(sounds?.waiting, soundsOf('waiting'), DEFAULTS.sounds.waiting),
+      done: choose(sounds?.done, soundsOf('done'), DEFAULTS.sounds.done),
+      failed: choose(sounds?.failed, soundsOf('failed'), DEFAULTS.sounds.failed),
+    },
     opener: typeof saved.opener === 'string' ? saved.opener : DEFAULTS.opener,
     places: readShown(PLACES, saved.places),
     tabs: readShown(TABS, saved.tabs),

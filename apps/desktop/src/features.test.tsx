@@ -90,6 +90,12 @@ const newChat = async () => {
 }
 const texts = () => sent('chat_send').map(({ text }) => text)
 const IDLE = { type: 'idle', error: null }
+/** The messages of the system. */
+const told = () => sent('notify').map(({ title, body }) => ({ title, body }))
+const clickNotification = () => {
+  const { clicked } = sent('notify').at(-1) as { clicked: { onmessage: (message: null) => void } }
+  act(() => clicked.onmessage(null))
+}
 
 test('an @ offers the files of the project', async () => {
   await newChat()
@@ -225,7 +231,7 @@ test('a chat that is over tells the user who is elsewhere', async () => {
   await openProject('two')
   vi.spyOn(document, 'hasFocus').mockReturnValue(false)
   say({ type: 'text', id: 't', role: 'agent', text: '**All** good', append: false }, IDLE)
-  await waitFor(() => expect(sent('notify')).toEqual([{ title: 'one · go', body: 'All good' }]))
+  await waitFor(() => expect(told()).toEqual([{ title: 'one · go', body: 'All good' }]))
   await userEvent.click(await sidebar().findByRole('button', { name: /^通知 ?1$/ }))
   await userEvent.click(await button(/Codex 已完成/))
   expect((await composer()).closest('[hidden]')).toBeNull()
@@ -239,7 +245,7 @@ test('a notification of a failure says so before the words of the agent', async 
   await openProject('two')
   vi.spyOn(document, 'hasFocus').mockReturnValue(false)
   say({ type: 'text', id: 't', role: 'agent', text: 'I will run the tests.', append: false }, { type: 'idle', error: 'overloaded' })
-  await waitFor(() => expect(sent('notify')).toEqual([{ title: 'one · go', body: 'Codex 因為錯誤而停止\nI will run the tests.' }]))
+  await waitFor(() => expect(told()).toEqual([{ title: 'one · go', body: 'Codex 因為錯誤而停止\nI will run the tests.' }]))
 })
 
 test('a project shows that its chat is over until the user looks, also if no record knows it', async () => {
@@ -262,7 +268,41 @@ test('a notification without words of the agent says what has happened', async (
   await openProject('two')
   vi.spyOn(document, 'hasFocus').mockReturnValue(false)
   say({ type: 'text', id: 't', role: 'agent', text: '```\ncode\n```', append: false }, IDLE)
-  await waitFor(() => expect(sent('notify')).toEqual([{ title: 'one · go', body: 'Codex 已完成' }]))
+  await waitFor(() => expect(told()).toEqual([{ title: 'one · go', body: 'Codex 已完成' }]))
+})
+
+test('a click on a notification opens its chat, above whatever is open', async () => {
+  await newChat()
+  await userEvent.type(await composer(), 'go{Enter}')
+  say({ type: 'working' })
+  await openProject('two')
+  await click('設定')
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+  say(IDLE)
+  await waitFor(() => expect(told()).toHaveLength(1))
+  expect(screen.getByRole('dialog', { name: '設定' })).toBeTruthy()
+  focus.mockReturnValue(true)
+  clickNotification()
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '設定' })).toBeNull())
+  expect((await composer()).closest('[hidden]')).toBeNull()
+  // The user has seen it now.
+  await waitFor(() => expect(sidebar().getByRole('button', { name: '通知' })).toBeTruthy())
+})
+
+test('a click on a notification of a project that is gone opens nothing', async () => {
+  await newChat()
+  await userEvent.type(await composer(), 'go{Enter}')
+  say({ type: 'working' })
+  await openProject('two')
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+  say(IDLE)
+  await waitFor(() => expect(told()).toHaveLength(1))
+  answers.projects = () => PROJECTS.filter(({ name }) => name !== 'one')
+  focus.mockReturnValue(true)
+  fireEvent.focus(window)
+  await waitFor(() => expect(sidebar().queryByRole('button', { name: /^one/ })).toBeNull())
+  clickNotification()
+  expect(sidebar().getByRole('button', { name: /^two/ }).getAttribute('aria-current')).toBeTruthy()
 })
 
 test('what the user has stopped or sees is no news', async () => {
@@ -646,7 +686,9 @@ test('each piece of code can be copied, also while the message goes on', async (
 
 test('the sounds have a volume, and can be heard at once', async () => {
   const peaks: number[] = []
-  const node = () => ({ connect: (to: unknown) => to, start: () => {}, stop: () => {}, frequency: {}, type: '' })
+  let ended = 0
+  const frequency = { setValueAtTime: () => {}, exponentialRampToValueAtTime: () => {} }
+  const node = () => ({ connect: (to: unknown) => to, disconnect: () => void ended++, start: () => {}, stop: () => {}, frequency, type: '' })
   const gain = { setValueAtTime: () => {}, linearRampToValueAtTime: (to: number) => void peaks.push(to), exponentialRampToValueAtTime: () => {} }
   vi.stubGlobal('AudioContext', class {
     currentTime = 0
@@ -657,13 +699,23 @@ test('the sounds have a volume, and can be heard at once', async () => {
     createGain = () => ({ ...node(), gain })
   })
   // From another version.
-  localStorage.setItem('tandra.settings', JSON.stringify({ volume: 'loud' }))
+  localStorage.setItem('tandra.settings', JSON.stringify({ volume: 'loud', sounds: { waiting: 'ding', done: 'coin', failed: 7 } }))
   render(<App />)
   await click('設定')
   const volume = await screen.findByRole<HTMLInputElement>('slider', { name: '音量' })
   expect(volume.value).toBe('70')
   await click('試聽「等你處理」')
   const waiting = peaks.splice(0)
+  const list = (name: string) => screen.getByRole<HTMLSelectElement>('combobox', { name })
+  // One of another moment does not count.
+  expect(['等你處理', '完成', '失敗'].map((name) => list(name).value)).toEqual(['rising', 'coin', 'lowFall'])
+  ended = 0
+  await userEvent.selectOptions(list('完成'), '門鈴（預設）')
+  expect(ended).toBe(1)
+  expect(peaks.splice(0)).toHaveLength(2)
+  await userEvent.selectOptions(list('失敗'), '霧笛')
+  expect(peaks.splice(0)).toHaveLength(2)
+  expect(JSON.parse(localStorage.getItem('tandra.settings')!).sounds).toEqual({ waiting: 'rising', done: 'doorbell', failed: 'foghorn' })
   await click('試聽「完成」')
   expect(waiting.length).toBeGreaterThan(peaks.length)
   expect(peaks[0]).toBeCloseTo(0.42)
