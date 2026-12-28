@@ -2,6 +2,7 @@ import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } fr
 import { type Agent, chooseFolder, type Project, type Subscription, type Task, type TaskChange } from '../api'
 import { describeError, useTexts } from '../i18n'
 import { Icon } from './Icon'
+import { IconDesigner, LivingIcon } from './IconDesigner'
 
 type Close = () => void
 
@@ -30,7 +31,7 @@ export function Dialog(props: { title: string; form?: boolean; /** It cannot be 
 }
 
 /** Runs something that can fail, and closes only if it did not. */
-function useAttempt() {
+export function useAttempt() {
   const [error, setError] = useState<unknown>()
   const [busy, setBusy] = useState(false)
   const attempt = async (act: () => unknown, close: Close) => {
@@ -173,6 +174,8 @@ export function RenameChatDialog(props: { name: string; onRename: (name: string)
   )
 }
 
+/** Those that can chat and draw. */
+export const AIS: Subscription[] = ['claude', 'codex', 'antigravity']
 export const AGENTS: Agent[] = ['claude-code', 'codex', 'antigravity']
 export const STATUSES: Task['status'][] = ['todo', 'in_progress', 'waiting', 'done']
 
@@ -271,7 +274,7 @@ export function PauseDialog(props: { task: Task; onPause: (reason: string) => un
   )
 }
 
-export type NewProject = { parent: string; name: string; purpose: string; git: boolean; agent: Subscription | null }
+export type NewProject = { parent: string; name: string; purpose: string; git: boolean; agent: Subscription | null; /** An SVG document. */ icon?: string }
 
 export function NewProjectDialog(props: {
   /** Where the last project is. */
@@ -285,75 +288,94 @@ export function NewProjectDialog(props: {
   const [purpose, setPurpose] = useState('')
   const [git, setGit] = useState(true)
   const [agent, setAgent] = useState<Subscription | ''>('claude')
+  const [icon, setIcon] = useState<string>()
+  const [designing, setDesigning] = useState(false)
   const separator = parent.includes('\\') ? '\\' : '/'
   const path = `${parent.replace(/[\\/]$/, '')}${separator}${name.trim()}`
   return (
-    <Dialog form title={t.newProject} onClose={props.onClose}>
-      {(close) => (
-        <Form
-          close={close}
-          act={t.create}
-          ready={!!name.trim() && !!parent}
-          onSubmit={() => props.onCreate({ parent, name: name.trim(), purpose: purpose.trim(), git, agent: agent || null })}
-        >
-          <label className="field">
-            {t.projectName}
-            <input autoFocus value={name} onChange={(e) => setName(e.target.value)} />
-          </label>
-          <label className="field">
-            {t.projectPurpose}
-            <textarea rows={4} value={purpose} onChange={(e) => setPurpose(e.target.value)} />
-            <small>{t.projectPurposeHint}</small>
-          </label>
-          <div className="field">
-            <span id="new-project-place">{t.projectPlace}</span>
-            <div className="chosen" role="group" aria-labelledby="new-project-place">
-              <span className="path" title={parent}>
-                {parent}
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  chooseFolder().then(
-                    (folder) => folder && setParent(folder),
-                    () => {},
-                  )
-                }
-              >
-                <Icon name="folder" size={14} />
-                {t.choosePlace}
+    <>
+      <Dialog form title={t.newProject} onClose={props.onClose}>
+        {(close) => (
+          <Form
+            close={close}
+            act={t.create}
+            ready={!!name.trim() && !!parent}
+            onSubmit={() => props.onCreate({ parent, name: name.trim(), purpose: purpose.trim(), git, agent: agent || null, icon })}
+          >
+            <div className="new-icon">
+              <LivingIcon name={name.trim()} svg={icon} />
+              <button type="button" disabled={!name.trim()} title={name.trim() ? undefined : t.designNeedsName} onClick={() => setDesigning(true)}>
+                <Icon name="spark" size={14} />
+                {t.designIcon}
               </button>
+              {icon && (
+                <button type="button" className="link" onClick={() => setIcon(undefined)}>
+                  {t.letterIcon}
+                </button>
+              )}
             </div>
-            {name.trim() && parent && <small>{t.createdAt(path)}</small>}
-          </div>
-          <label className="field">
-            {t.planWith}
-            <select value={agent} onChange={(e) => setAgent(e.target.value as Subscription | '')}>
-              {(['claude', 'codex', 'antigravity'] as const).map((tool) => (
-                <option key={tool} value={tool}>
-                  {t.programs[tool]}
-                </option>
-              ))}
-              <option value="">{t.planAlone}</option>
-            </select>
-            {agent && <small>{t.planHint}</small>}
-          </label>
-          <div className="setting">
-            <span>
-              <label htmlFor="new-project-git">{t.useGit}</label>
-              <small>{t.useGitHint}</small>
-            </span>
-            <input
-              id="new-project-git"
-              className="switch"
-              type="checkbox"
-              checked={git}
-              onChange={(e) => setGit(e.target.checked)}
-            />
-          </div>
-        </Form>
+            <label className="field">
+              {t.projectName}
+              <input autoFocus value={name} onChange={(e) => setName(e.target.value)} />
+            </label>
+            <label className="field">
+              {t.projectPurpose}
+              <textarea rows={3} value={purpose} onChange={(e) => setPurpose(e.target.value)} />
+              <small>{t.projectPurposeHint}</small>
+            </label>
+            <div className="field">
+              <span id="new-project-place">{t.projectPlace}</span>
+              <div className="chosen" role="group" aria-labelledby="new-project-place">
+                <span className="path" title={parent}>
+                  {parent}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    chooseFolder().then(
+                      (folder) => folder && setParent(folder),
+                      () => {},
+                    )
+                  }
+                >
+                  <Icon name="folder" size={14} />
+                  {t.choosePlace}
+                </button>
+              </div>
+              {name.trim() && parent && <small>{t.createdAt(path)}</small>}
+            </div>
+            <label className="field">
+              {t.planWith}
+              <select value={agent} onChange={(e) => setAgent(e.target.value as Subscription | '')}>
+                {AIS.map((tool) => (
+                  <option key={tool} value={tool}>
+                    {t.programs[tool]}
+                  </option>
+                ))}
+                <option value="">{t.planAlone}</option>
+              </select>
+              {agent && <small>{t.planHint}</small>}
+            </label>
+            <div className="setting">
+              <span>
+                <label htmlFor="new-project-git">{t.useGit}</label>
+                <small>{t.useGitHint}</small>
+              </span>
+              <input
+                id="new-project-git"
+                className="switch"
+                type="checkbox"
+                checked={git}
+                onChange={(e) => setGit(e.target.checked)}
+              />
+            </div>
+          </Form>
+        )}
+      </Dialog>
+      {designing && (
+        <IconDesigner name={name.trim()} purpose={purpose.trim()} onPick={setIcon} onClose={() => setDesigning(false)} />
       )}
-    </Dialog>
+    </>
   )
 }
 

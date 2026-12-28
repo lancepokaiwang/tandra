@@ -121,6 +121,18 @@ pub fn keep_icon(folder: &Path, project: i64, source: &Path) -> Result<()> {
     Ok(fs::rename(new, folder.join(format!("{project}.{ending}")))?)
 }
 
+/// Keeps an SVG document that was drawn for the project.
+pub fn keep_drawing(folder: &Path, project: i64, svg: &str) -> Result<()> {
+    if !svg.starts_with("<svg") || svg.len() as u64 > OWN_LIMIT {
+        return Err(Error::Icon);
+    }
+    fs::create_dir_all(folder)?;
+    let new = folder.join(format!("{project}.new"));
+    fs::write(&new, svg)?;
+    forget_icon(folder, project)?;
+    Ok(fs::rename(new, folder.join(format!("{project}.svg")))?)
+}
+
 pub fn forget_icon(folder: &Path, project: i64) -> Result<()> {
     for path in paths(folder, project) {
         match fs::remove_file(path) {

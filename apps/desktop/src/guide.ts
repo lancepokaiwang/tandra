@@ -30,7 +30,7 @@ const en: Topic[] = [
     parts: [
       { id: 'add-project', title: 'Add a project', text: 'A project is a folder on this computer. Use “Add project” at the bottom left to add one that exists or to make a new one. For a new one, an AI can plan it with you first. Removing a project from Tandra does not delete its folder.' },
       { id: 'overview', title: 'See everything at once', text: 'The overview shows the tasks of all projects, what waits for you, open PRs and how much of each subscription is used. Drag its parts to move them, and pull the lower right corner to resize them.', go: { place: 'overview' } },
-      { id: 'order', title: 'Put projects in order', text: 'Drag a project, or right-click it, to move it or to put it into a folder. There you can also choose its icon and rename it. The sidebar opens under the mouse, and the pin at its top keeps it open.' },
+      { id: 'order', title: 'Put projects in order', text: 'Drag a project, or right-click it, to move it or to put it into a folder. There you can also choose its icon and rename it, and if it has none, an AI can design one. The sidebar opens under the mouse, and the pin at its top keeps it open.' },
       { id: 'files', title: 'Read and change files', text: 'One click opens a file in a temporary tab, and a double click keeps the tab. Text files can be changed right there. If an AI has changed the file meanwhile, you choose what to keep.', go: { tab: 'files' } },
       { id: 'changes', title: 'Look at changes', text: 'Here is what has changed in git, also in repositories inside the folder. Click a line number to write a comment, and put all comments into a chat together.', go: { tab: 'changes' } },
       { id: 'pulls', title: 'Open PRs', text: 'PRs come from GitHub with the program gh. Connect GitHub in the settings first.', go: { settings: 'accounts' } },
@@ -128,7 +128,7 @@ const zh: Topic[] = [
     parts: [
       { id: 'add-project', title: '加入專案', text: '專案就是這台電腦上的一個資料夾。按左下角的「新增專案」，可以加入現有的資料夾，也可以建立新的。建立新專案時，可以請一個 AI 先和你一起規劃。從 Tandra 移除專案不會刪除資料夾。' },
       { id: 'overview', title: '一次看到所有專案', text: '總覽列出所有專案的任務、等你處理的事、開啟中的 PR，以及各訂閱的用量。區塊可以拖曳換位置，拉右下角改大小。', go: { place: 'overview' } },
-      { id: 'order', title: '整理專案', text: '拖曳專案，或在專案上按右鍵，可以換順序或放進資料夾，也能選圖示、改名。左側欄會在滑鼠移過去時展開，按上方的圖釘可以固定。' },
+      { id: 'order', title: '整理專案', text: '拖曳專案，或在專案上按右鍵，可以換順序或放進資料夾，也能選圖示、改名；沒有圖示時可以請 AI 設計。左側欄會在滑鼠移過去時展開，按上方的圖釘可以固定。' },
       { id: 'files', title: '查看與修改檔案', text: '單擊會開在暫時的分頁，雙擊會把分頁留下來。文字檔可以直接修改。如果 AI 同時改過同一個檔案，會先讓你選擇要保留哪一份。', go: { tab: 'files' } },
       { id: 'changes', title: '查看變更', text: '列出 git 裡的變更，包含子資料夾裡的 repository。點行號可以寫意見，再一起放進對話。', go: { tab: 'changes' } },
       { id: 'pulls', title: '開啟中的 PR', text: 'PR 是用 gh 程式從 GitHub 讀取的，請先在設定連接 GitHub。', go: { settings: 'accounts' } },

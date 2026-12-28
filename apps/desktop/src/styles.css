@@ -2844,6 +2844,164 @@ ol.steps-to {
   }
 }
 
+/* The icon of a new project, with a light around it. */
+.new-icon {
+  display: grid;
+  justify-items: center;
+  gap: calc(8 * var(--u));
+}
+.living-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 104px;
+  height: 104px;
+}
+.living-icon::before {
+  content: '';
+  position: absolute;
+  inset: 10px;
+  border-radius: 50%;
+  background: conic-gradient(
+    hsl(var(--hue) 80% 60%),
+    hsl(calc(var(--hue) + 70) 80% 62%),
+    hsl(calc(var(--hue) + 150) 75% 60%),
+    hsl(calc(var(--hue) + 250) 80% 64%),
+    hsl(var(--hue) 80% 60%)
+  );
+  filter: blur(14px);
+  opacity: 0.55;
+  animation: turn 9s linear infinite;
+}
+.living-icon .avatar {
+  width: 64px;
+  height: 64px;
+  border-radius: calc(18 * var(--r));
+  font-size: 30px;
+  box-shadow: 0 8px 20px light-dark(#1d282433, #0008);
+  transition:
+    color var(--slow) var(--ease),
+    background-color var(--slow) var(--ease);
+  animation: float 2.6s ease-in-out infinite alternate;
+}
+.living-icon .avatar img {
+  border-radius: inherit;
+}
+.living-icon .avatar.pictured {
+  background: none;
+}
+.beat[data-beat='0'] {
+  animation: beat-even 420ms var(--ease);
+}
+.beat[data-beat='1'] {
+  animation: beat-odd 420ms var(--ease);
+}
+.beat[data-beat='drawn'] {
+  animation: beat-drawn 700ms var(--ease);
+}
+.living-icon i {
+  position: absolute;
+  top: 12px;
+  right: 10px;
+  width: 11px;
+  height: 11px;
+  background: light-dark(hsl(calc(var(--hue) + 40) 80% 50%), hsl(calc(var(--hue) + 40) 90% 76%));
+  clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%);
+  animation: twinkle 2.4s ease-in-out infinite;
+}
+.living-icon i:nth-of-type(2) {
+  top: 66px;
+  right: 92px;
+  scale: 0.75;
+  animation-delay: -0.8s;
+}
+.living-icon i:nth-of-type(3) {
+  top: 86px;
+  right: 16px;
+  scale: 0.6;
+  animation-delay: -1.6s;
+}
+@keyframes float {
+  from {
+    translate: 0 2px;
+  }
+  to {
+    translate: 0 -3px;
+  }
+}
+@keyframes beat-even {
+  40% {
+    scale: 1.1;
+    rotate: -5deg;
+  }
+}
+@keyframes beat-odd {
+  40% {
+    scale: 1.1;
+    rotate: 5deg;
+  }
+}
+@keyframes beat-drawn {
+  from {
+    scale: 0.3;
+    rotate: -40deg;
+    opacity: 0;
+  }
+  60% {
+    scale: 1.14;
+    rotate: 5deg;
+  }
+}
+@keyframes twinkle {
+  50% {
+    opacity: 0.15;
+    rotate: 45deg;
+  }
+}
+
+/* What an AI has drawn, or will draw. */
+.drawings {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: calc(12 * var(--u));
+  margin-top: calc(18 * var(--u));
+}
+.drawings > * {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  padding: 7px;
+  border-radius: calc(20 * var(--r));
+}
+.drawings button {
+  background: none;
+  border: 2px solid transparent;
+  animation: pop var(--slow) var(--ease) backwards;
+  animation-delay: calc(var(--i) * 90ms);
+}
+.drawings button:hover {
+  border-color: var(--line-strong);
+}
+.drawings button[aria-pressed='true'] {
+  border-color: var(--accent);
+}
+.drawings img {
+  width: 100%;
+  height: 100%;
+}
+.drawing-place {
+  color: var(--muted);
+  border: 1px dashed var(--line-strong);
+}
+.drawing .drawing-place {
+  color: var(--accent);
+  border-style: solid;
+  border-color: var(--line);
+  background: var(--active);
+  animation: breathe 1s ease-in-out infinite alternate;
+  animation-delay: calc(var(--i) * -250ms);
+}
+
 :root[data-motion='off'] *,
 :root[data-motion='off'] *::before,
 :root[data-motion='off'] *::after,

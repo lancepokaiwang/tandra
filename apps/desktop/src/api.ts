@@ -241,6 +241,11 @@ export const readIcon = (projectId: number) => invoke<ProjectIcon | null>('proje
 /** Without a path, the one of the project itself counts again. */
 export const setIcon = (projectId: number, path: string | null) =>
   invoke<ProjectIcon | null>('set_project_icon', { projectId, path })
+/** Asks an AI for SVG documents, which takes about half a minute and uses some of the subscription. */
+export const designIcons = (program: Subscription, brief: { projectId: number | null; name: string; purpose: string; style: string }) =>
+  invoke<string[]>('design_icons', { program, ...brief })
+/** Makes an SVG document the icon of a project. */
+export const keepDrawing = (projectId: number, svg: string) => invoke<ProjectIcon | null>('keep_drawing', { projectId, svg })
 
 /** Keeps a picture that has no file yet, and gives the path of its new one. */
 export const keepPicture = async (png: Blob) =>

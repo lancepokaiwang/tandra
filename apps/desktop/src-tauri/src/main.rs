@@ -84,6 +84,8 @@ fn main() {
             commands::remove_project,
             commands::project_icon,
             commands::set_project_icon,
+            commands::design_icons,
+            commands::keep_drawing,
             commands::create_task,
             commands::update_task,
             commands::task_history,

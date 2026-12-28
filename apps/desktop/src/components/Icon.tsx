@@ -95,6 +95,13 @@ export function fileIcon(path: string): IconName {
   return 'file'
 }
 
+/** A color for a name, which stays the same. */
+export function hueOf(name: string) {
+  let hash = 0
+  for (const char of name) hash = (hash * 31 + char.codePointAt(0)!) % 360
+  return hash
+}
+
 /**
  * The first letter of a project, in a color that stays the same. A number is
  * for projects that share their name.
@@ -103,10 +110,8 @@ export function Avatar({ name, number, icon }: { name: string; number?: number; 
   /** One that cannot be drawn. */
   const [broken, setBroken] = useState<string>()
   const pictured = icon !== undefined && icon !== broken
-  let hash = 0
-  for (const char of name) hash = (hash * 31 + char.codePointAt(0)!) % 360
   return (
-    <span className={pictured ? 'avatar pictured' : 'avatar'} style={{ '--hue': hash } as React.CSSProperties} aria-hidden="true">
+    <span className={pictured ? 'avatar pictured' : 'avatar'} style={{ '--hue': hueOf(name) } as React.CSSProperties} aria-hidden="true">
       {pictured ? <img src={icon} alt="" draggable={false} onError={() => setBroken(icon)} /> : [...name][0]?.toUpperCase()}
       {number !== undefined && <span className="number">{number}</span>}
     </span>

@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use tandra_workspace::{find_icon, forget_icon, keep_icon, own_icon};
+use tandra_workspace::{find_icon, forget_icon, keep_drawing, keep_icon, own_icon};
 
 fn put(root: &Path, rel: &str, content: &[u8]) {
     let path = root.join(rel);
@@ -78,4 +78,18 @@ fn an_own_icon_is_a_copy_that_can_be_replaced_and_forgotten() {
     forget_icon(&folder, 1).unwrap();
     assert_eq!(own_icon(&folder, 1), None);
     assert!(own_icon(&folder, 11).is_some());
+}
+
+#[test]
+fn a_drawing_takes_the_place_of_the_earlier_icon() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("icons");
+    let picture = dir.path().join("a.png");
+    fs::write(&picture, "png").unwrap();
+    keep_icon(&folder, 7, &picture).unwrap();
+    assert!(keep_drawing(&folder, 7, "<html>").is_err());
+    assert!(own_icon(&folder, 7).unwrap().starts_with("data:image/png"));
+    keep_drawing(&folder, 7, "<svg></svg>").unwrap();
+    assert!(own_icon(&folder, 7).unwrap().starts_with("data:image/svg+xml"));
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
 }

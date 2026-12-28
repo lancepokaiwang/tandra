@@ -15,13 +15,14 @@ use tandra_history::{
     Conversation, History, Homes, Ledger, Running, Session, Spent, State as Doing, Tool, Watch,
 };
 use tandra_workspace::{
-    Account, Act, Answer, ChatEvent, Chats, ClaudeSession, CloudJob, Diff, Entry, Fork,
+    Account, Act, Answer, Brief, ChatEvent, Chats, ClaudeSession, CloudJob, Diff, Entry, Fork,
     GitHubAccount, GoalAction, Limit, Opener, PastHelper, Preview, Program, Pulls, Repository,
     TerminalEvent, Terminals, ToolSchedule, Wish, account as ask_account, claude_sessions,
-    create_folder, delete_conversation as delete_with_tool, find_icon, find_repositories,
-    forget_icon, git_diff, git_init, keep_icon, list_dir, list_files, old_picture, open_file,
-    open_in, open_in_vscode, open_pulls, openers as find_openers, own_icon,
-    picture as read_picture, preview, repositories, show_in_file_manager, usage, write_file,
+    create_folder, delete_conversation as delete_with_tool, design_icons as draw_icons, find_icon,
+    find_repositories, forget_icon, git_diff, git_init, keep_drawing as keep_svg, keep_icon,
+    list_dir, list_files, old_picture, open_file, open_in, open_in_vscode, open_pulls,
+    openers as find_openers, own_icon, picture as read_picture, preview, repositories,
+    show_in_file_manager, usage, write_file,
 };
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{AppHandle, Manager, State, UserAttentionType, WebviewWindow};
@@ -723,6 +724,43 @@ pub fn set_project_icon(
         Some(path) => keep_icon(&icon_folder()?, project_id, &path)?,
         None => forget_icon(&icon_folder()?, project_id)?,
     }
+    project_icon(app, project_id)
+}
+
+/// Lets an AI draw icons, which uses some of the subscription. A project that
+/// is there already says itself what it is for.
+#[tauri::command]
+pub async fn design_icons(
+    handle: AppHandle,
+    program: Program,
+    project_id: Option<i64>,
+    name: String,
+    purpose: String,
+    style: String,
+) -> Result<Vec<String>> {
+    let folder = cache(&handle, "icons", "design")?;
+    in_background(move || {
+        let purpose = match project_id {
+            Some(id) => read_me(&handle.state::<App>().root(id)?),
+            None => purpose,
+        };
+        Ok(draw_icons(program, &folder, &Brief { name, purpose, style })?)
+    })
+    .await
+}
+
+/// Empty if there is none.
+fn read_me(root: &Path) -> String {
+    match preview(root, "README.md") {
+        Ok(Preview::Text { text, .. }) => text,
+        _ => String::new(),
+    }
+}
+
+#[tauri::command(async)]
+pub fn keep_drawing(app: State<App>, project_id: i64, svg: String) -> Result<Option<ProjectIcon>> {
+    app.root(project_id)?;
+    keep_svg(&icon_folder()?, project_id, &svg)?;
     project_icon(app, project_id)
 }
 

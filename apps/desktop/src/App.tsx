@@ -5,6 +5,7 @@ import {
   closeWindow,
   countBusyTerminals,
   createProject,
+  keepDrawing,
   generalProject,
   listActivity,
   listAgents,
@@ -342,9 +343,12 @@ export function App() {
     onBlocked: (one) => setActionError(t.scheduleFailed(one.title)),
   })
   const [creating, setCreating] = useState(false)
-  const create = async ({ parent, name, purpose, git, agent }: NewProject) => {
+  const create = async ({ parent, name, purpose, git, agent, icon }: NewProject) => {
     const project = await createProject(parent, name, purpose, git)
+    // The project is there also without it. It is kept first, because the list looks for it once.
+    const problem = icon && (await keepDrawing(project.id, icon).then(() => undefined, (e: unknown) => ({ e })))
     enter(project)
+    if (problem) setActionError(problem.e)
     if (!agent) return
     const message = beginProject(name, purpose, t.languageName)
     setTarget({ project: project.id, begin: { tool: agent, message } })

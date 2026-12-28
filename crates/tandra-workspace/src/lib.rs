@@ -5,6 +5,7 @@ mod agents;
 mod appimage;
 mod chat;
 mod conversation;
+mod design;
 mod editor;
 mod files;
 mod git;
@@ -18,6 +19,7 @@ pub use account::{Account, account};
 pub use agents::{ClaudeSession, claude_sessions};
 pub use chat::{Act, Answer, ChatEvent, Chats, Fork, GoalAction, PastHelper, Wish};
 pub use conversation::delete_conversation;
+pub use design::{Brief, design_icons};
 #[cfg(windows)]
 use editor::find_in;
 pub use editor::{
@@ -30,7 +32,7 @@ pub use git::{
     ChangeKind, Diff, FileChange, GitStatus, Repository, find_repositories, git_diff, git_init,
     git_status, old_picture, repositories,
 };
-pub use icon::{find_icon, forget_icon, keep_icon, own_icon};
+pub use icon::{find_icon, forget_icon, keep_drawing, keep_icon, own_icon};
 pub use pulls::{Checks, GitHubAccount, Pull, Pulls, Review, github_account, open_pulls};
 pub use schedules::{ToolSchedule, tool_schedules};
 pub use terminal::{CloudJob, Program, TerminalEvent, Terminals};
@@ -70,6 +72,8 @@ pub enum Error {
     #[error("{0}")]
     Chat(String),
     #[error("{0}")]
+    Design(String),
+    #[error("{0}")]
     Delete(String),
     #[error("{0}")]
     Io(std::io::Error),
@@ -94,6 +98,7 @@ impl Error {
             Error::GitHubLogin => "github_login",
             Error::Usage(_) => "usage",
             Error::Chat(_) => "chat",
+            Error::Design(_) => "design",
             Error::Delete(_) => "delete",
             Error::Io(_) => "io",
         }
