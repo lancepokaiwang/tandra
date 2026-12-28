@@ -126,8 +126,8 @@ pub fn design_icons(program: Program, folder: &Path, brief: &Brief) -> Result<Ve
 
 /// The answer in the last event of Antigravity.
 fn result(output: &str) -> String {
-    let events = output.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok());
-    let last = events.filter(|event| event["event"] == "result").next_back().unwrap_or_default();
+    let mut events = output.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok());
+    let last = events.rfind(|event| event["event"] == "result").unwrap_or_default();
     let text = |name: &str| last["result"][name].as_str().filter(|text| !text.is_empty());
     text("response").or_else(|| text("error")).unwrap_or_default().to_owned()
 }
