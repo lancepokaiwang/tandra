@@ -96,6 +96,8 @@ export type ChatState = {
   undelivered: string | null
   /** The last turn has ended with a question in the text. */
   asking: boolean
+  /** A question of an earlier turn is still open. Only the user answers it, and no scheduled message. */
+  owed: boolean
   /** What the user may want to write next, in the words of the tool. */
   suggested: string | null
   /** A turn of this window has ended well, and nothing has begun since. */
@@ -180,6 +182,7 @@ export const START: ChatState = {
   author: 'user',
   undelivered: null,
   asking: false,
+  owed: false,
   suggested: null,
   rested: false,
   stuck: false,
@@ -474,7 +477,7 @@ export function reduce(before: ChatState, events: ChatEvent[], cut = false): Cha
         // What an earlier conversation has said was not said now.
         if (state.busy) {
           state.rested = !event.error && !state.stopped
-          state.asking = state.rested && asksInText(lastWords(items))
+          state.asking = state.owed || (state.rested && asksInText(lastWords(items)))
         }
         rest(!event.error && !state.stopped)
         state.error = state.failure = event.error ?? undefined
@@ -1059,6 +1062,7 @@ export class Chats {
       author,
       undelivered: author === 'start' ? null : state.undelivered,
       asking: false,
+      owed: author === 'timer' && (state.asking || state.owed),
       stuck: false,
       offer: author === 'timer' ? state.offer : null,
       hint: null,

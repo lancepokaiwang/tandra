@@ -7,7 +7,7 @@ export type News = {
   /** Missing if it is about a task. */
   tool?: Subscription
   /** What a task needs is news, too. */
-  kind: 'waiting' | 'done' | 'failed' | Need
+  kind: 'waiting' | 'done' | 'failed' | 'schedule' | Need
   title?: string
   /** What the agent has said or asks. */
   text?: string
@@ -78,13 +78,15 @@ export function newsOf(before: Before, now: Before): News[] {
   for (const [project, chats] of Object.entries(now.local)) {
     for (const { chat, tool, id, state, title, said, end } of chats) {
       if (!chat) continue
-      const old = before.local[Number(project)]?.find((one) => one.chat === chat)?.state
+      const last = before.local[Number(project)]?.find((one) => one.chat === chat)
+      const old = last?.state
       const what = { project_id: Number(project), tool, title, text: said, chat, session: id }
-      if (state === 'waiting' && old !== 'waiting') news.push({ ...what, kind: 'waiting' })
+      // Also if it was waiting for the user, or an older question still does.
+      if (end === 'failed' && (old === 'busy' || (old === 'waiting' && last?.end !== 'failed'))) {
+        news.push({ ...what, kind: 'failed' })
+      } else if (state === 'waiting' && old !== 'waiting') news.push({ ...what, kind: 'waiting' })
       // The user knows what they have stopped.
-      else if (old === 'busy' && state === 'idle' && end !== 'stopped') {
-        news.push({ ...what, kind: end === 'failed' ? 'failed' : 'done' })
-      }
+      else if (old === 'busy' && state === 'idle' && end !== 'stopped') news.push({ ...what, kind: 'done' })
     }
   }
   for (const agent of now.agents) {

@@ -252,3 +252,19 @@ test('a tool that is started again does not send late what was due before', asyn
   expect(state().queue.map(({ text }) => text)).toEqual(['mine'])
   expect(settled).toEqual(['a false'])
 })
+
+test('a scheduled message does not answer the question of the agent', async () => {
+  const { chats, say, type, state } = await opened()
+  const says = (id: string, text: string): ChatEvent => ({ type: 'text', id, role: 'agent', text, append: false })
+  type('go')
+  say(WORKS, says('a', 'Shall I delete the old files?'), REST)
+  expect(needsUser(state())).toBe(true)
+  for (const n of [1, 2]) {
+    chats.remind('k', timerText({ id: 't', prompt: 'look again', rule: { kind: 'minutes', every: 5 } } as Schedule))
+    say(WORKS, says(`b${n}`, 'Tests still run.'), REST)
+    expect(needsUser(state())).toBe(true)
+  }
+  type('yes')
+  say(WORKS, says('c', 'Done.'), REST)
+  expect(needsUser(state())).toBe(false)
+})

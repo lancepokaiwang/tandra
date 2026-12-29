@@ -113,6 +113,8 @@ export function ProjectView(props: {
   onLive: (id: number, count: number) => void
   onLocal: (id: number, now: Local[]) => void
   onError: (error: unknown) => void
+  /** A scheduled message was not sent. */
+  onMissed: (schedule: Schedule, why: string) => void
   /** Gets what is in front now, as JSON of `Visible`. */
   onVisible: (id: number, visible: string) => void
   /** The user has done something with a dispatch here. */
@@ -162,8 +164,8 @@ export function ProjectView(props: {
   /** The conversation that the user wants to call something else. */
   const [renamed, setRenamed] = useState<Conversation>()
   /** For the chats, which live longer than one render. */
-  const latest = useRef({ settings, onSettings: props.onSettings, schedules: props.schedules })
-  latest.current = { settings, onSettings: props.onSettings, schedules: props.schedules }
+  const latest = useRef({ settings, onSettings: props.onSettings, schedules: props.schedules, onMissed: props.onMissed })
+  latest.current = { settings, onSettings: props.onSettings, schedules: props.schedules, onMissed: props.onMissed }
   const [chats] = useState(
     () =>
       new Chats(project.id, {
@@ -548,6 +550,7 @@ export function ProjectView(props: {
   const remind = async (one: Schedule, behind: boolean) => {
     const { schedules } = latest.current
     const { tool, chat: id, title } = one
+    const missed = (why: string) => latest.current.onMissed(one, why)
     let key = chats.find(tool, id!)
     try {
       if (!key) {
@@ -557,12 +560,12 @@ export function ProjectView(props: {
         if (!conversation && group?.error !== null) throw group?.error
         if (!conversation) {
           schedules.removeFrom(id!, null)
-          return onError(t.scheduleChatGone(title))
+          return missed(t.scheduleChatGone(title))
         }
         // Two programs would write into one conversation.
         if (inTerminals.includes(`${tool} ${id}`)) {
           schedules.miss(one.id)
-          return onError(t.scheduleInTerminal(title))
+          return missed(t.scheduleInTerminal(title))
         }
         const item = itemOf(conversation)
         key = keyOf(item)
@@ -574,7 +577,7 @@ export function ProjectView(props: {
       chats.remind(key, timerText(one))
     } catch (error) {
       schedules.miss(one.id)
-      onError(t.scheduleNotSent(title, error === undefined ? '' : describeError(error, t)))
+      missed(t.scheduleNotSent(title, error === undefined ? '' : describeError(error, t)))
     }
   }
   const chatsOfTask = (task: Task): ChatOfTask[] => {

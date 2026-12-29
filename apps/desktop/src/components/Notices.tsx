@@ -13,10 +13,10 @@ import { QuietChoice } from './QuietChoice'
 export const OPENS_NOTICES = { 'data-notices': '', 'aria-haspopup': 'dialog' } as const
 
 /** Each kind looks and sounds like one of three. */
-export const LOOKS = { waiting: 'waiting', allow: 'waiting', answer: 'waiting', done: 'done', failed: 'failed', look: 'failed' } as const
+export const LOOKS = { waiting: 'waiting', allow: 'waiting', answer: 'waiting', done: 'done', failed: 'failed', look: 'failed', schedule: 'failed' } as const
 
 export const noticeText = ({ kind, tool }: News, t: Texts) =>
-  kind === 'waiting' || kind === 'done' || kind === 'failed' ? t.noticeKinds[kind](tool ? t.programs[tool] : '') : t.taskNews[kind]
+  kind === 'schedule' ? t.scheduleMissed : kind === 'waiting' || kind === 'done' || kind === 'failed' ? t.noticeKinds[kind](tool ? t.programs[tool] : '') : t.taskNews[kind]
 
 /** What the agents do now, and what has happened. It lies above the page and moves nothing. */
 export function Notices(props: {
@@ -83,10 +83,10 @@ export function Notices(props: {
               <li key={notice.id}>
                 <button
                   className={`${LOOKS[notice.kind]} ${notice.read ? '' : 'new'}`}
-                  disabled={!project?.exists}
+                  disabled={!project?.exists && notice.kind !== 'schedule'}
                   onClick={() => props.onNotice(notice)}
                 >
-                  <Icon name={notice.tool ?? 'task'} size={14} />
+                  <Icon name={notice.tool ?? (notice.kind === 'schedule' ? 'clock' : 'task')} size={14} />
                   <span>
                     <strong>{noticeText(notice, t)}</strong>
                     <small>{[notice.title, project?.name].filter(Boolean).join(' · ')}</small>

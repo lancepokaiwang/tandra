@@ -156,6 +156,7 @@ export function App() {
   const tellVisible = useCallback((id: number, now: string) => setVisible((all) => ({ ...all, [id]: now })), [])
   /** Whether the user looks at what the news is about. */
   const sees = (one: News) => {
+    if (one.kind === 'schedule') return selected === 'schedules' && document.hasFocus()
     if (looked === null || one.project_id !== looked || !visible[Number(looked)] || !document.hasFocus()) return false
     const now = JSON.parse(visible[Number(looked)]!) as Visible
     if (one.task !== undefined) return now.tasks.includes(one.task)
@@ -190,7 +191,7 @@ export function App() {
       const name = projects?.find((p) => p.id === one.project_id)?.name
       // The notice in the window is still there if the system shows none.
       const what = noticeText(one, t)
-      const body = one.kind === 'failed' ? [what, one.text].filter(Boolean).join('\n') : (one.text ?? what)
+      const body = LOOKS[one.kind] === 'failed' ? [what, one.text].filter(Boolean).join('\n') : (one.text ?? what)
       notify([name, one.title].filter(Boolean).join(' · ') || 'Tandra', body, () => clicked.current(one)).catch(() => {})
     }
   }
@@ -258,7 +259,8 @@ export function App() {
     select(project)
     setTarget({ project, ...target })
   }
-  const openNotice = ({ tool, session, project_id, chat, mine, task }: News) => {
+  const openNotice = ({ kind, tool, session, project_id, chat, mine, task }: News) => {
+    if (kind === 'schedule') return select('schedules')
     if (task !== undefined) return openTask(project_id, task)
     if (!tool) return
     const now = agents.find((one) => one.project_id === project_id && one.tool === tool && one.id === session)
@@ -267,7 +269,7 @@ export function App() {
   }
   const [quick, setQuick] = useState(false)
   clicked.current = (one) => {
-    if (!projects?.find((p) => p.id === one.project_id)?.exists) return
+    if (one.kind !== 'schedule' && !projects?.find((p) => p.id === one.project_id)?.exists) return
     // Nothing may lie above what is opened.
     setSettingsOpen(undefined)
     setQuick(false)
@@ -336,6 +338,11 @@ export function App() {
     if (one.chat) setTarget({ project, remind: one, behind })
     else setTarget({ project, begin: { tool, message: prompt, behind } })
   }
+  /** Nobody may be there to read the line at the top, so it is news, too. */
+  const missed = ({ project, title }: Schedule, why: string) => {
+    setActionError(why)
+    announce([{ project_id: project, kind: 'schedule', title, text: why, session: null }])
+  }
   /** One after the other, because a project looks at one target at a time. */
   const [waitingRuns, setWaitingRuns] = useState<Schedule[]>([])
   useEffect(() => {
@@ -347,7 +354,7 @@ export function App() {
   const schedules = useSchedules(projects !== undefined, {
     canRun: (one) => !!projects?.some((p) => p.id === one.project && p.exists),
     onRun: (one) => setWaitingRuns((all) => [...all, one]),
-    onBlocked: (one) => setActionError(t.scheduleFailed(one.title)),
+    onBlocked: (one) => missed(one, t.scheduleFailed(one.title)),
   })
   const [creating, setCreating] = useState(false)
   const create = async ({ parent, name, purpose, git, agent, icon }: NewProject) => {
@@ -586,6 +593,7 @@ export function App() {
                         onLive={countLive}
                         onLocal={tellLocal}
                         onError={setActionError}
+                        onMissed={missed}
                         onVisible={tellVisible}
                         onTasks={() => setEdits((n) => n + 1)}
                         onCheck={load}

@@ -191,3 +191,21 @@ test('the permission can be taken back in the settings', async () => {
   expect(JSON.parse(localStorage.getItem('tandra.settings')!)).toMatchObject({ selfSchedule: false })
   expect(await button('關閉')).toBeTruthy()
 })
+
+test('one that cannot run stays in the notifications, also when the line at the top is gone', async () => {
+  backend.answers.project_conversations = () => [{ tool: 'codex', conversations: [], error: 'locked' }]
+  backend.answers.notify = () => null
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+  render(<App />)
+  await openProject('one')
+  due()
+  await screen.findByRole('alert')
+  await waitFor(() => expect(backend.sent('notify')).toHaveLength(1))
+  expect(backend.sent('notify')[0]).toMatchObject({ title: 'one · Look', body: expect.stringContaining('沒有送出') })
+  focus.mockRestore()
+  await openProject('two')
+  expect(screen.queryByRole('alert')).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: /^通知/ }))
+  await userEvent.click(await screen.findByRole('button', { name: /排程沒有執行.*Look/ }))
+  expect(await screen.findByRole('heading', { name: '排程' })).toBeTruthy()
+})
