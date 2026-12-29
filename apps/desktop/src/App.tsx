@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { beginProject, ended, type Local, merge, type Now } from './agents'
+import { beginProject, ended, type Local, merge, type Now, TOOL_OF, waitingBeside } from './agents'
 import {
   addProject,
   closeWindow,
@@ -9,6 +9,7 @@ import {
   generalProject,
   listActivity,
   listAgents,
+  listDispatchLinks,
   listOpenTasks,
   listProjects,
   notify,
@@ -18,6 +19,7 @@ import {
   renameProject,
   restartToUpdate,
 } from './api'
+import { Broken } from './components/Broken'
 import { ConfirmDialog, Dialog, type NewProject, NewProjectDialog } from './components/Dialogs'
 import { FirstSteps } from './components/FirstSteps'
 import { Guide, type HelpAt, type Wanted } from './components/Guide'
@@ -54,6 +56,7 @@ import { SettingsContext, useSettingsStore } from './settings'
 import { arrange, type Entry } from './sidebar'
 import { chime } from './sound'
 import { forgetTabs } from './tabs'
+import { readTaskChats } from './taskChats'
 import { useUpdates } from './updates'
 
 /** The overview asks git about every project, so it does that less often. */
@@ -226,6 +229,26 @@ export function App() {
     touched.current.clear()
     announce(news.filter((one) => !told.some((task) => task.id === one.task)))
   }, [tasks.value])
+  /** The chats that wait, beside the tasks that do. */
+  const askedIn = [...new Set(agents.filter((one) => one.state === 'waiting' && one.id).map((one) => one.project_id))].sort((a, b) => a - b)
+  // Tells which task a conversation belongs to, also one in another window.
+  const links = useLoaded(askedIn.join(), refresh, async () => {
+    const all = await Promise.all(
+      askedIn.map(async (project) => [
+        ...(await listDispatchLinks(project).catch(() => [])).map((one) => ({ task: one.task_id, tool: TOOL_OF[one.agent], id: one.conversation })),
+        ...readTaskChats(project),
+      ]),
+    )
+    return all.flat()
+  })
+  const asking = waitingBeside(
+    agents,
+    tasks.value ?? [],
+    (agent, task) =>
+      (agent.chat !== undefined && !!task.latest_dispatch && runner.chatOf(task.latest_dispatch.id) === agent.chat) ||
+      !!links.value?.some((one) => one.task === task.id && one.tool === agent.tool && one.id === agent.id),
+  )
+  const waiting = (tasks.value?.filter((task) => needOf(task)).length ?? 0) + asking.length
   const needy = tasks.value?.filter((task) => needOf(task) === 'allow') ?? []
   const showNotices = (open: boolean) => {
     setNoticesOpen(open)
@@ -450,53 +473,57 @@ export function App() {
             <ProjectIconsProvider projects={folders ?? NONE}>
             <ProjectActionsProvider live={live} onRename={rename} onRemove={remove}>
               <div className={settings.sidebarPinned ? 'app' : 'app narrow'}>
-                <ProjectList
-                  projects={folders ?? []}
-                  tree={arranged(settings.projectTree)}
-                  onTree={changeTree}
-                  places={settings.places}
-                  onPlaces={(places) => changeSettings({ places })}
-                  usage={settings.usageRings ? usage : null}
-                  general={general}
-                  onGeneral={openGeneral}
-                  selected={selected}
-                  waiting={tasks.value?.filter((task) => needOf(task)).length ?? 0}
-                  agents={agents}
-                  needy={needy.map((task) => task.project_id)}
-                  news={news}
-                  live={live}
-                  onSelect={select}
-                  onAddExisting={add}
-                  onCreate={() => setCreating(true)}
-                  unseen={unseen}
-                  quiet={quiet}
-                  onNotices={() => showNotices(!noticesOpen)}
-                  onQuickOpen={() => setQuick(true)}
-                  onSettings={() => setSettingsOpen({})}
-                  update={updates.status?.ready ?? null}
-                  onUpdate={update}
-                  pinned={settings.sidebarPinned}
-                  onPin={(sidebarPinned) => changeSettings({ sidebarPinned })}
-                />
-                {noticesOpen && (
-                  <Notices
+                <Broken>
+                  <ProjectList
+                    projects={folders ?? []}
+                    tree={arranged(settings.projectTree)}
+                    onTree={changeTree}
+                    places={settings.places}
+                    onPlaces={(places) => changeSettings({ places })}
+                    usage={settings.usageRings ? usage : null}
+                    general={general}
+                    onGeneral={openGeneral}
+                    selected={selected}
+                    waiting={waiting}
                     agents={agents}
-                    projects={projects ?? []}
-                    refresh={refresh}
-                    notices={notices}
+                    needy={needy.map((task) => task.project_id)}
+                    news={news}
+                    live={live}
+                    onSelect={select}
+                    onAddExisting={add}
+                    onCreate={() => setCreating(true)}
+                    unseen={unseen}
                     quiet={quiet}
-                    onQuiet={(quiet) => changeSettings({ quiet })}
-                    onAgent={(agent) => {
-                      showNotices(false)
-                      openTarget(agent.project_id, { agent })
-                    }}
-                    onNotice={(notice) => {
-                      showNotices(false)
-                      openNotice(notice)
-                    }}
-                    onClear={() => setNotices([])}
-                    onClose={() => showNotices(false)}
+                    onNotices={() => showNotices(!noticesOpen)}
+                    onQuickOpen={() => setQuick(true)}
+                    onSettings={() => setSettingsOpen({})}
+                    update={updates.status?.ready ?? null}
+                    onUpdate={update}
+                    pinned={settings.sidebarPinned}
+                    onPin={(sidebarPinned) => changeSettings({ sidebarPinned })}
                   />
+                </Broken>
+                {noticesOpen && (
+                  <Broken onClose={() => showNotices(false)}>
+                    <Notices
+                      agents={agents}
+                      projects={projects ?? []}
+                      refresh={refresh}
+                      notices={notices}
+                      quiet={quiet}
+                      onQuiet={(quiet) => changeSettings({ quiet })}
+                      onAgent={(agent) => {
+                        showNotices(false)
+                        openTarget(agent.project_id, { agent })
+                      }}
+                      onNotice={(notice) => {
+                        showNotices(false)
+                        openNotice(notice)
+                      }}
+                      onClear={() => setNotices([])}
+                      onClose={() => showNotices(false)}
+                    />
+                  </Broken>
                 )}
                 <main>
                   {[listError, actionError].map(
@@ -533,79 +560,99 @@ export function App() {
                   )}
                   {starting === false && folders?.length === 0 && selected === null && <p className="hint">{t.noProjects}</p>}
                   {starting === false && folders && folders.length > 0 && selected === null && (
-                    <Overview
-                      projects={folders}
-                      tasks={tasks}
-                      live={live}
-                      refresh={refresh}
-                      agents={agents}
-                      onNotices={() => showNotices(!noticesOpen)}
-                      onWidgets={(widgets) => changeSettings({ widgets })}
-                      activity={activity.value}
-                      usage={usage}
-                      pulls={pulls}
-                      onSelect={select}
-                      onTask={openTask}
-                    />
+                    <Broken>
+                      <Overview
+                        projects={folders}
+                        tasks={tasks}
+                        live={live}
+                        refresh={refresh}
+                        agents={agents}
+                        asking={asking}
+                        places={projects ?? []}
+                        onAgent={(agent) => openTarget(agent.project_id, { agent })}
+                        onNotices={() => showNotices(!noticesOpen)}
+                        onWidgets={(widgets) => changeSettings({ widgets })}
+                        activity={activity.value}
+                        usage={usage}
+                        pulls={pulls}
+                        onSelect={select}
+                        onTask={openTask}
+                      />
+                    </Broken>
                   )}
                   {projects && selected === 'schedules' && (
-                    <SchedulesPage
-                      schedules={schedules}
-                      projects={projects}
-                      refresh={refresh}
-                      onRun={(one) => {
-                        select(one.project)
-                        run(one, false)
-                      }}
-                      onOpen={({ project, tool, chat }) => openTarget(project, { open: { tool, id: chat! } })}
-                    />
+                    <Broken>
+                      <SchedulesPage
+                        schedules={schedules}
+                        projects={projects}
+                        refresh={refresh}
+                        onRun={(one) => {
+                          select(one.project)
+                          run(one, false)
+                        }}
+                        onOpen={({ project, tool, chat }) => openTarget(project, { open: { tool, id: chat! } })}
+                      />
+                    </Broken>
                   )}
                   {selected === 'help' && (
-                    <Guide
-                      language={language}
-                      wanted={helpPart}
-                      onReached={() => setHelpPart(undefined)}
-                      at={helpAt}
-                      onAt={setHelpAt}
-                      hasProject={!!example}
-                      onGo={goTo}
-                      onTour={() => setTouring({ from: selected })}
-                    />
+                    <Broken>
+                      <Guide
+                        language={language}
+                        wanted={helpPart}
+                        onReached={() => setHelpPart(undefined)}
+                        at={helpAt}
+                        onAt={setHelpAt}
+                        hasProject={!!example}
+                        onGo={goTo}
+                        onTour={() => setTouring({ from: selected })}
+                      />
+                    </Broken>
                   )}
-                  {projects && selected === 'report' && <Report projects={projects} />}
+                  {projects && selected === 'report' && <Broken><Report projects={projects} /></Broken>}
                   {projects
                     ?.filter((p) => visited.includes(p.id))
                     .map((p) => (
-                      <ProjectView
-                        key={p.id}
-                        project={p}
-                        schedules={schedules}
-                        active={p.id === selected}
-                        target={target?.project === p.id ? target : undefined}
-                        edits={edits}
-                        deleted={deleted}
-                        browse={settings.browse}
-                        onSettings={changeSettings}
-                        agents={agents}
-                        pulls={pulls}
-                        runs={runs.filter((run) => run.project_id === p.id)}
-                        runner={runner}
-                        onLive={countLive}
-                        onLocal={tellLocal}
-                        onError={setActionError}
-                        onMissed={missed}
-                        onVisible={tellVisible}
-                        onTasks={() => setEdits((n) => n + 1)}
-                        onCheck={load}
-                        onProject={(saved) => {
-                          // A list that is being read may not have it yet.
-                          version.current++
-                          setProjects((list) => list?.map((old) => (old.id === saved.id ? saved : old)))
-                        }}
-                      />
+                      <Broken key={p.id} hidden={p.id !== selected}>
+                        <ProjectView
+                          project={p}
+                          schedules={schedules}
+                          active={p.id === selected}
+                          target={target?.project === p.id ? target : undefined}
+                          edits={edits}
+                          deleted={deleted}
+                          browse={settings.browse}
+                          onSettings={changeSettings}
+                          agents={agents}
+                          pulls={pulls}
+                          runs={runs.filter((run) => run.project_id === p.id)}
+                          runner={runner}
+                          onLive={countLive}
+                          onLocal={tellLocal}
+                          onError={setActionError}
+                          onMissed={missed}
+                          onVisible={tellVisible}
+                          onTasks={() => setEdits((n) => n + 1)}
+                          onCheck={load}
+                          onProject={(saved) => {
+                            // A list that is being read may not have it yet.
+                            version.current++
+                            setProjects((list) => list?.map((old) => (old.id === saved.id ? saved : old)))
+                          }}
+                        />
+                      </Broken>
                     ))}
                 </main>
               </div>
+              <Broken
+                onClose={() => {
+                  setSettingsOpen(undefined)
+                  setQuick(false)
+                  setOffering(false)
+                  setTouring(undefined)
+                  setLeaving(undefined)
+                  setCreating(false)
+                }}
+              >
               {settingsOpen && (
                 <SettingsDialog
                   settings={settings}
@@ -692,6 +739,7 @@ export function App() {
                   onClose={() => setCreating(false)}
                 />
               )}
+              </Broken>
             </ProjectActionsProvider>
             </ProjectIconsProvider>
           </TaskActionsProvider>

@@ -5,7 +5,7 @@ import '@xterm/xterm/css/xterm.css'
 import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useId, useRef, useState } from 'react'
 import { type Conversation, copyText, openCloud, openTerminal, pasteText, type Program, type Terminal } from '../api'
 import { type CloudJob, sessionFinder } from '../cloud'
-import { useSlider } from '../hooks'
+import { isNew, useSlider } from '../hooks'
 import { ConfirmDialog } from './Dialogs'
 import { describeError, useTexts } from '../i18n'
 import { type Palette, useDark, useSettings } from '../settings'
@@ -123,7 +123,7 @@ export function Terminals(props: {
 
   const { resume } = props
   useEffect(() => {
-    if (!resume) return
+    if (!resume || !isNew(resume)) return
     const { tool, id } = resume.conversation
     // Two programs in the same conversation would get in each other's way.
     const same = tabs.find((tab) => tab.program === tool && tab.resume === id && !tab.ended)
@@ -136,7 +136,7 @@ export function Terminals(props: {
 
   const { cloud } = props
   useEffect(() => {
-    if (cloud) start('claude', undefined, cloud)
+    if (cloud && isNew(cloud)) start('claude', undefined, cloud)
     // Only a new request counts.
   }, [cloud])
 
@@ -537,15 +537,15 @@ const TERMINAL_THEMES: Record<Palette, { dark: ITheme; light: ITheme }> = {
   },
   terracotta: {
     dark: { background: '#181513', foreground: '#e7e2dc', cursor: '#f09a60', selectionBackground: '#4d3324' },
-    light: { background: '#ffffff', foreground: '#28231f', cursor: '#c2571a', selectionBackground: '#f4dfd0', ...LIGHT_ANSI },
+    light: { background: '#ffffff', foreground: '#28231f', cursor: '#a34916', selectionBackground: '#f4dfd0', ...LIGHT_ANSI },
   },
   steel: {
     dark: { background: '#0f141b', foreground: '#e2e8ee', cursor: '#60a5fa', selectionBackground: '#26446a' },
-    light: { background: '#ffffff', foreground: '#1f2328', cursor: '#2563eb', selectionBackground: '#cfe6ff', ...LIGHT_ANSI },
+    light: { background: '#ffffff', foreground: '#1f2328', cursor: '#225cdb', selectionBackground: '#cfe6ff', ...LIGHT_ANSI },
   },
   violet: {
     dark: { background: '#15141c', foreground: '#e6e4ed', cursor: '#a78bfa', selectionBackground: '#3d335c' },
-    light: { background: '#ffffff', foreground: '#211e29', cursor: '#6d4aff', selectionBackground: '#e2dcff', ...LIGHT_ANSI },
+    light: { background: '#ffffff', foreground: '#211e29', cursor: '#6343e8', selectionBackground: '#e2dcff', ...LIGHT_ANSI },
   },
   forest: {
     dark: { background: '#141a18', foreground: '#dfe5e1', cursor: '#e8a33d', selectionBackground: '#3d5a51' },
@@ -553,7 +553,7 @@ const TERMINAL_THEMES: Record<Palette, { dark: ITheme; light: ITheme }> = {
   },
   rose: {
     dark: { background: '#191315', foreground: '#ece2e5', cursor: '#f78bab', selectionBackground: '#54303d' },
-    light: { background: '#ffffff', foreground: '#2a1f23', cursor: '#be2558', selectionBackground: '#f8d6e0', ...LIGHT_ANSI },
+    light: { background: '#ffffff', foreground: '#2a1f23', cursor: '#ba2456', selectionBackground: '#f8d6e0', ...LIGHT_ANSI },
   },
   ocean: {
     dark: { background: '#0f181b', foreground: '#dce9ec', cursor: '#5cc8da', selectionBackground: '#1d4a55' },

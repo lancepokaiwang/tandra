@@ -1,4 +1,5 @@
 import { saveFile } from './api'
+import { readAll, writeChanged } from './keeping'
 
 /** What the user has changed in a file but not saved. */
 export type Draft = {
@@ -20,19 +21,16 @@ const SAVE_MS = 300
  */
 export class Drafts {
   private all = new Map<string, Draft>()
+  /** Those that are not written down as they are now. */
+  private changed = new Set<string>()
   private listeners = new Set<() => void>()
   private timer: ReturnType<typeof setTimeout> | undefined
   private names: string[] = []
 
   constructor(private projectId: number) {
-    try {
-      const saved: unknown = JSON.parse(localStorage.getItem(keyOf(projectId)) ?? '{}')
-      for (const [path, draft] of Object.entries(saved ?? {})) {
-        if (typeof draft?.text !== 'string' || typeof draft.before !== 'string') continue
-        this.all.set(path, { text: draft.text, before: draft.before, since: 0 })
-      }
-    } catch {
-      // Broken ones are the same as none.
+    for (const [path, draft] of Object.entries(readAll(keyOf(projectId)) as Record<string, Draft>)) {
+      if (typeof draft?.text !== 'string' || typeof draft.before !== 'string') continue
+      this.all.set(path, { text: draft.text, before: draft.before, since: 0 })
     }
     this.names = [...this.all.keys()]
   }
@@ -66,7 +64,7 @@ export class Drafts {
 
   drop(path: string) {
     if (!this.all.delete(path)) return
-    this.tell()
+    this.tell(path)
   }
 
   /** Says whether the file has the text now. */
@@ -91,10 +89,11 @@ export class Drafts {
 
   private put(path: string, draft: Draft) {
     this.all.set(path, draft)
-    this.tell()
+    this.tell(path)
   }
 
-  private tell() {
+  private tell(path: string) {
+    this.changed.add(path)
     const names = [...this.all.keys()].filter(this.isDirty)
     if (names.join('\n') !== this.names.join('\n')) this.names = names
     clearTimeout(this.timer)
@@ -108,16 +107,11 @@ export class Drafts {
   /** Writes them down. A very large one may have no room, and is only here then. */
   keep = () => {
     clearTimeout(this.timer)
-    const saved = this.names.map((path) => {
-      const { text, before } = this.all.get(path)!
-      return [path, { text, before }]
-    })
-    try {
-      if (saved.length === 0) localStorage.removeItem(keyOf(this.projectId))
-      else localStorage.setItem(keyOf(this.projectId), JSON.stringify(Object.fromEntries(saved)))
-    } catch {
-      // The storage is full.
+    const saved = (path: string) => {
+      const { text, before } = this.all.get(path) ?? {}
+      return this.isDirty(path) ? { text, before } : undefined
     }
+    if (writeChanged(keyOf(this.projectId), this.changed, saved)) this.changed.clear()
   }
 }
 

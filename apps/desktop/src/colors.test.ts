@@ -18,16 +18,24 @@ test('the contrast is counted as in WCAG', () => {
   expect(contrast('#777777', '#ffffff')).toBeCloseTo(4.48, 1)
 })
 
+/** Some palettes only name what they change. */
+const allOf = (palette: string) => ({ ...colorsOf('indigo'), ...colorsOf(palette) })
+
 test.each(PALETTES)('texts can be read in %s', (palette) => {
-  const colors = colorsOf(palette)
+  const colors = allOf(palette)
   for (const scheme of ['light', 'dark'] as const) {
+    const of = (name: string) => colors[name]![scheme]
+    const readable = (name: string, back: string, where: string) =>
+      expect(contrast(of(name), back), `${name} on ${where}, ${scheme}`).toBeGreaterThanOrEqual(4.5)
     for (const back of ['base', 'panel', 'raised', 'hover', 'active']) {
-      expect(contrast(colors.text![scheme], colors[back]![scheme]), `text on ${back}, ${scheme}`).toBeGreaterThan(7)
+      expect(contrast(of('text'), of(back)), `text on ${back}, ${scheme}`).toBeGreaterThan(7)
+      for (const name of ['muted', 'accent', 'amber', 'green', 'red']) readable(name, of(back), back)
     }
-    for (const back of ['base', 'panel', 'raised']) {
-      expect(contrast(colors.muted![scheme], colors[back]![scheme]), `muted on ${back}, ${scheme}`).toBeGreaterThan(4.5)
-      expect(contrast(colors.accent![scheme], colors[back]![scheme]), `accent on ${back}, ${scheme}`).toBeGreaterThan(3.9)
-    }
+    for (const name of ['amber', 'green', 'red']) readable(name, of(`${name}-soft`), 'its own background')
+    readable('muted', of('amber-soft'), 'amber-soft')
+    // Marks in the colour of the accent have a little of it behind them.
+    for (const back of ['base', 'panel']) readable('accent', mix(of(back), of('accent'), 0.12), `a mark on ${back}`)
+    readable('accent', scheme === 'light' ? '#ffffff' : '#10201a', 'the text of a button')
   }
 })
 

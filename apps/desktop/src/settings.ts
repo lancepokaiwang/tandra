@@ -204,7 +204,7 @@ function readWidgets(saved: unknown): Widget[] {
 }
 
 /** Takes over only what is valid, because the file can come from any version. */
-function read(): Settings {
+export function readSettings(): Settings {
   let saved: Partial<Record<keyof Settings, unknown>> = {}
   try {
     saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') ?? {}
@@ -281,7 +281,7 @@ function withSizes(settings: Settings): Settings {
 const GLIDE_MS = 320
 
 export function useSettingsStore(): [Settings, ChangeSettings] {
-  const [settings, setSettings] = useState(() => withSizes(read()))
+  const [settings, setSettings] = useState(() => withSizes(readSettings()))
   const { theme, palette, accent, motion } = settings
   const before = useRef('')
   // The colours glide to the next theme.
@@ -314,7 +314,7 @@ export function useSettingsStore(): [Settings, ChangeSettings] {
   }, [motion])
   // Another window may have changed them, for example turned updates off.
   useEffect(() => {
-    const again = () => setSettings(withSizes(read()))
+    const again = () => setSettings(withSizes(readSettings()))
     window.addEventListener('storage', again)
     window.addEventListener('focus', again)
     return () => {
@@ -323,7 +323,7 @@ export function useSettingsStore(): [Settings, ChangeSettings] {
     }
   }, [])
   const change: ChangeSettings = (part) => {
-    const now = read()
+    const now = readSettings()
     const next = { ...now, ...(typeof part === 'function' ? part(now) : part) }
     localStorage.setItem(KEY, JSON.stringify(next))
     setSettings(withSizes(next))

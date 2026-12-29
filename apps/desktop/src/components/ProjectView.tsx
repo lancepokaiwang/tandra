@@ -36,12 +36,13 @@ import { Comments, CommentsContext, describeComments, type Reader } from '../com
 import { Chats, type From, goesOn, needsUser, titleOf } from '../chats'
 import { Drafts } from '../drafts'
 import type { Runner } from '../dispatch'
-import { useLoaded, useRefresh } from '../hooks'
+import { isNew, useLoaded, useRefresh } from '../hooks'
 import { describeError, useTexts } from '../i18n'
 import { openerIcon, openerName, useOpeners } from '../openers'
 import { EMPTY, forget, keep, keyOf, open, openBehind, type Panes, show as front, type Shown } from '../panes'
 import type { TabId } from '../sidebar'
 import { readTabs, saveTabs } from '../tabs'
+import { Broken } from './Broken'
 import { BrowseTabs, firstTab } from './BrowseTabs'
 import { addTaskChat, readTaskChats } from '../taskChats'
 import { fromPlan, type Schedule, type Schedules } from '../schedules'
@@ -206,6 +207,7 @@ export function ProjectView(props: {
     const open = shownIn.groups.flatMap((group) => group.tabs.map(({ item }) => (item.type === 'chat' ? item.number : 0)))
     return { current: Math.max(chatDrafts.last(), ...open) }
   })
+  const newNumber = () => (lastChat.current = chatDrafts.next(lastChat.current))
   /** Chats that go on without a tab, by their keys. */
   const [behind, setBehind] = useState<Record<string, Shown>>({})
   const isShown = (key: string) => groups.some((group) => group.tabs.some((tab) => tab.key === key))
@@ -217,7 +219,7 @@ export function ProjectView(props: {
     })
   /** `behind` leaves the tab in front where it is: nobody has asked for this chat now. */
   const newChat = (tool: Subscription, message?: string, behind = false): string => {
-    const item: Shown = { type: 'chat', tool, number: ++lastChat.current, quiet: behind }
+    const item: Shown = { type: 'chat', tool, number: newNumber(), quiet: behind }
     if (message) {
       chats.open(keyOf(item), tool, null)
       chats.send(keyOf(item), message, 'start')
@@ -227,7 +229,7 @@ export function ProjectView(props: {
   }
   /** Begins a chat with what was said in another one, or with nothing if there is no `from`. */
   const newFork = (tool: Subscription, from: From | undefined, start?: Restart, mode?: string) => {
-    const item: Shown = { type: 'chat', tool, number: ++lastChat.current, from, mode }
+    const item: Shown = { type: 'chat', tool, number: newNumber(), from, mode }
     const key = keyOf(item)
     chats.open(key, tool, null, mode, from)
     if (start) {
@@ -457,7 +459,7 @@ export function ProjectView(props: {
     for (const run of runs) {
       runner.begin(run, () => {
         const tool = TOOL_OF[run.to]
-        const item: Shown = { type: 'chat', tool, number: ++lastChat.current, quiet: true }
+        const item: Shown = { type: 'chat', tool, number: newNumber(), quiet: true }
         const key = keyOf(item)
         chats.open(key, tool, null)
         chats.send(key, startRun(run, t.languageName), 'run')
@@ -626,11 +628,9 @@ export function ProjectView(props: {
   useEffect(() => {
     for (const id of deleted) setPanes((p) => forget(p, { type: 'task', id }))
   }, [deleted])
-  /** The one that was shown last. The effect can run again without a new one. */
-  const reached = useRef<typeof target>(undefined)
   useEffect(() => {
-    if (!target || reached.current === target) return
-    reached.current = target
+    // The effect can run again without a new one.
+    if (!target || !isNew(target)) return
     if ('tab' in target) {
       setTab(target.tab)
       if (!browse) props.onSettings({ browse: true })
@@ -672,6 +672,14 @@ export function ProjectView(props: {
 
   const live = running + working
   useEffect(() => onLive(project.id, live), [onLive, project.id, live])
+  // All of it ends with this view, also when that is because of an error.
+  useEffect(
+    () => () => {
+      onLive(project.id, 0)
+      onLocal(project.id, [])
+    },
+    [onLive, onLocal, project.id],
+  )
 
   const openMenu = useMenu()
   const pathItems = usePathItems()
@@ -685,24 +693,33 @@ export function ProjectView(props: {
 
   const [terminalsOpen, setTerminalsOpen] = useState(false)
 
+  const [noTerminals, setNoTerminals] = useState(false)
+  const turnTerminals = (broken: boolean) => {
+    setNoTerminals(broken)
+    if (!broken) return
+    setRunning(0)
+    setInTerminals([])
+    setFront(null)
+    tellBlocked([])
+  }
   const work = useRef<HTMLDivElement>(null)
   /** What there is on the screen. 0 until it is known. */
   const [room, setRoom] = useState({ width: 0, terminals: 0 })
   useLayoutEffect(() => {
     const area = work.current!
-    const terminals = area.parentElement!.querySelector<HTMLElement>(':scope > .terminals')!
+    const terminals = area.parentElement!.querySelector<HTMLElement>(':scope > .terminals')
     const measure = () => {
       // A hidden project has no size, and keeps the one it had.
       if (area.offsetWidth === 0) return
-      const next = { width: area.offsetWidth, terminals: terminals.classList.contains('shut') ? 0 : terminals.offsetHeight }
+      const next = { width: area.offsetWidth, terminals: !terminals || terminals.classList.contains('shut') ? 0 : terminals.offsetHeight }
       setRoom((old) => (old.width === next.width && old.terminals === next.terminals ? old : next))
     }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(area)
-    observer.observe(terminals)
+    if (terminals) observer.observe(terminals)
     return () => observer.disconnect()
-  }, [])
+  }, [noTerminals])
 
   /** A small window can show less than the height that was chosen. */
   const shownHeight = Math.min(height, room.terminals || height)
@@ -888,37 +905,45 @@ export function ProjectView(props: {
             </button>
           </BrowseTabs>
           <div className="scroll" hidden={tab !== 'files' || !exists}>
-            <FileSearch
-              project={project}
-              refresh={files.current}
-              selected={shown?.type === 'file' ? shown.path : undefined}
-              onOpen={(path) => show({ type: 'file', path })}
-            />
+            <Broken>
+              <FileSearch
+                project={project}
+                refresh={files.current}
+                selected={shown?.type === 'file' ? shown.path : undefined}
+                onOpen={(path) => show({ type: 'file', path })}
+              />
+            </Broken>
           </div>
           <div className="scroll" hidden={tab !== 'changes' || !exists}>
-            <Changes
-              project={project}
-              status={status}
-              selected={shown?.type === 'change' ? shown.change.path : undefined}
-              onOpen={(change) => show({ type: 'change', change })}
-            />
+            <Broken>
+              <Changes
+                project={project}
+                status={status}
+                selected={shown?.type === 'change' ? shown.change.path : undefined}
+                onOpen={(change) => show({ type: 'change', change })}
+              />
+            </Broken>
           </div>
           {!exists && (tab === 'files' || tab === 'changes') && <p className="hint">{t.missingFolder}</p>}
           <div className="scroll" hidden={tab !== 'tasks'}>
-            <AutoDispatchSwitch project={project} onChange={switchDispatch} />
-            <Tasks
-              projectId={project.id}
-              refresh={refresh}
-              tasks={tasks}
-              selected={shown?.type === 'task' ? shown.id : undefined}
-              onOpen={(id) => show({ type: 'task', id })}
-              chatsOf={chatsOfTask}
-              onAct={act}
-              missing={!exists}
-            />
+            <Broken>
+              <AutoDispatchSwitch project={project} onChange={switchDispatch} />
+              <Tasks
+                projectId={project.id}
+                refresh={refresh}
+                tasks={tasks}
+                selected={shown?.type === 'task' ? shown.id : undefined}
+                onOpen={(id) => show({ type: 'task', id })}
+                chatsOf={chatsOfTask}
+                onAct={act}
+                missing={!exists}
+              />
+            </Broken>
           </div>
           <div className="scroll" hidden={tab !== 'pulls'}>
-            <PullList answer={pulls} />
+            <Broken>
+              <PullList answer={pulls} />
+            </Broken>
           </div>
           {tab === 'conversations' && (
             <div className="scroll">
@@ -926,47 +951,49 @@ export function ProjectView(props: {
                 <Icon name="cloud" size={14} />
                 {t.cloudOpen}
               </button>
-              <Conversations
-                gone={gone}
-                unfolded={unfolded}
-                reveal={reveal}
-                onRevealed={(found) => {
-                  setReveal(undefined)
-                  if (!found) onError(t.chatGone)
-                }}
-                onUnfold={(keys) => setUnfolded((all) => [...new Set([...all, ...keys])])}
-                onFold={(key) =>
-                  setUnfolded((all) => (all.includes(key) ? all.filter((one) => one !== key) : [...all, key]))
-                }
-                exists={exists}
-                isOpen={(c) =>
-                  inTerminals.includes(`${c.tool} ${c.id}`) ||
-                  isShown(keyOf(itemOf(c))) || behind[keyOf(itemOf(c))] !== undefined
-                }
-                agents={props.agents.filter((agent) => agent.project_id === project.id)}
-                projectId={project.id}
-                todos={todos}
-                refresh={refresh}
-                asked={turns + removed}
-                onResume={(conversation) => {
-                  // Two programs in the same conversation would get in each other's way.
-                  const item = itemOf(conversation)
-                  chats.close(keyOf(item)).then(() => setResume({ conversation }))
-                  setPanes((p) => forget(p, item))
-                  leaveBehind([keyOf(item)])
-                }}
-                onDelete={(all, kept) => setDoomed({ all, kept })}
-                onRename={setRenamed}
-                onFork={(c) => forkAll(c.tool, c.id, nameIn(settings.names, c) ?? c.title ?? t.untitled)}
-                onArchive={archive}
-                onOrder={(conversationOrder) => props.onSettings({ conversationOrder })}
-                selected={conversation}
-                onOpen={(c) => {
-                  // It comes to the front there instead.
-                  if (inTerminals.includes(`${c.tool} ${c.id}`)) setResume({ conversation: c })
-                  else show(itemOf(c))
-                }}
-              />
+              <Broken>
+                <Conversations
+                  gone={gone}
+                  unfolded={unfolded}
+                  reveal={reveal}
+                  onRevealed={(found) => {
+                    setReveal(undefined)
+                    if (!found) onError(t.chatGone)
+                  }}
+                  onUnfold={(keys) => setUnfolded((all) => [...new Set([...all, ...keys])])}
+                  onFold={(key) =>
+                    setUnfolded((all) => (all.includes(key) ? all.filter((one) => one !== key) : [...all, key]))
+                  }
+                  exists={exists}
+                  isOpen={(c) =>
+                    inTerminals.includes(`${c.tool} ${c.id}`) ||
+                    isShown(keyOf(itemOf(c))) || behind[keyOf(itemOf(c))] !== undefined
+                  }
+                  agents={props.agents.filter((agent) => agent.project_id === project.id)}
+                  projectId={project.id}
+                  todos={todos}
+                  refresh={refresh}
+                  asked={turns + removed}
+                  onResume={(conversation) => {
+                    // Two programs in the same conversation would get in each other's way.
+                    const item = itemOf(conversation)
+                    chats.close(keyOf(item)).then(() => setResume({ conversation }))
+                    setPanes((p) => forget(p, item))
+                    leaveBehind([keyOf(item)])
+                  }}
+                  onDelete={(all, kept) => setDoomed({ all, kept })}
+                  onRename={setRenamed}
+                  onFork={(c) => forkAll(c.tool, c.id, nameIn(settings.names, c) ?? c.title ?? t.untitled)}
+                  onArchive={archive}
+                  onOrder={(conversationOrder) => props.onSettings({ conversationOrder })}
+                  selected={conversation}
+                  onOpen={(c) => {
+                    // It comes to the front there instead.
+                    if (inTerminals.includes(`${c.tool} ${c.id}`)) setResume({ conversation: c })
+                    else show(itemOf(c))
+                  }}
+                />
+              </Broken>
             </div>
           )}
         </div>
@@ -1026,15 +1053,24 @@ export function ProjectView(props: {
         onPointerMove={drag}
         onKeyDown={arrows}
       />
-      <Terminals
-        projectId={project.id}
-        missing={!exists}
-        active={active}
-        open={terminalsOpen}
-        onToggle={setTerminalsOpen}
-        attend={attend}
-        onFront={setFront}
-        resume={resume} cloud={cloud} onLive={setRunning} onConversations={setInTerminals} onBlocked={tellBlocked} />
+      <Broken onTurn={turnTerminals}>
+        <Terminals
+          projectId={project.id}
+          missing={!exists}
+          active={active}
+          open={terminalsOpen}
+          onToggle={setTerminalsOpen}
+          attend={attend}
+          onFront={setFront}
+          resume={resume} cloud={cloud} onLive={setRunning} onConversations={setInTerminals} onBlocked={tellBlocked} />
+      </Broken>
+      <Broken
+        onClose={() => {
+          setCloudOpen(false)
+          setRenamed(undefined)
+          setDoomed(undefined)
+        }}
+      >
       {cloudOpen && (
         <CloudDialog
           repositories={git}
@@ -1070,6 +1106,7 @@ export function ProjectView(props: {
           onClose={() => setDoomed(undefined)}
         />
       )}
+      </Broken>
     </section>
   )
 }

@@ -1,5 +1,6 @@
 import type { Progress } from './progress'
-import type { Agent, Claimed, Session, Subscription } from './api'
+import { needOf } from './tasks'
+import type { Agent, Claimed, Session, Subscription, Task } from './api'
 
 /** What this window knows about its own chats and terminals. */
 export type Local = {
@@ -61,6 +62,14 @@ export function merge(found: Session[], local: Record<number, Local[]>): Now[] {
   }
   return all.sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state))
 }
+
+/** Those that wait for the user, without the chats of tasks that are said to wait themselves. */
+export const waitingBeside = (agents: Now[], tasks: Task[], isOf: (agent: Now, task: Task) => boolean) =>
+  agents.filter(
+    (agent) =>
+      agent.state === 'waiting' &&
+      !tasks.some((task) => task.project_id === agent.project_id && needOf(task) !== undefined && isOf(agent, task)),
+  )
 
 /** Those whose turn is over since the last time. */
 export const ended = (before: Now[], after: Now[]) =>

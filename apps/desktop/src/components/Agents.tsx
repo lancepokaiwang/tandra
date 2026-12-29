@@ -13,6 +13,24 @@ export function AgentState({ state }: { state: Now['state'] }) {
   return <span className={`agent-state ${state}`}>{t.agentStates[state]}</span>
 }
 
+/** Finds the names of conversations, as the user or the tool calls them. */
+export function useTitles(agents: Now[], projects: Project[], refresh: number) {
+  const { names } = useSettings()
+  const ids = [...new Set(agents.filter((a) => a.id).map((a) => a.project_id))]
+    .filter((id) => projects.some((p) => p.id === id && p.exists))
+    .sort((a, b) => a - b)
+  const { value } = useLoaded(ids.join(), Math.floor(refresh / TITLES_EVERY), async () => {
+    // One folder that cannot be read does not hide the titles of the others.
+    const lists = await Promise.all(ids.map((id) => listConversations(id).catch(() => [])))
+    return lists.flat().flatMap((tool) => tool.conversations)
+  })
+  return (agent: Now) =>
+    (agent.id && nameIn(names, { tool: agent.tool, id: agent.id })) ||
+    value?.find((c) => c.tool === agent.tool && c.id === agent.id)?.title
+}
+
+export const keyOfAgent = (agent: Now, i: number) => `${agent.tool} ${agent.id ?? agent.chat ?? i}`
+
 /** What all agents do, also those outside of this window. */
 export function AgentsPanel(props: {
   agents: Now[]
@@ -21,29 +39,18 @@ export function AgentsPanel(props: {
   onOpen: (agent: Now) => void
 }) {
   const t = useTexts()
-  const { names } = useSettings()
-  const ids = [...new Set(props.agents.filter((a) => a.id).map((a) => a.project_id))]
-    .filter((id) => props.projects.some((p) => p.id === id && p.exists))
-    .sort((a, b) => a - b)
-  const { value } = useLoaded(ids.join(), Math.floor(props.refresh / TITLES_EVERY), async () => {
-    // One folder that cannot be read does not hide the titles of the others.
-    const lists = await Promise.all(ids.map((id) => listConversations(id).catch(() => [])))
-    return lists.flat().flatMap((tool) => tool.conversations)
-  })
+  const titleFor = useTitles(props.agents, props.projects, props.refresh)
   return (
     <section className="agents-now" aria-label={t.agentsNow}>
       <h3>{t.agentsNow}</h3>
       {props.agents.length === 0 && <p className="empty">{t.noAgents}</p>}
       <ul>
         {props.agents.map((agent, i) => (
-          <li key={`${agent.tool} ${agent.id ?? agent.chat ?? i}`}>
-            <Row
+          <li key={keyOfAgent(agent, i)}>
+            <AgentRow
               agent={agent}
               project={props.projects.find((p) => p.id === agent.project_id)}
-              title={
-                (agent.id && nameIn(names, { tool: agent.tool, id: agent.id })) ||
-                value?.find((c) => c.tool === agent.tool && c.id === agent.id)?.title
-              }
+              title={titleFor(agent)}
               onOpen={props.onOpen}
             />
           </li>
@@ -53,7 +60,7 @@ export function AgentsPanel(props: {
   )
 }
 
-function Row(props: {
+export function AgentRow(props: {
   agent: Now
   project: Project | undefined
   title: string | null | undefined

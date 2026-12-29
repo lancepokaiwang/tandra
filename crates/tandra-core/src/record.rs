@@ -235,7 +235,15 @@ impl Store {
         )?;
         let handoffs = self
             .conn
-            .prepare("SELECT * FROM handoffs WHERE project_id = ?1 ORDER BY id DESC LIMIT ?2")?
+            .prepare(
+                // An agent goes on with an open task, so the latest of each comes
+                // first. What was handed over in others only fills the rest.
+                "SELECT h.* FROM handoffs h JOIN tasks t ON t.id = h.task_id
+                 WHERE h.project_id = ?1
+                 ORDER BY (t.status <> 'done' AND h.id =
+                     (SELECT max(id) FROM handoffs WHERE task_id = h.task_id)) DESC, h.id DESC
+                 LIMIT ?2",
+            )?
             .query_map([project_id, CONTEXT_HANDOFFS], Handoff::from_row)?
             .collect::<rusqlite::Result<_>>()?;
         let decisions = self.latest_decisions(project_id, CONTEXT_DECISIONS)?;

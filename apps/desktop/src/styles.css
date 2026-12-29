@@ -17,7 +17,7 @@
   --icon-bg: #1e2433;
   --icon-stroke: #f8fafc;
   --icon-dot: #818cf8;
-  --amber: light-dark(#a15c07, #f0b04f);
+  --amber: light-dark(#945506, #f0b04f);
   --amber-soft: light-dark(#fef3c7, #332710);
   --green: light-dark(#176838, #7ccf96);
   --green-soft: light-dark(#e2f4e8, #15301f);
@@ -45,8 +45,8 @@
   --muted: light-dark(#6b625b, #9c9289);
   --hover: light-dark(#eeeae3, #272320);
   --active: light-dark(#f7e5d8, #3a271c);
-  --accent: light-dark(#c2571a, #f09a60);
-  --switch-on: light-dark(#c2571a, #d96f2e);
+  --accent: light-dark(#a34916, #f09a60);
+  --switch-on: light-dark(#a34916, #d96f2e);
   --scrollbar: light-dark(#cec7bc, #403a34);
   --menu-bg: light-dark(#fffffff5, #221e1bf5);
   --icon-bg: #231f1c;
@@ -60,11 +60,11 @@
   --line: light-dark(#d8dee4, #30363d);
   --line-strong: light-dark(#c0c8d0, #444d56);
   --text: light-dark(#1f2328, #e6edf3);
-  --muted: light-dark(#59636e, #8b949e);
+  --muted: light-dark(#59636e, #8d96a0);
   --hover: light-dark(#edf1f5, #21262d);
   --active: light-dark(#ddf0ff, #1b2e46);
-  --accent: light-dark(#2563eb, #60a5fa);
-  --switch-on: light-dark(#2563eb, #3b82f6);
+  --accent: light-dark(#225cdb, #60a5fa);
+  --switch-on: light-dark(#225cdb, #3b82f6);
   --scrollbar: light-dark(#c4ccd4, #3b434d);
   --menu-bg: light-dark(#fffffff5, #1c222bf5);
   --icon-bg: #161f2c;
@@ -81,8 +81,8 @@
   --muted: light-dark(#655f73, #9791a8);
   --hover: light-dark(#eceaf1, #24222e);
   --active: light-dark(#ebe6ff, #2c2544);
-  --accent: light-dark(#6d4aff, #a78bfa);
-  --switch-on: light-dark(#6d4aff, #8b5cf6);
+  --accent: light-dark(#6343e8, #a78bfa);
+  --switch-on: light-dark(#6343e8, #8b5cf6);
   --scrollbar: light-dark(#c8c3d4, #3b374a);
   --menu-bg: light-dark(#fffffff5, #201e29f5);
   --icon-bg: #221c35;
@@ -96,7 +96,7 @@
   --line: light-dark(#d8dfd9, #253029);
   --line-strong: light-dark(#bccac1, #38483f);
   --text: light-dark(#1d2824, #e3eae6);
-  --muted: light-dark(#5b6a63, #90a099);
+  --muted: light-dark(#596861, #9baaa3);
   --hover: light-dark(#eaf0eb, #1f2925);
   --active: light-dark(#d6e8df, #23413a);
   --accent: light-dark(#12604c, #7ed3b8);
@@ -117,8 +117,8 @@
   --muted: light-dark(#705f65, #a8959b);
   --hover: light-dark(#f2eaec, #2a2125);
   --active: light-dark(#fbe3ea, #43222e);
-  --accent: light-dark(#be2558, #f78bab);
-  --switch-on: light-dark(#be2558, #d9467a);
+  --accent: light-dark(#ba2456, #f78bab);
+  --switch-on: light-dark(#ba2456, #d9467a);
   --scrollbar: light-dark(#d2c3c8, #47393e);
   --menu-bg: light-dark(#fffffff5, #231b1ef5);
   --icon-bg: #3a1a26;
@@ -132,7 +132,7 @@
   --line: light-dark(#d9e5e7, #233338);
   --line-strong: light-dark(#bed0d4, #344a51);
   --text: light-dark(#14252a, #e0edf0);
-  --muted: light-dark(#52676d, #8aa1a8);
+  --muted: light-dark(#52676d, #8ca3aa);
   --hover: light-dark(#e7f0f2, #1d2c30);
   --active: light-dark(#d3eef2, #143b44);
   --accent: light-dark(#0b6675, #5cc8da);
@@ -150,7 +150,7 @@
   --line: light-dark(#e3e3e3, #2c2c2c);
   --line-strong: light-dark(#cacaca, #414141);
   --text: light-dark(#1b1b1b, #ebebeb);
-  --muted: light-dark(#636363, #999999);
+  --muted: light-dark(#636363, #9d9d9d);
   --hover: light-dark(#ececec, #252525);
   --active: light-dark(#e4e4e4, #343434);
   --accent: light-dark(#3a3a3a, #d6d6d6);
@@ -168,7 +168,7 @@
   --line: light-dark(#e4dbce, #322b23);
   --line-strong: light-dark(#cfc2b0, #483e33);
   --text: light-dark(#2a211a, #ede5da);
-  --muted: light-dark(#6d5f52, #a39584);
+  --muted: light-dark(#6d5f52, #a79989);
   --hover: light-dark(#ece5da, #29231c);
   --active: light-dark(#f0e2ce, #40301f);
   --accent: light-dark(#855019, #d9ab76);
@@ -2087,6 +2087,37 @@ header h2 {
 }
 .missing-folder button {
   flex: none;
+}
+.broken {
+  padding: calc(14 * var(--u));
+  overflow: auto;
+  user-select: text;
+}
+.broken p {
+  margin: 0;
+  color: var(--red);
+}
+.broken pre {
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.broken footer {
+  display: flex;
+  margin-top: calc(12 * var(--u));
+  gap: calc(8 * var(--u));
+}
+.broken.above {
+  position: fixed;
+  right: calc(20 * var(--u));
+  bottom: calc(20 * var(--u));
+  z-index: 50;
+  width: min(420px, 90vw);
+  max-height: 50vh;
+  background: var(--panel);
+  border: 1px solid var(--red);
+  border-radius: calc(11 * var(--r));
+  box-shadow: var(--shadow);
 }
 /* What needs the folder of the project looks as if it is off. */
 .launcher:disabled,
@@ -4709,7 +4740,7 @@ button.primary {
 .under-way .dot {
   width: 9px;
   height: 9px;
-  background: light-dark(#a15c07, #e6b04e);
+  background: light-dark(#945506, #e6b04e);
   border-radius: 50%;
 }
 .under-way p:not(:empty) + .helpers {

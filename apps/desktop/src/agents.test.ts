@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
-import { askReview, ended, merge, startRun, takeOver } from './agents'
-import type { Claimed, Session } from './api'
+import { askReview, ended, merge, startRun, takeOver, waitingBeside } from './agents'
+import type { Claimed, Session, Task } from './api'
 
 const found = (more: Partial<Session>): Session => ({ tool: 'codex', id: 'a', project_id: 1, state: 'busy', since: 5, ...more })
 
@@ -92,4 +92,16 @@ test('an agent that takes over checks what the task waits for before it assigns 
   expect(text).toMatch(/not settled[^\n]*waiting[^\n]*do not reassign[^\n]*ask me/)
   // Settled: it goes on.
   expect(text).toMatch(/3\. Otherwise[^\n]*in_progress[^\n]*codex/)
+})
+
+test('a chat waits by itself, unless its task is said to wait already', () => {
+  const task = (status: string) => ({ project_id: 1, status: 'in_progress', latest_dispatch: { id: 3, kind: 'work', status } }) as Task
+  const chat = found({ state: 'waiting' })
+  const mine = { ...chat, chat: 'chat 1' }
+  const isOf = (agent: { chat?: string }) => agent.chat === 'chat 1'
+  expect(waitingBeside([chat, mine, found({ id: 'b', state: 'busy' })], [task('waiting')], isOf)).toEqual([chat])
+  // The task does not say it yet.
+  expect(waitingBeside([mine], [task('running')], isOf)).toEqual([mine])
+  // Chats of other projects have the same names.
+  expect(waitingBeside([{ ...mine, project_id: 2 }], [task('waiting')], isOf)).toHaveLength(1)
 })

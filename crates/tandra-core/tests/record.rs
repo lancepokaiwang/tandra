@@ -112,12 +112,29 @@ fn every_task_keeps_its_latest_handoff_readable() {
     for _ in 0..6 {
         s.add_handoff(p, handoff(busy.id, None)).unwrap();
     }
-    assert!(s.context(p).unwrap().handoffs.iter().all(|h| h.task_id == busy.id));
+    let shown: Vec<_> = s.context(p).unwrap().handoffs.iter().map(|h| h.task_id).collect();
+    assert_eq!(shown, vec![busy.id, old.id, busy.id, busy.id, busy.id]);
     let list = s.list_tasks_with_handoff(p, false).unwrap();
     let ids: Vec<_> = list.iter().map(|t| t.task.id).collect();
     assert_eq!(ids, vec![fresh.id, busy.id, old.id]);
     assert_eq!(list[0].latest_handoff, None);
     assert_eq!(list[2].latest_handoff.as_ref().unwrap().next, "second");
+}
+
+#[test]
+fn context_prefers_the_handoffs_of_unfinished_tasks() {
+    let (s, p) = store_with_project();
+    let open: Vec<_> = (0..2).map(|_| s.create_task(p, "open", "", None).unwrap().id).collect();
+    for id in &open {
+        s.add_handoff(p, handoff(*id, None)).unwrap();
+    }
+    let done = s.create_task(p, "done", "", None).unwrap().id;
+    for _ in 0..6 {
+        s.add_handoff(p, handoff(done, None)).unwrap();
+    }
+    s.update_task(p, done, TaskPatch { status: Some(Status::Done), ..Default::default() }).unwrap();
+    let shown: Vec<_> = s.context(p).unwrap().handoffs.iter().map(|h| h.task_id).collect();
+    assert_eq!(shown, vec![open[1], open[0], done, done, done]);
 }
 
 #[test]

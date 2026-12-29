@@ -24,6 +24,7 @@ import * as panes from '../panes'
 import { nameIn, type Settings, useSettings } from '../settings'
 import type { Panes, Shown, Tab } from '../panes'
 import { AgentState } from './Agents'
+import { Broken } from './Broken'
 import { ChatView, type Restart } from './Chat'
 import { ImportFirst } from './Conversations'
 import { LeaveChatDialog, UnsavedDialog } from './Dialogs'
@@ -137,7 +138,9 @@ export function Editor(props: Props) {
           onPointerDownCapture={() => props.onChange((p) => panes.focus(p, at))}
           onFocusCapture={() => props.onChange((p) => panes.focus(p, at))}
         >
-          <Tabs {...props} at={at} onGoal={(next) => (goal.current = next)} />
+          <Broken>
+            <Tabs {...props} at={at} onGoal={(next) => (goal.current = next)} />
+          </Broken>
           {group.tabs.map((tab) => (
             <Content key={tab.key} {...props} at={at} tab={tab} visible={tab.key === group.current} />
           ))}
@@ -479,7 +482,7 @@ const Content = (props: Props & { at: number; tab: Tab; visible: boolean }) => {
           <small>{t.statuses[job.status]}</small>
         </button>
       )}
-      {view}
+      <Broken>{view}</Broken>
     </div>
   )
 }

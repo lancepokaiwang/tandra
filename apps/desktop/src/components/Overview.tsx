@@ -4,6 +4,7 @@ import { useLoaded } from '../hooks'
 import { describeError, timeAgo, type Texts, useTexts } from '../i18n'
 import { DEFAULT_WIDGETS, useSettings, type Widget } from '../settings'
 import { isPaused, needOf } from '../tasks'
+import { AgentRow, keyOfAgent, useTitles } from './Agents'
 import { Empty } from './Empty'
 import { Icon, type IconName } from './Icon'
 import { useMenu } from './Menu'
@@ -21,6 +22,11 @@ export function Overview(props: {
   live: Record<number, number>
   refresh: number
   agents: Now[]
+  /** The chats that wait for the user and are not in the tasks. */
+  asking: Now[]
+  /** All projects, also the one for chats without a project. */
+  places: Project[]
+  onAgent: (agent: Now) => void
   /** Shows what the agents do. */
   onNotices: () => void
   activity: Activity[] | undefined
@@ -33,19 +39,32 @@ export function Overview(props: {
   const t = useTexts()
   const { widgets } = useSettings()
   const tasks = props.tasks.value ?? []
+  const titleFor = useTitles(props.asking, props.places, props.refresh)
   const lane = (status: 'waiting' | 'in_progress' | 'todo', title: string, empty: string) => {
     // What needs the user is shown there, whatever the task is called.
     const mine = tasks.filter((task) => (needOf(task) ? 'waiting' : task.status) === status)
+    const asking = status === 'waiting' ? props.asking : []
+    const count = mine.length + asking.length
     return {
       title,
-      empty: !!props.tasks.value && mine.length === 0,
+      empty: !!props.tasks.value && count === 0,
       view: (
         <section className={`lane ${status}`} aria-label={title}>
           <h3>
             {title}
-            <span className="count">{mine.length}</span>
+            <span className="count">{count}</span>
           </h3>
           <ul>
+            {asking.map((agent, i) => (
+              <li key={keyOfAgent(agent, i)} className="agents-now">
+                <AgentRow
+                  agent={agent}
+                  project={props.places.find((p) => p.id === agent.project_id)}
+                  title={titleFor(agent)}
+                  onOpen={props.onAgent}
+                />
+              </li>
+            ))}
             {mine.map((task) => (
               <li key={task.id}>
                 <TaskCard
@@ -56,7 +75,7 @@ export function Overview(props: {
               </li>
             ))}
           </ul>
-          {props.tasks.value && mine.length === 0 && <p className="empty">{empty}</p>}
+          {props.tasks.value && count === 0 && <p className="empty">{empty}</p>}
         </section>
       ),
     }
@@ -72,7 +91,7 @@ export function Overview(props: {
         <div>
           <h2>{t.overview}</h2>
           {props.tasks.value && (
-            <p>{t.summary(props.projects.length, tasks.filter((task) => needOf(task)).length)}</p>
+            <p>{t.summary(props.projects.length, tasks.filter((task) => needOf(task)).length + props.asking.length)}</p>
           )}
         </div>
         {states.length > 0 && (

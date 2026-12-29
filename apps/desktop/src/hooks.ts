@@ -1,5 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
+const taken = new WeakSet<object>()
+/**
+ * Whether nobody has acted on this request yet. A part that failed and is drawn
+ * again gets its last request once more, and must not start the same work twice.
+ */
+export function isNew(request: object): boolean {
+  if (taken.has(request)) return false
+  taken.add(request)
+  return true
+}
+
 const REFRESH_MS = 1000
 /** Without the focus, only every third time. */
 const UNFOCUSED_STEPS = 3

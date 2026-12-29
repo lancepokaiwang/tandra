@@ -1,6 +1,7 @@
 import {
   memo,
   type ReactNode,
+  type SyntheticEvent,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -13,7 +14,7 @@ import { split } from '../attachments'
 import { canPersist, type Chats, type From, type Helper, isPersistent, type Item, isWorking, type Offer, PERSISTENT, START, titleOf } from '../chats'
 import { describeError, useTexts } from '../i18n'
 import { fromPlan, useAllSchedules } from '../schedules'
-import { groupSteps } from '../steps'
+import { beginOf, groupSteps } from '../steps'
 import { spoken, timerIn } from '../timers'
 import { Attachments } from './Attachments'
 import { AsideCard, Capacity, MadePicture, RestartDialog, ServerStatus, TodoBar } from './ChatExtras'
@@ -79,19 +80,26 @@ export function ChatView(props: {
   /** Whether the end is in sight, which then stays in sight. */
   const atEnd = useRef(true)
   const [away, setAway] = useState(false)
+  /** Where the list begins while the user reads, so that new messages take nothing away. */
+  const [begin, setBegin] = useState<number | null>(null)
   const pin = (end: boolean) => {
     atEnd.current = end
+    setBegin(end ? null : Math.max(0, items.length - count))
     setAway(!end)
   }
   /** Until when a scroll can come from the user. */
   const byUser = useRef(0)
   const helper = chat.helpers.find((one) => one.id === looksAt)
   const show = useCallback((next: string | null) => {
-    pin(true)
+    atEnd.current = true
+    setAway(false)
+    setBegin(null)
     setCount(STEP)
     setLooksAt(next)
   }, [])
   const items = helper ? helper.inside.items : chat.items
+  /** The steps that the user has opened. They stay open when they are put together. */
+  const [unfolded] = useState(() => new Set<string>())
   const list = useRef<HTMLDivElement>(null)
   const flow = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -174,10 +182,38 @@ export function ChatView(props: {
   const latest = useRef(restart)
   latest.current = restart
   const restartFrom = useCallback((item: Item) => void latest.current(item), [])
-  const hidden = Math.max(0, items.length - count)
+  const last = Math.max(0, items.length - count)
+  const cut = begin === null ? last : Math.min(begin, last)
+  const hidden = helper?.kind === 'task' ? cut : beginOf(items, chat.helpers, cut)
   const visible = items.slice(hidden)
   // The output of a task is one step, which is all there is to see.
   const parts = helper?.kind === 'task' ? visible : groupSteps(visible, chat.helpers)
+  /** The question that was answered from here, until it is gone. */
+  const replied = useRef<string>(undefined)
+  const reply = async (ask: string, answer: Answer) => {
+    if (list.current?.contains(document.activeElement)) replied.current = ask
+    const arrived = await chats.answer(id, ask, answer)
+    if (!arrived && replied.current === ask) {
+      replied.current = undefined
+      focusLost(ask)
+    }
+    return arrived
+  }
+  /** A button that is off or gone loses the focus, and the keys would do nothing. */
+  const focusLost = (ask?: string) => {
+    const now = document.activeElement as HTMLButtonElement | null
+    if (!props.visible || (now && now !== document.body && !now.disabled)) return
+    const all = [...(flow.current?.querySelectorAll<HTMLElement>('[data-ask]') ?? [])]
+    // The question as a whole, because a second Enter must not answer it.
+    const next = ask === undefined ? all[0] : all.find((one) => one.dataset.ask === ask)
+    if (next) next.focus()
+    else input.current?.focus({ preventScroll: true })
+  }
+  useEffect(() => {
+    if (replied.current === undefined || chat.asks.some((ask) => ask.id === replied.current)) return
+    replied.current = undefined
+    focusLost()
+  }, [chat.asks])
   const name = t.programs[tool]
   const schedules = useAllSchedules()
   const [scheduling, setScheduling] = useState(false)
@@ -223,7 +259,11 @@ export function ChatView(props: {
       >
         <div className="flow" ref={flow}>
           {hidden > 0 && (
-            <button className="earlier" onClick={() => setCount(count + STEP)}>
+            <button className="earlier" onClick={() => {
+              // The list can begin earlier than the count says.
+              setCount(items.length - hidden + STEP)
+              if (begin !== null) setBegin(Math.max(0, hidden - STEP))
+            }}>
               {t.showEarlier(hidden)}
             </button>
           )}
@@ -244,16 +284,17 @@ export function ChatView(props: {
               helper={chat.helpers.find((one) => one.tool === item.id && one !== helper)?.id}
               onLook={show}
               open={helper?.kind === 'task'}
+              unfolded={unfolded}
               onRestart={mayRestart && chat.anchors[item.id] ? restartFrom : undefined}
             />
-            return 'steps' in part ? <StepGroup key={part.id} steps={part.steps} draw={one} /> : one(part)
+            return 'steps' in part ? <StepGroup key={part.id} steps={part.steps} unfolded={unfolded} draw={one} /> : one(part)
           })}
           {chat.asks.map((ask) => (
             <Question
               key={ask.id}
               ask={ask}
               helper={chat.helpers.find((one) => one.id === ask.helper)}
-              onAnswer={(answer) => chats.answer(id, ask.id, answer)}
+              onAnswer={(answer) => reply(ask.id, answer)}
             />
           ))}
           {chat.plans.length > 0 && <MayPlan chats={chats} id={id} plans={chat.plans} name={name} />}
@@ -467,19 +508,24 @@ type MessageProps = {
   onLook: (helper: string) => void
   /** Shows all of a step at once. */
   open: boolean
+  unfolded: Set<string>
   /** Only for a message that can be taken back now. */
   onRestart?: (item: Item) => void
 }
 
 const Message = memo((props: MessageProps) => {
-  const { item, project } = props
+  const { item, project, unfolded } = props
   const t = useTexts()
+  const keep = (e: SyntheticEvent<HTMLDetailsElement>) => {
+    if (e.currentTarget.open) unfolded.add(item.id)
+    else unfolded.delete(item.id)
+  }
   // Drawing Markdown again for each piece must not hold up the typing.
   const text = useDeferredValue(item.kind === 'text' ? item.text.replace(REACHED, '') : '')
   if (item.kind === 'tool') {
     const { helper } = props
     const step = (
-      <details className={`step ${item.state}`} open={props.open}>
+      <details className={`step ${item.state}`} open={props.open || unfolded.has(item.id)} onToggle={keep}>
         <summary>
           <Icon name={item.state === 'failed' || item.state === 'stopped' ? 'close' : item.state === 'done' ? 'check' : 'code'} size={13} />
           <span className="name">{item.title}</span>
@@ -542,7 +588,7 @@ const Message = memo((props: MessageProps) => {
     )
   }
   return (
-    <details className="step">
+    <details className="step" open={unfolded.has(item.id)} onToggle={keep}>
       <summary>{t.thoughts}</summary>
       {page}
     </details>
@@ -550,9 +596,10 @@ const Message = memo((props: MessageProps) => {
 })
 
 /** What the agent does on the way. The user can look, but need not. */
-function StepGroup({ steps, draw }: { steps: Item[]; draw: (item: Item) => ReactNode }) {
+function StepGroup({ steps, unfolded, draw }: { steps: Item[]; unfolded: Set<string>; draw: (item: Item) => ReactNode }) {
   const t = useTexts()
-  const [open, setOpen] = useState(false)
+  // One of them was open before there were several.
+  const [open, setOpen] = useState(() => steps.some((step) => unfolded.has(step.id)))
   const tools = steps.filter((step) => step.kind === 'tool')
   const now = tools.findLast((step) => step.state === 'running')
   const failed = tools.filter((step) => step.state === 'failed').length
@@ -620,7 +667,7 @@ function Question(props: { ask: Ask; helper?: Helper; onAnswer: (answer: Answer)
     if (!several && next.length > 0) setOwn({ ...own, [id]: '' })
   }
   return (
-    <div className="ask" role="group" aria-label={t.askTitles[ask.title]}>
+    <div className="ask" role="group" aria-label={t.askTitles[ask.title]} data-ask={ask.id} tabIndex={-1}>
       <h4>{t.askTitles[ask.title]}</h4>
       {ask.helper && (
         <small>
@@ -649,6 +696,11 @@ function Question(props: { ask: Ask; helper?: Helper; onAnswer: (answer: Answer)
             placeholder={t.ownAnswer}
             value={own[id] ?? ''}
             onChange={(e) => write(id, e.target.value, several)}
+            onKeyDown={(e) => {
+              // Enter also ends the choice of a character.
+              if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.keyCode === 229) return
+              if (complete && !done) answer('allow', answers)
+            }}
           />
         </fieldset>
       ))}
