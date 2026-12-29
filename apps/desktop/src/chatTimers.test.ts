@@ -264,7 +264,35 @@ test('a scheduled message does not answer the question of the agent', async () =
     say(WORKS, says(`b${n}`, 'Tests still run.'), REST)
     expect(needsUser(state())).toBe(true)
   }
+  // The message for the user has the question, and not the last words.
+  expect(JSON.parse(chats.now())[0]).toMatchObject({ state: 'waiting', said: 'Shall I delete the old files?' })
   type('yes')
   say(WORKS, says('c', 'Done.'), REST)
   expect(needsUser(state())).toBe(false)
+})
+
+test('an answer in the middle of a scheduled turn counts, and a message that never arrives changes nothing', async () => {
+  const { chats, say, type, state, sent } = await opened()
+  const ask: ChatEvent = { type: 'text', id: 'a', role: 'agent', text: 'Shall I delete it?', append: false }
+  const remind = () => chats.remind('k', timerText({ id: 't', prompt: 'look again', rule: { kind: 'minutes', every: 5 } } as Schedule))
+  type('go')
+  say(WORKS, ask, REST)
+  remind()
+  say({ type: 'unsent' })
+  expect(needsUser(state())).toBe(true)
+  remind()
+  say(WORKS, { type: 'resting', until: null })
+  type('yes')
+  expect(await sent('chat_steer')).toHaveLength(1)
+  say({ type: 'text', id: 'b', role: 'agent', text: 'Deleted.', append: false }, REST)
+  expect(needsUser(state())).toBe(false)
+
+  type('go on')
+  say(WORKS, { ...ask, id: 'c' }, REST)
+  mockIPC(() => {
+    throw new Error('gone')
+  })
+  remind()
+  await new Promise((r) => setTimeout(r))
+  expect(needsUser(state())).toBe(true)
 })

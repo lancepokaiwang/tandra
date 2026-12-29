@@ -96,8 +96,8 @@ export type ChatState = {
   undelivered: string | null
   /** The last turn has ended with a question in the text. */
   asking: boolean
-  /** A question of an earlier turn is still open. Only the user answers it, and no scheduled message. */
-  owed: boolean
+  /** The words of an earlier turn with a question that is still open. Only the user answers it, and no scheduled message. */
+  owed: string | null
   /** What the user may want to write next, in the words of the tool. */
   suggested: string | null
   /** A turn of this window has ended well, and nothing has begun since. */
@@ -182,7 +182,7 @@ export const START: ChatState = {
   author: 'user',
   undelivered: null,
   asking: false,
-  owed: false,
+  owed: null,
   suggested: null,
   rested: false,
   stuck: false,
@@ -262,14 +262,19 @@ function lastWords(items: Item[]): string {
   return last?.kind === 'text' && last.role === 'agent' ? last.text : ''
 }
 
+/** The words with the question that the user still has to answer. A new one counts more than an old one. */
+function questionOf({ items, owed }: ChatState): string {
+  const words = lastWords(items)
+  return owed !== null && !asksInText(words) ? owed : words
+}
+
 /** What the user should hear of it. While it works that changes all the time, so there is nothing. */
 function saidBy(state: ChatState): string | undefined {
   const [ask] = state.asks
   if (!ask && state.busy) return
   // A command must stay as it is, because the user decides about it.
   if (ask) return cut(ask.questions[0]?.text || ask.detail) || undefined
-  const words = lastWords(state.items)
-  return (state.asking ? lastPart(words) : plain(words)) || undefined
+  return (state.asking ? lastPart(questionOf(state)) : plain(lastWords(state.items))) || undefined
 }
 
 /** Nothing if there is no list, or nothing is left of it. */
@@ -472,12 +477,13 @@ export function reduce(before: ChatState, events: ChatEvent[], cut = false): Cha
       case 'unsent':
         rest(false)
         takeBack()
+        state.asking = state.owed !== null
         break
       case 'idle':
         // What an earlier conversation has said was not said now.
         if (state.busy) {
           state.rested = !event.error && !state.stopped
-          state.asking = state.owed || (state.rested && asksInText(lastWords(items)))
+          state.asking = state.owed !== null || (state.rested && asksInText(lastWords(items)))
         }
         rest(!event.error && !state.stopped)
         state.error = state.failure = event.error ?? undefined
@@ -992,9 +998,11 @@ export class Chats {
     const { chat } = this.all.get(key)!
     const id = `${SENT}${++this.sent}`
     const item: Item = { kind: 'text', id, role: 'user', text: next.text }
+    const { owed } = state
     this.follow(key, next.text, id)
     this.change(key, (state) => ({
       ...state,
+      owed: isTimer(next) ? owed : null,
       author: isTimer(next) ? 'timer' : 'user',
       planning: state.planning || asksToSchedule(next.text),
       queue: state.queue.filter((one) => one !== next),
@@ -1002,7 +1010,7 @@ export class Chats {
     }))
     chat.steer(next.text).catch((error) => {
       if (!this.isOpen(key, chat)) return
-      this.change(key, (state) => withdraw({ ...state, items: [...state.items] }, id))
+      this.change(key, (state) => withdraw({ ...state, owed, items: [...state.items] }, id))
       this.report(key, error)
     })
     this.goOn(key)
@@ -1062,7 +1070,7 @@ export class Chats {
       author,
       undelivered: author === 'start' ? null : state.undelivered,
       asking: false,
-      owed: author === 'timer' && (state.asking || state.owed),
+      owed: author !== 'timer' ? null : state.asking ? questionOf(state) : state.owed,
       stuck: false,
       offer: author === 'timer' ? state.offer : null,
       hint: null,
@@ -1072,7 +1080,7 @@ export class Chats {
     }))
     entry.chat.send(text, author === 'user').catch((error) => {
       if (!this.isOpen(key, entry.chat)) return
-      this.change(key, (state) => withdraw({ ...state, items: [...state.items] }, id))
+      this.change(key, (state) => withdraw({ ...state, asking: state.owed !== null, items: [...state.items] }, id))
       this.fail(key, entry.chat, error)
     })
   }

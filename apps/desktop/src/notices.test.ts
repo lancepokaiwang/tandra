@@ -10,6 +10,11 @@ test.each([
   ['fails while the user is asked', chat('waiting'), chat('idle', 'failed'), ['failed']],
   ['fails while an older question is open', chat('busy'), chat('waiting', 'failed'), ['failed']],
   ['fails while it works', chat('busy'), chat('idle', 'failed'), ['failed']],
+  // Its helpers go on, and each look at them comes here again.
+  ['has failed, but its helpers work', chat('busy'), chat('busy', 'failed'), ['failed']],
+  ['has failed, and its helpers still work', chat('busy', 'failed'), chat('busy', 'failed'), []],
+  ['has failed, and its helpers have ended', chat('busy', 'failed'), chat('idle', 'failed'), []],
+  ['was stopped with an older question open', chat('busy'), chat('waiting', 'stopped'), []],
   ['has failed before', chat('waiting', 'failed'), chat('idle', 'failed'), []],
   ['was answered with a stop', chat('waiting'), chat('idle', 'stopped'), []],
   ['asks', chat('busy'), chat('waiting'), ['waiting']],

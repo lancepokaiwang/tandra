@@ -81,12 +81,13 @@ export function newsOf(before: Before, now: Before): News[] {
       const last = before.local[Number(project)]?.find((one) => one.chat === chat)
       const old = last?.state
       const what = { project_id: Number(project), tool, title, text: said, chat, session: id }
-      // Also if it was waiting for the user, or an older question still does.
-      if (end === 'failed' && (old === 'busy' || (old === 'waiting' && last?.end !== 'failed'))) {
-        news.push({ ...what, kind: 'failed' })
-      } else if (state === 'waiting' && old !== 'waiting') news.push({ ...what, kind: 'waiting' })
-      // The user knows what they have stopped.
-      else if (old === 'busy' && state === 'idle' && end !== 'stopped') news.push({ ...what, kind: 'done' })
+      // It can stay busy or waiting after that, so only the change itself is news.
+      const isNew = end !== last?.end
+      if (last && old !== 'idle' && end === 'failed' && isNew) news.push({ ...what, kind: 'failed' })
+      else if (state === 'waiting' && old !== 'waiting') {
+        // The user has stopped it just now, and knows the question that is still open.
+        if (!(end === 'stopped' && isNew)) news.push({ ...what, kind: 'waiting' })
+      } else if (old === 'busy' && state === 'idle' && end === undefined) news.push({ ...what, kind: 'done' })
     }
   }
   for (const agent of now.agents) {
