@@ -267,7 +267,8 @@ impl Store {
 
     /// The records that have every word of the query, newest first. `#12`
     /// means the task with this number and all that was written about it, and
-    /// `note:12` the note with this number.
+    /// `note:12` the note with this number. The same goes for `handoff:`,
+    /// `progress:` and `decision:`, and what is asked for so comes in full.
     pub fn search(&self, project_id: i64, query: &str, limit: usize) -> Result<Vec<Match>> {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         if words.is_empty() {
@@ -320,8 +321,8 @@ impl Store {
             .filter(|(kind, id, task, text, _)| {
                 let lower = text.to_lowercase();
                 words.iter().all(|word| {
-                    if let Some(note) = number_after(word, "note:") {
-                        return *kind == RecordKind::Note && *id == note;
+                    if let Some(one) = record_named(word) {
+                        return one == (*kind, *id);
                     }
                     if let Some(number) = number_after(word, "#") {
                         return *task == Some(number) || names(&lower, word);
@@ -335,6 +336,9 @@ impl Store {
         found.truncate(limit);
         let mut room = WHOLE_NOTES;
         for one in &mut found {
+            if words.iter().any(|word| record_named(word) == Some((one.kind, one.id))) {
+                continue;
+            }
             let size = one.text.chars().count();
             if one.kind == RecordKind::Note && size <= room {
                 room -= size;
@@ -348,6 +352,18 @@ impl Store {
 
 fn number_after(word: &str, start: &str) -> Option<i64> {
     word.strip_prefix(start)?.parse().ok()
+}
+
+/// The one record that a word like `handoff:12` means.
+fn record_named(word: &str) -> Option<(RecordKind, i64)> {
+    [
+        ("note:", RecordKind::Note),
+        ("handoff:", RecordKind::Handoff),
+        ("progress:", RecordKind::Progress),
+        ("decision:", RecordKind::Decision),
+    ]
+    .into_iter()
+    .find_map(|(start, kind)| Some((kind, number_after(word, start)?)))
 }
 
 /// Whether the text has the number, and not only a longer one that begins like it.

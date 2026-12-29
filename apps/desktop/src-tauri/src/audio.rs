@@ -45,8 +45,8 @@ pub fn output() -> Result<Option<AudioOutput>, String> {
 fn ask() -> windows::core::Result<AudioOutput> {
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Media::Audio::{
-        Headphones, Headset, IMMDeviceEnumerator, MMDeviceEnumerator, PKEY_AudioEndpoint_FormFactor,
-        eConsole, eRender,
+        Headphones, Headset, IMMDeviceEnumerator, MMDeviceEnumerator,
+        PKEY_AudioEndpoint_FormFactor, eConsole, eRender,
     };
     use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ};
 

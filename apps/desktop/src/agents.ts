@@ -90,7 +90,7 @@ const nameOf = (id: number, title: string) =>
 export const takeOver = (task: { id: number; title: string }, to: Subscription, language: string) =>
   `Take over ${nameOf(task.id, task.title)} of this project.
 
-1. Call get_project_context of the tandra MCP server with this folder as project_path, and read the status and the latest handoff of the task.
+1. Call get_project_context of the tandra MCP server with this folder as project_path, and get_task with task_id ${task.id}, and read the status and the latest handoff of the task. If there is no get_task, use list_tasks.
 2. If the task is waiting, or the handoff says that an answer from me is missing, check in the records and the project whether that is settled. If it is not settled, or you cannot tell, keep the task waiting (set it to waiting if it is not), do not reassign it, do not start the work, and ask me for what is missing. Go on with step 3 once I have answered.
 3. Otherwise set the task to in_progress and assign it to ${AGENTS[to]} with update_task.
 4. Go on with the next step. Ask me if something is not clear.
@@ -101,7 +101,7 @@ Answer in ${language}.`
 export const askReview = (run: Claimed, language: string) =>
   `Review the finished work on ${nameOf(run.task_id, run.title)} of this project. You dispatched it to ${run.from}. This is a review: do not go on with the work, and do not change any files.
 
-1. Call list_tasks of the tandra MCP server with this folder as project_path and include_done true, because the task is done. Read its description and its checklist, with what the work has to meet, and its latest handoff.
+1. Call get_task of the tandra MCP server with this folder as project_path and task_id ${run.task_id}. If there is no get_task, use list_tasks with include_done true, because the task is done. Read its description and its checklist, with what the work has to meet, and its latest handoff.
 2. Call get_project_context for the decisions of the project, which the work has to follow, too.
 3. Check the files themselves and run the tests that cover the work. Do not rely on what the handoff says.
 4. Call review_dispatch with dispatch_id ${run.id}, from "${run.to}" and accept true or false. If you return the work, write in note what has to change.

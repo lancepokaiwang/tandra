@@ -351,3 +351,104 @@ fn what_an_older_program_leaves_is_cleaned_up() {
         assert_eq!(conn.query_row(&sql, [], |r| r.get::<_, i64>(0)).unwrap(), 0, "{table}");
     }
 }
+
+#[test]
+fn the_details_of_a_task_have_its_latest_records_in_full() {
+    let f = fixture();
+    let id = f.task("a");
+    let long = "x".repeat(1000);
+    for n in 0..7 {
+        let new = NewHandoff {
+            task_id: id,
+            from: Agent::Codex,
+            to: None,
+            done: format!("{long}{n}"),
+            next: String::new(),
+            request: None,
+        };
+        f.store.add_handoff(f.project, new).unwrap();
+    }
+    f.progress(id, "half");
+    f.set(id, Status::Done).unwrap();
+    let all = f.store.task_details(f.project, id).unwrap();
+    let ends: Vec<_> = all.handoffs.iter().map(|h| h.done.trim_start_matches('x')).collect();
+    assert_eq!(ends, ["6", "5", "4", "3", "2"]);
+    assert!(all.handoffs.iter().all(|h| h.done.len() == 1001));
+    assert_eq!((all.earlier_handoffs.len(), all.progress.len()), (2, 1));
+    assert!(all.earlier_progress.is_empty());
+    // The others can be read by their ids.
+    let query = format!("handoff:{}", all.earlier_handoffs[1]);
+    let found = f.store.search(f.project, &query, 20).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].text.trim(), format!("{long}0"));
+    assert!(matches!(f.store.task_details(f.project, 999), Err(Error::NotFound(999))));
+}
+
+#[test]
+fn a_record_that_is_named_comes_in_full() {
+    let f = fixture();
+    let id = f.task("a");
+    let long = "y".repeat(5000);
+    let decision = f.store.add_decision(f.project, &long, "because").unwrap().id;
+    f.progress(id, &long);
+    for query in [format!("decision:{decision}"), "progress:1".into()] {
+        let found = f.store.search(f.project, &query, 20).unwrap();
+        assert_eq!(found.len(), 1, "{query}");
+        assert!(found[0].text.contains(&long), "{query}");
+    }
+    // By its words it is still cut.
+    assert!(f.store.search(f.project, "yyy", 20).unwrap().iter().all(|m| m.text.len() < 500));
+}
+
+#[test]
+fn an_agent_hears_that_somebody_already_works_on_a_task() {
+    let f = fixture();
+    let id = f.store.create_task(f.project, "a", "", Some(Agent::Codex)).unwrap().id;
+    let start = |assignee| {
+        let status = Some(Status::InProgress);
+        let patch = TaskPatch { status, assignee, ..Default::default() };
+        f.store.update_task_as_agent(f.project, id, patch, None).unwrap()
+    };
+    assert_eq!(start(None).warning, None);
+    // It names who had the task before this call.
+    let again = start(Some(Agent::ClaudeCode));
+    assert!(again.warning.unwrap().contains("assigned to codex, since 20"));
+    assert_eq!(again.task.status, Status::InProgress);
+    f.set(id, Status::Todo).unwrap();
+    assert_eq!(start(None).warning, None);
+}
+
+#[test]
+fn an_agent_replaces_only_the_words_that_it_has_read() {
+    let f = fixture();
+    let id = f.task("a");
+    let change = |description: Option<&str>, checklist: Option<&[&str]>, seen: Option<&str>| {
+        let patch = TaskPatch {
+            description: description.map(str::to_owned),
+            checklist: checklist.map(|all| all.iter().map(|s| (*s).to_owned()).collect()),
+            ..Default::default()
+        };
+        f.store.update_task_as_agent(f.project, id, patch, seen)
+    };
+    // Nothing is there yet that could be lost.
+    let first = change(Some("old"), Some(&["A"]), None).unwrap().task;
+    f.set(id, Status::InProgress).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    // The user adds an item.
+    let checklist = Some(vec!["A".into(), "B".into()]);
+    let now =
+        f.store.update_task(f.project, id, TaskPatch { checklist, ..Default::default() }).unwrap();
+
+    for refused in
+        [change(None, Some(&["A", "C"]), Some(&first.updated_at)), change(Some("new"), None, None)]
+    {
+        let text = refused.unwrap_err().to_string();
+        assert!(text.contains(&now.updated_at) && text.contains("old"), "{text}");
+        assert!(text.contains(r#"["A","B"]"#), "{text}");
+    }
+    // Adding takes nothing away, and neither do the same words.
+    let more = change(Some("old"), Some(&["A", "B", "C"]), None).unwrap().task;
+    assert_eq!(more.checklist.len(), 3);
+    let last = change(Some("new"), Some(&["C"]), Some(&more.updated_at)).unwrap().task;
+    assert_eq!((last.description.as_str(), last.checklist.len()), ("new", 1));
+}

@@ -176,6 +176,16 @@ impl Task {
     }
 }
 
+/// What an agent hears about a task that it has changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Updated {
+    #[serde(flatten)]
+    pub task: Task,
+    /// Another conversation may be working on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
 impl Store {
     pub fn create_task(
         &self,
@@ -308,6 +318,62 @@ impl Store {
         let task = patch_task(&tx, project_id, task_id, patch)?;
         tx.commit()?;
         Ok(task)
+    }
+
+    /// Like [`Store::update_task`], but the words of others are safe. An agent
+    /// replaces a description or a checklist only as it has read it, which
+    /// `seen` proves: the `updated_at` of the task. It also hears if the task
+    /// that it starts was in progress already. That is no error, because
+    /// nobody can say which conversation is asking.
+    pub fn update_task_as_agent(
+        &self,
+        project_id: i64,
+        task_id: i64,
+        patch: TaskPatch,
+        seen: Option<&str>,
+    ) -> Result<Updated> {
+        let tx = self.write_tx()?;
+        let old = find_task(&tx, project_id, task_id)?;
+        let items: Vec<&str> = old.checklist.iter().map(|item| item.text.as_str()).collect();
+        let replaces = |new: &Option<String>, old: &str| {
+            !old.trim().is_empty() && new.as_ref().is_some_and(|new| new != old)
+        };
+        let loses_items = patch.checklist.as_ref().is_some_and(|new| {
+            items.iter().any(|item| !new.iter().any(|text| text.trim() == *item))
+        });
+        if (replaces(&patch.description, &old.description) || loses_items)
+            && seen != Some(old.updated_at.as_str())
+        {
+            return Err(Error::Invalid(format!(
+                "nothing was changed: to replace the description or items of the checklist of \
+                 task {task_id}, give its `updated_at` as you have read it. Somebody may have \
+                 changed it since. Keep what is still right in it, and try again with \
+                 `updated_at` {}. The description is now:\n{}\nThe checklist is now:\n{}",
+                old.updated_at,
+                old.description,
+                serde_json::to_string(&items).unwrap_or_default()
+            )));
+        }
+        let starts = patch.status == Some(Status::InProgress);
+        let warning = if starts && old.status == Status::InProgress {
+            let since: Option<String> = tx.query_row(
+                "SELECT max(at) FROM task_events WHERE task_id = ?1 AND to_status = ?2",
+                params![task_id, Status::InProgress],
+                |r| r.get(0),
+            )?;
+            Some(format!(
+                "Task {task_id} was already in progress{}{}. If that was not you in this \
+                 conversation, and the user has not told you to take it over, stop and ask them \
+                 before you work on it.",
+                old.assignee.map(|a| format!(", assigned to {}", a.as_str())).unwrap_or_default(),
+                since.map(|at| format!(", since {at}")).unwrap_or_default(),
+            ))
+        } else {
+            None
+        };
+        let task = patch_task(&tx, project_id, task_id, patch)?;
+        tx.commit()?;
+        Ok(Updated { task, warning })
     }
 
     /// Deletes a task with its handoffs and dispatches. Refuses while an agent

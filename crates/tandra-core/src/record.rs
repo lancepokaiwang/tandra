@@ -12,6 +12,8 @@ use crate::{
 
 const CONTEXT_HANDOFFS: i64 = 5;
 const CONTEXT_DECISIONS: i64 = 10;
+/// So many handoffs, checkpoints and dispatches are in the details of a task.
+const DETAILS: usize = 5;
 
 #[derive(Debug, Clone)]
 pub struct NewHandoff {
@@ -66,6 +68,22 @@ pub struct TaskHistory {
     pub dispatches: Vec<Dispatch>,
     pub progress: Vec<Checkpoint>,
     pub pauses: Vec<Pause>,
+}
+
+/// One task with what was written about it last, all of it in full.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TaskDetails {
+    #[serde(flatten)]
+    pub task: Task,
+    /// Newest first.
+    pub handoffs: Vec<Handoff>,
+    /// Newest first.
+    pub progress: Vec<Checkpoint>,
+    /// Newest first: work and reviews.
+    pub dispatches: Vec<Dispatch>,
+    /// The ids of older ones, for the search.
+    pub earlier_handoffs: Vec<i64>,
+    pub earlier_progress: Vec<i64>,
 }
 
 /// What an agent needs to resume work. Every list is newest first.
@@ -159,6 +177,26 @@ impl Store {
             dispatches: self.dispatches_of(task_id)?,
             progress: self.progress_of(task_id)?,
             pauses: self.pauses_of(task_id)?,
+        })
+    }
+
+    pub fn task_details(&self, project_id: i64, task_id: i64) -> Result<TaskDetails> {
+        let task = find_task(&self.conn, project_id, task_id)?;
+        let TaskHistory { mut handoffs, mut progress, mut dispatches, .. } =
+            self.task_history(project_id, task_id)?;
+        handoffs.reverse();
+        progress.reverse();
+        dispatches.reverse();
+        dispatches.truncate(DETAILS);
+        let old_handoffs = handoffs.split_off(handoffs.len().min(DETAILS));
+        let old_progress = progress.split_off(progress.len().min(DETAILS));
+        Ok(TaskDetails {
+            task,
+            handoffs,
+            progress,
+            dispatches,
+            earlier_handoffs: old_handoffs.iter().map(|h| h.id).collect(),
+            earlier_progress: old_progress.iter().map(|p| p.id).collect(),
         })
     }
 

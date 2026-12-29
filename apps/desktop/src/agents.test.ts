@@ -78,7 +78,7 @@ test('a review is not a handover, and gives its result with the right names', ()
   expect(text).not.toContain('in_progress')
   expect(text).not.toContain('Tandra asks for the review')
   // The other calls leave out a task that is done.
-  expect(text).toMatch(/list_tasks .*include_done true/)
+  expect(text).toMatch(/get_task .*task_id 7\. .*list_tasks .*include_done true/)
   expect(text).toMatch(/get_project_context .*decisions/)
   expect(text).toContain('Do not change the status of the task, and do not write a handoff')
 })

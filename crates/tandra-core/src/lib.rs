@@ -20,6 +20,8 @@ pub use link::{DispatchLink, LinkParent};
 pub use memory::{Checkpoint, ContextNote, Match, NewCheckpoint, NewNote, Note, RecordKind};
 pub use path::normalize_path;
 pub use project::Project;
-pub use record::{Context, Decision, Handoff, NewHandoff, TaskHistory, TaskWithHandoff};
-pub use task::{Agent, CheckItem, NewTask, Pause, Status, Task, TaskEvent, TaskPatch};
+pub use record::{
+    Context, Decision, Handoff, NewHandoff, TaskDetails, TaskHistory, TaskWithHandoff,
+};
+pub use task::{Agent, CheckItem, NewTask, Pause, Status, Task, TaskEvent, TaskPatch, Updated};
 pub use work::Work;

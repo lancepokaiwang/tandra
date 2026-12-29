@@ -40,6 +40,14 @@ struct ListTasksParams {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
+struct GetTaskParams {
+    /// Absolute path of the folder you are working in, as on the user's
+    /// computer. A path inside a sandbox or virtual machine does not work.
+    project_path: String,
+    task_id: i64,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
 struct CreateTaskParams {
     /// Absolute path of the folder you are working in, as on the user's
     /// computer. A path inside a sandbox or virtual machine does not work.
@@ -75,6 +83,9 @@ struct UpdateTaskParams {
     after: Option<Vec<i64>>,
     /// Replaces the whole checklist. Items with the same text stay checked.
     checklist: Option<Vec<String>>,
+    /// The `updated_at` of the task as you have read it. Needed to replace a
+    /// description or to take items off a checklist.
+    updated_at: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -169,8 +180,9 @@ struct SearchRecordsParams {
     /// Absolute path of the folder you are working in, as on the user's
     /// computer. A path inside a sandbox or virtual machine does not work.
     project_path: String,
-    /// Words that all have to be in the record. `#12` means
-    /// task 12, and `note:5` gives all of note 5.
+    /// Words that all have to be in the record. `#12` means task 12.
+    /// `note:5`, `handoff:5`, `progress:5` or `decision:5` gives all of the
+    /// one with this id. Other long records are cut.
     query: String,
     /// Defaults to 20, at most 50.
     limit: Option<usize>,
@@ -241,13 +253,21 @@ impl Tandra {
     }
 
     #[tool(
-        description = "List the project's tasks, newest first, each with its latest handoff. Use this when get_project_context shows a task but not its handoff.",
+        description = "List the project's tasks, newest first, each with its latest handoff. For one task, use get_task instead.",
         annotations(read_only_hint = true)
     )]
     fn list_tasks(&self, Parameters(p): Parameters<ListTasksParams>) -> ToolResult {
         self.run(&p.project_path, |store, project| {
             store.list_tasks_with_handoff(project.id, p.include_done.unwrap_or(false))
         })
+    }
+
+    #[tool(
+        description = "Read one task, also a finished one, with its latest handoffs, progress and dispatches in full. Use this before you go on with a task or review it. Older ones are only named by their ids: search_records gives them with `handoff:` or `progress:` and the id.",
+        annotations(read_only_hint = true)
+    )]
+    fn get_task(&self, Parameters(p): Parameters<GetTaskParams>) -> ToolResult {
+        self.run(&p.project_path, |store, project| store.task_details(project.id, p.task_id))
     }
 
     #[tool(
@@ -268,7 +288,7 @@ impl Tandra {
     }
 
     #[tool(
-        description = "Change a task's title, description, status, assignee or place among the others. Set status to in_progress when you start a task and to done when it is finished. Fields you leave out stay unchanged."
+        description = "Change a task's title, description, status, assignee or place among the others. Set status to in_progress when you start a task and to done when it is finished. Fields you leave out stay unchanged. If the answer has a `warning`, follow it before you go on."
     )]
     fn update_task(&self, Parameters(p): Parameters<UpdateTaskParams>) -> ToolResult {
         let patch = TaskPatch {
@@ -282,7 +302,9 @@ impl Tandra {
             checklist: p.checklist,
             ..Default::default()
         };
-        self.run(&p.project_path, |store, project| store.update_task(project.id, p.task_id, patch))
+        self.run(&p.project_path, |store, project| {
+            store.update_task_as_agent(project.id, p.task_id, patch, p.updated_at.as_deref())
+        })
     }
 
     #[tool(

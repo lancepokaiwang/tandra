@@ -115,6 +115,7 @@ fn lists_its_tools() {
             "create_task",
             "dispatch_task",
             "get_project_context",
+            "get_task",
             "list_tasks",
             "pause_task",
             "resume_task",
@@ -518,7 +519,7 @@ fn says_which_tools_do_no_harm() {
     let tools = r["result"]["tools"].as_array().unwrap();
     let hints =
         |name: &str| tools.iter().find(|t| t["name"] == name).unwrap()["annotations"].clone();
-    for name in ["get_project_context", "list_tasks", "search_records"] {
+    for name in ["get_project_context", "get_task", "list_tasks", "search_records"] {
         assert_eq!(hints(name)["readOnlyHint"], true, "{name}");
     }
     let plan = hints("schedule_message");
@@ -573,4 +574,32 @@ fn work_can_be_saved_paused_and_found_again() {
     assert_eq!(changed["id"], note["id"]);
     s.ok("resume_task", json!({ "project_path": p, "task_id": id }));
     assert_eq!(s.ok("update_task", start)["status"], "in_progress");
+}
+
+#[test]
+fn one_task_can_be_read_and_changed_safely() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let p = PROJECT;
+    let task = s.ok(
+        "create_task",
+        json!({ "project_path": p, "title": "a", "description": "old", "assignee": "codex" }),
+    );
+    let id = &task["id"];
+    s.ok(
+        "add_handoff",
+        json!({ "project_path": p, "task_id": id, "from": "codex", "done": "d", "next": "n" }),
+    );
+    let start = json!({ "project_path": p, "task_id": id, "status": "in_progress" });
+    assert_eq!(s.ok("update_task", start.clone())["warning"], Value::Null);
+    let again = s.ok("update_task", start);
+    assert!(again["warning"].as_str().unwrap().contains("codex"), "{again}");
+
+    let mut words = json!({ "project_path": p, "task_id": id, "description": "new" });
+    let refused = s.call("update_task", words.clone());
+    assert_eq!(refused["result"]["isError"], true);
+    let read = s.ok("get_task", json!({ "project_path": p, "task_id": id }));
+    assert_eq!((&read["description"], &read["handoffs"][0]["next"]), (&json!("old"), &json!("n")));
+    words["updated_at"] = read["updated_at"].clone();
+    assert_eq!(s.ok("update_task", words)["description"], "new");
 }
