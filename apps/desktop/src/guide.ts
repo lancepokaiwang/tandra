@@ -92,7 +92,7 @@ const en: Topic[] = [
     parts: [
       { id: 'waiting', title: 'See who needs you', text: 'The list shows which AI works, which one has stopped and which one waits for you, also in VS Code and in the apps of the AIs.', go: { place: 'notices' } },
       { id: 'sound', title: 'Messages and sound', text: 'While Tandra is in the back, the system tells you when a chat needs you or is done. On Windows, a click on the message opens the chat. You can choose one of 20 sounds for each moment, or switch both off.', go: { settings: 'notices' } },
-      { id: 'quiet', title: 'Do not disturb', text: 'Choose under “Notifications” for how long no sound and no message should come. The bell becomes a moon and shows until when. The list goes on, so you miss nothing.', go: { place: 'notices' } },
+      { id: 'quiet', title: 'Do not disturb', text: 'Choose under “Notifications” for how long no sound and no message should come. A line at the top of every page says until when, and ends it with one click. The list goes on, so you miss nothing.', go: { place: 'notices' } },
       { id: 'usage', title: 'What is left of your subscriptions', text: 'The rings at the bottom of the sidebar show it for each AI. The numbers come from the official programs.', go: { place: 'overview' } },
       { id: 'bill', title: 'Statistics and bill', text: 'How many tasks were done, and what the tokens would cost at API prices. The bill is only for fun, and nothing is uploaded.', go: { place: 'report' } },
     ],
@@ -191,7 +191,7 @@ const zh: Topic[] = [
     parts: [
       { id: 'waiting', title: '看誰在等你', text: '列出哪個 AI 正在執行、哪個已停下、哪個在等你回覆，包含在 VS Code 和各家應用程式裡執行的。', go: { place: 'notices' } },
       { id: 'sound', title: '系統通知與提示音', text: 'Tandra 在背景時，對話需要你或已完成就會通知。在 Windows 上點通知會打開那個對話。每種時機有 20 個音效可選，兩者也都可以關閉。', go: { settings: 'notices' } },
-      { id: 'quiet', title: '請勿打擾', text: '在「通知」選擇要安靜多久，期間沒有提示音和系統通知。鈴鐺會變成月亮，並顯示到幾點。清單照常更新，不會漏掉。', go: { place: 'notices' } },
+      { id: 'quiet', title: '請勿打擾', text: '在「通知」選擇要安靜多久，期間沒有提示音和系統通知。每一頁上方都會寫明到幾點，按「恢復通知」就能提早結束。清單照常更新，不會漏掉。', go: { place: 'notices' } },
       { id: 'usage', title: '訂閱還剩多少', text: '左側欄下方的圓環是各家 AI 的用量，數字來自官方程式。', go: { place: 'overview' } },
       { id: 'bill', title: '統計與帳單', text: '看完成了多少任務，以及 token 如果按 API 單價計費要多少錢。帳單只是好玩，不會上傳任何資料。', go: { place: 'report' } },
     ],

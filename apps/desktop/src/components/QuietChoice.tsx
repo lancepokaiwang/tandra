@@ -10,6 +10,20 @@ export const quietEnd = (at: number, t: Texts) =>
 export const quietText = (quiet: number | 'always', t: Texts) =>
   quiet === 'always' ? t.quietOn : t.quietUntil(quietEnd(quiet, t))
 
+/** Stays in sight, so that nobody takes the silence for a fault. */
+export function QuietBar({ quiet, onEnd }: { quiet: Quiet; onEnd: () => void }) {
+  const t = useTexts()
+  if (quiet === null) return null
+  return (
+    <div className="quiet-bar" role="status">
+      <Icon name="moon" size={16} />
+      <strong>{quiet === 'always' ? t.quietNow : t.quietNowUntil(quietEnd(quiet, t))}</strong>
+      <span>{t.quietMeans}</span>
+      <button onClick={onEnd}>{t.quietBack}</button>
+    </div>
+  )
+}
+
 const UNITS = { minutes: 1, hours: 60 }
 
 /** For how long neither the sound nor the system says anything. */

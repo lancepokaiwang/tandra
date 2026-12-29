@@ -4118,6 +4118,29 @@ ol.steps-to {
   border: 1px solid var(--line);
   border-radius: calc(8 * var(--r));
 }
+.place.is-quiet,
+.place.is-quiet .until {
+  color: var(--amber);
+}
+.quiet-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: calc(4 * var(--u)) calc(10 * var(--u));
+  align-items: center;
+  margin: calc(10 * var(--u)) calc(10 * var(--u)) 0 0;
+  padding: calc(6 * var(--u)) calc(8 * var(--u)) calc(6 * var(--u)) calc(14 * var(--u));
+  color: var(--amber);
+  background: var(--amber-soft);
+  border-radius: calc(10 * var(--r));
+}
+.quiet-bar span {
+  flex: 1;
+  color: var(--text);
+}
+.settings .quiet-bar {
+  margin: 0 0 calc(10 * var(--u));
+}
 .place .until {
   color: var(--muted);
 }

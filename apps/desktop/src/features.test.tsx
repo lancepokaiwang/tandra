@@ -789,6 +789,23 @@ test('while it is quiet, news only comes into the list', async () => {
   localStorage.removeItem('tandra.settings')
 })
 
+test('every page and the settings say that it is quiet, and can end it', async () => {
+  localStorage.setItem('tandra.settings', JSON.stringify({ quiet: Date.now() + 3_600_000 }))
+  render(<App />)
+  const said = () => within(screen.getByRole('main')).queryByText(/^請勿打擾中，到 .+ 為止$/)
+  await waitFor(() => expect(said()).toBeTruthy())
+  await openProject('one')
+  expect(said()).toBeTruthy()
+  await click('設定')
+  const dialog = within(await screen.findByRole('dialog', { name: '設定' }))
+  expect(dialog.getByText(/^請勿打擾中，到 /)).toBeTruthy()
+  await userEvent.click(dialog.getByRole('button', { name: '恢復通知' }))
+  expect(dialog.queryByText(/^請勿打擾中/)).toBeNull()
+  expect(said()).toBeNull()
+  expect(JSON.parse(localStorage.getItem('tandra.settings')!).quiet).toBeNull()
+  localStorage.removeItem('tandra.settings')
+})
+
 test('it can be quiet for a time of the user, and ends by itself', async () => {
   render(<App />)
   await click('通知')

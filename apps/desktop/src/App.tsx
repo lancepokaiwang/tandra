@@ -20,6 +20,7 @@ import {
   restartToUpdate,
 } from './api'
 import { Broken } from './components/Broken'
+import { QuietBar } from './components/QuietChoice'
 import { ConfirmDialog, Dialog, type NewProject, NewProjectDialog } from './components/Dialogs'
 import { FirstSteps } from './components/FirstSteps'
 import { Guide, type HelpAt, type Wanted } from './components/Guide'
@@ -526,6 +527,7 @@ export function App() {
                   </Broken>
                 )}
                 <main>
+                  <QuietBar quiet={quiet} onEnd={() => changeSettings({ quiet: null })} />
                   {[listError, actionError].map(
                     (error, i) =>
                       error !== undefined && (

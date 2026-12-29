@@ -3,6 +3,8 @@ import { type AudioOutput, notify, type Project } from '../api'
 import type { SettingsPage } from '../guide'
 import { describeError, type Texts, useTexts } from '../i18n'
 import { useSlider } from '../hooks'
+import { useQuiet } from '../quiet'
+import { QuietBar } from './QuietChoice'
 import { chosenFor, currentOutput, kindOf, OUTPUT_KINDS, volumeFor, withKind } from '../output'
 import { type ChangeSettings, CORNERS, DENSITIES, FONT_SIZES, PALETTES, type Palette, type Settings, TEXT_SIZES } from '../settings'
 import { PLACES, TABS } from '../sidebar'
@@ -130,6 +132,7 @@ export function SettingsDialog(props: {
     }
   }, [])
   const volume = volumeFor(settings, output)
+  const quiet = useQuiet(settings.quiet)
   const pages = useRef<HTMLDivElement>(null)
   const slider = useSlider<HTMLElement>()
   const tabsShown = settings.tabs.filter((tab) => !tab.hidden).length
@@ -391,6 +394,7 @@ export function SettingsDialog(props: {
               <Records projects={props.projects} />
             </Section>
             <Section id="notices" now={current} title={titles.notices}>
+              <QuietBar quiet={quiet} onEnd={() => onChange({ quiet: null })} />
               <div className="setting">
                 <Icon name="bell" />
                 <span>

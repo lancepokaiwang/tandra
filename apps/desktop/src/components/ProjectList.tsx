@@ -285,7 +285,7 @@ export function ProjectList(props: {
           const { icon, title = names[id], end, ...button } = placeOf[id]
           return (
             <div key={id} {...drag.item(`place ${id}`)} onContextMenu={(e) => openMenu(e, placeItems(id))}>
-              <button className="place" title={title} {...button}>
+              <button className={id === 'notices' && props.quiet !== null ? 'place is-quiet' : 'place'} title={title} {...button}>
                 <span className="place-icon">
                   <Icon name={icon} />
                 </span>
