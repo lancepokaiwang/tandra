@@ -4055,6 +4055,37 @@ ol.steps-to {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
 }
+.quiet {
+  display: grid;
+  gap: calc(8 * var(--u));
+  justify-items: start;
+}
+.quiet h3 {
+  margin-bottom: 0;
+}
+.quiet p {
+  display: flex;
+  align-items: center;
+  gap: calc(6 * var(--u));
+}
+.quiet .choices {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(6 * var(--u));
+}
+.quiet button {
+  padding: calc(4 * var(--u)) calc(10 * var(--u));
+}
+.quiet input {
+  width: 72px;
+}
+.place .until {
+  color: var(--muted);
+}
+.rail .until {
+  display: none;
+}
 .notice-list {
   display: grid;
   gap: calc(6 * var(--u));

@@ -1,6 +1,7 @@
 // Without this, Windows opens a console next to the window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio;
 mod bundled;
 mod commands;
 mod dispatch;
@@ -77,6 +78,7 @@ fn main() {
             commands::account,
             commands::github_account,
             commands::notify,
+            commands::audio_output,
             commands::keep_picture,
             commands::add_project,
             commands::create_project,

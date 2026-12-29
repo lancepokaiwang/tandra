@@ -227,6 +227,11 @@ export const readGitHub = () => invoke<{ state: Account; name: string | null }>(
 export const notify = (title: string, body: string, onClick: () => void = () => {}) =>
   invoke<void>('notify', { title, body, clicked: new Channel<null>(onClick) })
 
+/** `headphones` is what the device says of itself, which can be wrong. */
+export type AudioOutput = { id: string; name: string; headphones: boolean }
+/** Where sounds come out now. Nothing if the system does not tell. */
+export const audioOutput = () => invoke<AudioOutput | null>('audio_output')
+
 export const chooseFolder = () => open({ directory: true })
 
 /** Files to send with a message. Gives none if the user changes their mind. */

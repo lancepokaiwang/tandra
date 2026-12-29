@@ -3,9 +3,11 @@ import type { Now } from '../agents'
 import type { Project } from '../api'
 import { type Texts, timeAgo, useTexts } from '../i18n'
 import type { News, Notice } from '../notices'
+import type { Quiet } from '../quiet'
 import { AgentsPanel } from './Agents'
 import { Empty } from './Empty'
 import { Icon } from './Icon'
+import { QuietChoice } from './QuietChoice'
 
 /** Buttons with this open and close the center themselves. */
 export const OPENS_NOTICES = { 'data-notices': '', 'aria-haspopup': 'dialog' } as const
@@ -22,6 +24,9 @@ export function Notices(props: {
   projects: Project[]
   refresh: number
   notices: Notice[]
+  /** Until when it is quiet. */
+  quiet: Quiet
+  onQuiet: (quiet: Quiet) => void
   onAgent: (agent: Now) => void
   onNotice: (notice: Notice) => void
   onClear: () => void
@@ -59,6 +64,7 @@ export function Notices(props: {
           <Icon name="close" />
         </button>
       </header>
+      <QuietChoice quiet={props.quiet} onChange={props.onQuiet} />
       <AgentsPanel agents={props.agents} projects={props.projects} refresh={props.refresh} onOpen={props.onAgent} />
       <section aria-label={t.notices}>
         <h3>

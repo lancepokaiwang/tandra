@@ -4,6 +4,7 @@ import type { Project } from '../api'
 import { useSlider } from '../hooks'
 import { type Texts, useTexts } from '../i18n'
 import { marks } from '../names'
+import type { Quiet } from '../quiet'
 import {
   change,
   dissolve,
@@ -27,6 +28,7 @@ import { OPENS_NOTICES } from './Notices'
 import { ProjectAvatar } from './ProjectIcons'
 import { useProjectActions } from './ProjectActions'
 import { QUICK_KEYS } from './QuickOpen'
+import { quietEnd, quietText } from './QuietChoice'
 import { type Usage, UsageRings } from './Usage'
 import { useDrag } from './useDrag'
 
@@ -75,6 +77,8 @@ export function ProjectList(props: {
   /** What the user has not seen yet. */
   unseen: number
   onNotices: () => void
+  /** Until when it is quiet. */
+  quiet: Quiet
   onQuickOpen: () => void
   onSettings: () => void
   /** The version that waits to be installed. */
@@ -189,7 +193,18 @@ export function ProjectList(props: {
       ...(props.general && current(props.general.id)),
       end: generalState && <AgentState state={generalState} />,
     },
-    notices: { icon: 'bell', ...OPENS_NOTICES, onClick: props.onNotices, end: badge(props.unseen) },
+    notices: {
+      icon: props.quiet === null ? 'bell' : 'moon',
+      ...(props.quiet !== null && { title: quietText(props.quiet, t) }),
+      ...OPENS_NOTICES,
+      onClick: props.onNotices,
+      end: (
+        <>
+          {typeof props.quiet === 'number' && <small className="until">{quietEnd(props.quiet, t)}</small>}
+          {badge(props.unseen)}
+        </>
+      ),
+    },
     search: {
       icon: 'search',
       title: `${t.quickOpen} (${QUICK_KEYS})`,

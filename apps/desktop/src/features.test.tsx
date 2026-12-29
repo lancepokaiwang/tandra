@@ -55,7 +55,7 @@ beforeEach(() => {
   }
   for (const c of ['send', 'prepare', 'set', 'answer', 'interrupt', 'close']) answers[`chat_${c}`] = nothing
   for (const c of ['resize', 'write', 'close']) answers[`terminal_${c}`] = nothing
-  for (const c of ['notify', 'update_auto', 'project_pulls', 'dispatch_claim', 'save_file', 'open_outside', 'project_open_in']) {
+  for (const c of ['notify', 'update_auto', 'project_pulls', 'dispatch_claim', 'save_file', 'open_outside', 'project_open_in', 'audio_output']) {
     answers[c] = nothing
   }
   answers['plugin:clipboard-manager|write_text'] = nothing
@@ -702,8 +702,9 @@ test('the sounds have a volume, and can be heard at once', async () => {
   localStorage.setItem('tandra.settings', JSON.stringify({ volume: 'loud', sounds: { waiting: 'ding', done: 'coin', failed: 7 } }))
   render(<App />)
   await click('設定')
-  const volume = await screen.findByRole<HTMLInputElement>('slider', { name: '音量' })
+  const volume = await screen.findByRole<HTMLInputElement>('slider', { name: '喇叭音量' })
   expect(volume.value).toBe('70')
+  expect(screen.getByRole<HTMLInputElement>('slider', { name: '耳機音量' }).value).toBe('70')
   await click('試聽「等你處理」')
   const waiting = peaks.splice(0)
   const list = (name: string) => screen.getByRole<HTMLSelectElement>('combobox', { name })
@@ -726,4 +727,82 @@ test('the sounds have a volume, and can be heard at once', async () => {
   expect(peaks).toEqual([])
   localStorage.removeItem('tandra.settings')
   vi.unstubAllGlobals()
+})
+
+test('headphones have a volume of their own, and the user can say what a device is', async () => {
+  localStorage.setItem('tandra.settings', JSON.stringify({ volume: 80 }))
+  let output: unknown = { id: 'dac', name: 'USB DAC', headphones: false }
+  answers.audio_output = () => output
+  render(<App />)
+  await click('設定')
+  expect(await screen.findByText('USB DAC')).toBeTruthy()
+  const saved = () => JSON.parse(localStorage.getItem('tandra.settings')!)
+  const ears = screen.getByRole<HTMLInputElement>('slider', { name: '耳機音量' })
+  expect(ears.value).toBe('80')
+  fireEvent.change(ears, { target: { value: '25' } })
+  expect(saved()).toMatchObject({ volume: 80, headphoneVolume: 25 })
+  const kind = screen.getByRole<HTMLSelectElement>('combobox', { name: '輸出裝置' })
+  expect([...kind.options].map((o) => o.text)).toEqual(['自動（喇叭）', '喇叭', '耳機'])
+  await userEvent.selectOptions(kind, '耳機')
+  expect(saved().outputs).toEqual({ dac: 'headphones' })
+  expect(ears.closest('.setting')!.textContent).toContain('目前使用')
+  // Another device is what it says.
+  output = { id: 'tv', name: 'TV', headphones: false }
+  await screen.findByText('TV', {}, { timeout: 4000 })
+  expect(ears.closest('.setting')!.textContent).not.toContain('目前使用')
+  localStorage.removeItem('tandra.settings')
+})
+
+test('while it is quiet, news only comes into the list', async () => {
+  localStorage.removeItem('tandra.notices')
+  await newChat()
+  await click('通知')
+  await click('30 分鐘')
+  const at = JSON.parse(localStorage.getItem('tandra.settings')!).quiet as number
+  expect(at - Date.now()).toBeGreaterThan(29 * 60_000)
+  expect(screen.getByText(/^請勿打擾到 /)).toBeTruthy()
+  await userEvent.keyboard('{Escape}')
+  expect(sidebar().getByRole('button', { name: /^通知/ }).title).toMatch(/^請勿打擾到 /)
+
+  const answer = async () => {
+    await openProject('one')
+    await userEvent.type(await composer(), 'go{Enter}')
+    say({ type: 'working' })
+    await openProject('two')
+    say(IDLE)
+  }
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+  await answer()
+  await waitFor(() => expect(sidebar().getByRole('button', { name: /^通知/ }).textContent).toContain('1'))
+  await new Promise((r) => setTimeout(r, 30))
+  expect(sent('notify')).toEqual([])
+  // Each sound asks first where it comes out.
+  expect(sent('audio_output')).toEqual([])
+
+  await userEvent.click(sidebar().getByRole('button', { name: /^通知/ }))
+  await click('結束請勿打擾')
+  await userEvent.keyboard('{Escape}')
+  await answer()
+  await waitFor(() => expect(sent('notify')).toHaveLength(1))
+  expect(sent('audio_output')).toHaveLength(1)
+  focus.mockRestore()
+  localStorage.removeItem('tandra.settings')
+})
+
+test('it can be quiet for a time of the user, and ends by itself', async () => {
+  render(<App />)
+  await click('通知')
+  await userEvent.selectOptions(await screen.findByRole('combobox', { name: '單位' }), '分鐘')
+  const own = screen.getByRole('spinbutton', { name: '自訂時間' })
+  await userEvent.clear(own)
+  await userEvent.type(own, '5{Enter}')
+  const saved = JSON.parse(localStorage.getItem('tandra.settings')!)
+  expect(Math.round((saved.quiet - Date.now()) / 60_000)).toBe(5)
+  // Another start, and the end comes soon.
+  localStorage.setItem('tandra.settings', JSON.stringify({ ...saved, quiet: Date.now() + 200 }))
+  fireEvent.focus(window)
+  await waitFor(() => expect(screen.getByText(/不播放提示音/)).toBeTruthy())
+  await click('直到我關閉')
+  expect(screen.getByText('請勿打擾已開啟')).toBeTruthy()
+  localStorage.removeItem('tandra.settings')
 })

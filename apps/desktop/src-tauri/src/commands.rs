@@ -526,6 +526,12 @@ pub async fn github_account(handle: AppHandle) -> Result<GitHubAccount> {
     in_background(move || Ok(tandra_workspace::github_account(&folder))).await
 }
 
+/// Where sounds come out now. Nothing if the system does not tell.
+#[tauri::command(async)]
+pub fn audio_output() -> Result<Option<crate::audio::AudioOutput>> {
+    crate::audio::output().map_err(|detail| CommandError { code: "audio", detail })
+}
+
 /// Shows a message of the system, and lets the window ask for attention until
 /// it gets the focus. A click brings the window to the front, and `clicked`
 /// tells the page. Only Windows reports clicks.

@@ -48,6 +48,8 @@ import { describeError, detectLanguage, texts, TextsContext } from './i18n'
 import { MOST, needKey, type News, newsOf, type Notice, readNotices, saveNotices, taskNews } from './notices'
 import { type Schedule, SchedulesProvider, useSchedules } from './schedules'
 import { needOf } from './tasks'
+import { currentOutput, volumeFor } from './output'
+import { isQuiet, useQuiet } from './quiet'
 import { SettingsContext, useSettingsStore } from './settings'
 import { arrange, type Entry } from './sidebar'
 import { chime } from './sound'
@@ -78,6 +80,7 @@ const NONE: Project[] = []
 export function App() {
   const [settings, changeSettings] = useSettingsStore()
   const [settingsOpen, setSettingsOpen] = useState<{ page?: SettingsPage }>()
+  const quiet = useQuiet(settings.quiet)
   const updates = useUpdates(settings.autoUpdate)
   const [projects, setProjects] = useState<Project[]>()
   const [selected, setSelected] = useState<Place>(readPlace)
@@ -174,10 +177,14 @@ export function App() {
     const fresh = news.map(({ text: _, ...one }): Notice => ({ ...one, id: ++lastNotice.current, at, read: sees(one) }))
     setNotices((all) => [...fresh.toReversed(), ...all].slice(0, MOST))
     const unseen = news.filter((_, i) => !fresh[i]!.read)
-    if (unseen.length === 0) return
+    // They are in the list, and nothing else happens.
+    if (unseen.length === 0 || isQuiet(settings.quiet)) return
     // One sound for all, and the one that needs the user counts most.
     const first = unseen.find((one) => LOOKS[one.kind] === 'waiting') ?? unseen[0]!
-    if (settings.sound) chime(settings.sounds[LOOKS[first.kind]], settings.volume)
+    if (settings.sound) {
+      const sound = settings.sounds[LOOKS[first.kind]]
+      currentOutput().then((output) => chime(sound, volumeFor(settings, output)))
+    }
     if (!settings.notify || document.hasFocus()) return
     for (const one of unseen) {
       const name = projects?.find((p) => p.id === one.project_id)?.name
@@ -455,6 +462,7 @@ export function App() {
                   onAddExisting={add}
                   onCreate={() => setCreating(true)}
                   unseen={unseen}
+                  quiet={quiet}
                   onNotices={() => showNotices(!noticesOpen)}
                   onQuickOpen={() => setQuick(true)}
                   onSettings={() => setSettingsOpen({})}
@@ -469,6 +477,8 @@ export function App() {
                     projects={projects ?? []}
                     refresh={refresh}
                     notices={notices}
+                    quiet={quiet}
+                    onQuiet={(quiet) => changeSettings({ quiet })}
                     onAgent={(agent) => {
                       showNotices(false)
                       openTarget(agent.project_id, { agent })

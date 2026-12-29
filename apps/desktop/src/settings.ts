@@ -3,6 +3,8 @@ import { setWindowTheme, type Subscription } from './api'
 import type { Chosen } from './chats'
 import { fitAccent, isColor } from './colors'
 import type { Language } from './i18n'
+import { OUTPUT_KINDS, type OutputKind } from './output'
+import { type Quiet, readQuiet } from './quiet'
 import { type Entry, PLACES, type PlaceSetting, readShown, readTree, TABS, type TabSetting } from './sidebar'
 import { DEFAULT_SOUNDS, type SoundId, type SoundKind, soundsOf, VOLUME } from './sound'
 
@@ -54,8 +56,13 @@ export type Settings = {
   /** Whether the system shows a message when a chat needs the user or is done. */
   notify: boolean
   sound: boolean
-  /** From 0 to 100. */
+  /** From 0 to 100. For speakers, and in earlier versions for everything. */
   volume: number
+  headphoneVolume: number
+  /** What the user says that a device is, by its id. The newest is last. */
+  outputs: Record<string, OutputKind>
+  /** Until when neither the sound nor the system says anything. */
+  quiet: Quiet
   /** What is played at each moment. */
   sounds: Record<SoundKind, SoundId>
   /** The program that opened a project last. */
@@ -121,6 +128,9 @@ const DEFAULTS: Settings = {
   notify: true,
   sound: true,
   volume: VOLUME,
+  headphoneVolume: VOLUME,
+  outputs: {},
+  quiet: null,
   sounds: DEFAULT_SOUNDS,
   opener: 'vscode',
   places: readShown(PLACES, undefined),
@@ -203,6 +213,9 @@ function read(): Settings {
   }
   const choose = <T>(value: unknown, allowed: readonly T[], fallback: T) =>
     allowed.includes(value as T) ? (value as T) : fallback
+  const loudness = (value: unknown, fallback: number) =>
+    typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(value, 100)) : fallback
+  const volume = loudness(saved.volume, DEFAULTS.volume)
   const sounds = saved.sounds as Record<string, unknown> | null | undefined
   return {
     language: choose(saved.language, ['system', 'zh-TW', 'en'], DEFAULTS.language),
@@ -232,10 +245,13 @@ function read(): Settings {
     knowsTour: choose(saved.knowsTour, [true, false], DEFAULTS.knowsTour),
     notify: choose(saved.notify, [true, false], DEFAULTS.notify),
     sound: choose(saved.sound, [true, false], DEFAULTS.sound),
-    volume:
-      typeof saved.volume === 'number' && Number.isFinite(saved.volume)
-        ? Math.max(0, Math.min(saved.volume, 100))
-        : DEFAULTS.volume,
+    volume,
+    // Until the user changes it, it is as loud as before there were two.
+    headphoneVolume: loudness(saved.headphoneVolume, volume),
+    outputs: Object.fromEntries(
+      Object.entries(readAll<OutputKind>(saved.outputs, 'string')).filter(([, kind]) => OUTPUT_KINDS.includes(kind)),
+    ),
+    quiet: readQuiet(saved.quiet),
     sounds: {
       waiting: choose(sounds?.waiting, soundsOf('waiting'), DEFAULTS.sounds.waiting),
       done: choose(sounds?.done, soundsOf('done'), DEFAULTS.sounds.done),

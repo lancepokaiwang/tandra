@@ -1,8 +1,9 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { notify, type Project } from '../api'
+import { type AudioOutput, notify, type Project } from '../api'
 import type { SettingsPage } from '../guide'
 import { describeError, type Texts, useTexts } from '../i18n'
 import { useSlider } from '../hooks'
+import { chosenFor, currentOutput, kindOf, OUTPUT_KINDS, volumeFor, withKind } from '../output'
 import { type ChangeSettings, CORNERS, DENSITIES, FONT_SIZES, PALETTES, type Palette, type Settings, TEXT_SIZES } from '../settings'
 import { PLACES, TABS } from '../sidebar'
 import { chime, SOUND_KINDS, type SoundId, soundsOf } from '../sound'
@@ -49,6 +50,7 @@ export const pageNames = (t: Texts): Record<Page, string> => ({
   updates: t.updatesSection,
 })
 
+const OUTPUT_MS = 2000
 /** A click scrolls for so long. */
 const GLIDE_MS = 1000
 
@@ -115,6 +117,19 @@ export function SettingsDialog(props: {
   const close = () => dialog.current?.close()
   useEffect(() => dialog.current?.showModal(), [])
   const [problem, setProblem] = useState<unknown>()
+  /** Where sounds come out. The user can plug something in while this is open. */
+  const [output, setOutput] = useState<AudioOutput | null>(null)
+  useEffect(() => {
+    let on = true
+    const look = () => currentOutput().then((now) => on && setOutput(now))
+    look()
+    const timer = setInterval(look, OUTPUT_MS)
+    return () => {
+      on = false
+      clearInterval(timer)
+    }
+  }, [])
+  const volume = volumeFor(settings, output)
   const pages = useRef<HTMLDivElement>(null)
   const slider = useSlider<HTMLElement>()
   const tabsShown = settings.tabs.filter((tab) => !tab.hidden).length
@@ -416,7 +431,7 @@ export function SettingsDialog(props: {
                       onChange={(e) => {
                         const id = e.target.value as SoundId
                         onChange((now) => ({ sounds: { ...now.sounds, [kind]: id } }))
-                        chime(id, settings.volume)
+                        chime(id, volume)
                       }}
                     >
                       {soundsOf(kind).map((id, i) => (
@@ -429,7 +444,7 @@ export function SettingsDialog(props: {
                       aria-label={t.hear(t.sounds[kind])}
                       title={t.hear(t.sounds[kind])}
                       disabled={!settings.sound}
-                      onClick={() => chime(settings.sounds[kind], settings.volume)}
+                      onClick={() => chime(settings.sounds[kind], volume)}
                     >
                       <Icon name="sound" size={12} />
                       {t.hearShort}
@@ -437,26 +452,60 @@ export function SettingsDialog(props: {
                   </span>
                 </div>
               ))}
+              {OUTPUT_KINDS.map((kind) => {
+                const key = kind === 'headphones' ? 'headphoneVolume' : 'volume'
+                const hear = () => chime(settings.sounds.done, settings[key])
+                return (
+                  <div key={kind} className="setting">
+                    <Icon name={kind === 'headphones' ? 'headphones' : 'sound'} />
+                    <span>
+                      <label htmlFor={`volume-${kind}`}>{t.volumes[kind]}</label>
+                      {kind === kindOf(output, settings.outputs) && <small>{t.volumeNow}</small>}
+                    </span>
+                    <span className="volume">
+                      <input
+                        id={`volume-${kind}`}
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={5}
+                        value={settings[key]}
+                        disabled={!settings.sound}
+                        onChange={(e) => onChange({ [key]: Number(e.target.value) })}
+                        onPointerUp={hear}
+                        onKeyUp={(e) => e.key !== 'Tab' && hear()}
+                      />
+                    </span>
+                  </div>
+                )
+              })}
               <div className="setting">
-                <Icon name="sound" />
-                <label htmlFor="volume">{t.volume}</label>
-                <span className="volume">
-                  <input
-                    id="volume"
-                    type="range"
-                    min={0}
-                    max={100}
-                    step={5}
-                    value={settings.volume}
-                    disabled={!settings.sound}
-                    onChange={(e) => onChange({ volume: Number(e.target.value) })}
-                  />
+                <Icon name="plug" />
+                <span>
+                  <label htmlFor="output">{t.output}</label>
+                  <small>{output?.name ?? t.outputUnknown}</small>
                 </span>
+                <select
+                  id="output"
+                  value={chosenFor(output, settings.outputs) ?? (output ? '' : 'speakers')}
+                  disabled={!settings.sound}
+                  onChange={(e) => {
+                    const kind = OUTPUT_KINDS.find((one) => one === e.target.value)
+                    onChange((now) => ({ outputs: withKind(now.outputs, output, kind) }))
+                  }}
+                >
+                  {output && <option value="">{t.outputAuto(t.outputKinds[kindOf(output, {})])}</option>}
+                  {OUTPUT_KINDS.map((kind) => (
+                    <option key={kind} value={kind}>
+                      {t.outputKinds[kind]}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div>
                 <button
                   onClick={() => {
-                    if (settings.sound) chime(settings.sounds.waiting, settings.volume)
+                    if (settings.sound) chime(settings.sounds.waiting, volume)
                     if (settings.notify) notify('Tandra', t.noticeExample).then(() => setProblem(undefined), setProblem)
                   }}
                 >
