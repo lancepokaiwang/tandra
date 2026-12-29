@@ -7,7 +7,7 @@ import { IconDesigner, LivingIcon } from './IconDesigner'
 type Close = () => void
 
 /** One that asks for something does not close by a click next to it, which could lose what was written. */
-export function Dialog(props: { title: string; form?: boolean; /** It cannot be closed now. */ busy?: boolean; onClose: Close; children: (close: Close) => ReactNode }) {
+export function Dialog(props: { title: string; form?: boolean; /** Shows only its content, which has a look of its own. */ look?: string; /** It cannot be closed now. */ busy?: boolean; onClose: Close; children: (close: Close) => ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const id = useId()
   // The browser gives the focus back only when the dialog itself closes.
@@ -16,16 +16,21 @@ export function Dialog(props: { title: string; form?: boolean; /** It cannot be 
   return (
     <dialog
       ref={dialog}
-      className={props.form ? 'settings confirm asking' : 'settings confirm'}
-      aria-labelledby={id}
+      className={props.look ? `settings ${props.look}` : props.form ? 'settings confirm asking' : 'settings confirm'}
+      aria-labelledby={props.look ? undefined : id}
+      aria-label={props.look ? props.title : undefined}
       onClose={props.onClose}
       onCancel={(e) => props.busy && e.preventDefault()}
       onClick={(e) => !props.form && !props.busy && e.target === e.currentTarget && close()}
     >
-      <div className="settings-body">
-        <h2 id={id}>{props.title}</h2>
-        {props.children(close)}
-      </div>
+      {props.look ? (
+        props.children(close)
+      ) : (
+        <div className="settings-body">
+          <h2 id={id}>{props.title}</h2>
+          {props.children(close)}
+        </div>
+      )}
     </dialog>
   )
 }

@@ -231,7 +231,7 @@ export function QuickOpen(props: {
     list.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' })
   }, [at])
   return (
-    <Dialog title={t.quickOpen} onClose={props.onClose}>
+    <Dialog title={t.quickOpen} look="spotlight" onClose={props.onClose}>
       {(close) => {
         const pick = (item: Item | undefined) => {
           if (!item) return
@@ -241,6 +241,8 @@ export function QuickOpen(props: {
         }
         return (
           <div className="quick-open">
+            <div className="field-line">
+            <Icon name="search" size={22} />
             <input
               autoFocus
               role="combobox"
@@ -264,6 +266,7 @@ export function QuickOpen(props: {
                 e.preventDefault()
               }}
             />
+            </div>
             <ul id={id} role="listbox" aria-label={t.quickOpen} ref={list}>
               {shown.map((item, i) => (
                 <Fragment key={item.key}>
@@ -273,7 +276,7 @@ export function QuickOpen(props: {
                     </li>
                   )}
                   <li id={`${id}-${i}`} role="option" aria-selected={i === at} onClick={() => pick(item)}>
-                    <Icon name={item.icon} size={15} />
+                    <Icon name={item.icon} size={18} />
                     <span className="name">{item.label}</span>
                     {item.where && <small>{item.where}</small>}
                   </li>
@@ -281,6 +284,13 @@ export function QuickOpen(props: {
               ))}
             </ul>
             {shown.length === 0 && <p className="empty">{found.value && unread === 0 ? t.nothingFound : t.searching}</p>}
+            <footer aria-hidden="true">
+              {t.quickOpenKeys.map(([key, does]) => (
+                <span key={key}>
+                  <kbd>{key}</kbd> {does}
+                </span>
+              ))}
+            </footer>
           </div>
         )
       }}

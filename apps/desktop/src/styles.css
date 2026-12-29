@@ -2674,6 +2674,8 @@ ol.steps-to {
 }
 .settings-body {
   display: grid;
+  /* A long line must not make the content wider than the dialog. */
+  grid-template-columns: minmax(0, 1fr);
   gap: calc(18 * var(--u));
   padding: calc(18 * var(--u)) calc(20 * var(--u)) calc(22 * var(--u));
 }
@@ -5157,7 +5159,7 @@ progress::-webkit-progress-value {
   padding: 2px 0;
   background: var(--panel);
 }
-:is(.filter, .quick-open) input {
+.filter input {
   color: var(--text);
   background: var(--raised);
   border: 1px solid var(--line);
@@ -5245,29 +5247,79 @@ progress::-webkit-progress-value {
   width: auto;
 }
 
-/* Quick open */
+/* Quick open: one large field near the top, and what it finds below it */
+.settings.spotlight {
+  width: min(720px, calc(100vw - 32px));
+  max-height: none;
+  margin-top: 14vh;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--panel) 86%, transparent);
+  border-color: var(--line-strong);
+  border-radius: calc(18 * var(--r));
+  backdrop-filter: blur(28px) saturate(1.5);
+}
+.spotlight::backdrop {
+  background: light-dark(#1d28241f, #0006);
+}
+.quick-open {
+  display: flex;
+  flex-direction: column;
+  /* The height follows what is found, and the field stays where it is. */
+  max-height: 72vh;
+}
+.quick-open .field-line {
+  display: flex;
+  flex: none;
+  gap: calc(12 * var(--u));
+  align-items: center;
+  padding: calc(16 * var(--u)) calc(20 * var(--u));
+  color: var(--muted);
+}
+.quick-open .field-line .icon {
+  flex: none;
+}
 .quick-open input {
-  width: 100%;
-  padding: calc(9 * var(--u)) calc(12 * var(--u));
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  font-size: calc(21 * var(--f));
+  color: var(--text);
+  text-overflow: ellipsis;
+  background: none;
+  border: 0;
+  /* It always has the focus, and the caret shows it. */
+  outline: none;
+}
+.quick-open input::placeholder {
+  color: var(--muted);
 }
 .quick-open ul {
-  height: 46vh;
-  margin: calc(10 * var(--u)) 0 0;
-  padding: 0;
+  flex: 0 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: calc(6 * var(--u)) calc(8 * var(--u));
   overflow-y: auto;
   list-style: none;
+  border-top: 1px solid var(--line);
+}
+.quick-open ul:empty {
+  display: none;
 }
 .quick-open li {
   display: flex;
-  gap: calc(9 * var(--u));
+  gap: calc(12 * var(--u));
   align-items: center;
-  padding: calc(6 * var(--u)) calc(10 * var(--u));
-  border-radius: calc(8 * var(--r));
+  padding: calc(9 * var(--u)) calc(12 * var(--u));
+  border-radius: calc(10 * var(--r));
   cursor: pointer;
 }
+.quick-open li .icon {
+  flex: none;
+}
 .quick-open .group-name {
-  padding: calc(10 * var(--u)) calc(10 * var(--u)) calc(4 * var(--u));
+  padding: calc(10 * var(--u)) calc(12 * var(--u)) calc(4 * var(--u));
   font-size: calc(12 * var(--f));
+  font-weight: 600;
   color: var(--muted);
   cursor: default;
 }
@@ -5285,11 +5337,33 @@ progress::-webkit-progress-value {
   white-space: nowrap;
 }
 .quick-open li small {
+  flex: none;
   overflow: hidden;
-  max-width: 45%;
+  max-width: 40%;
   color: var(--muted);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.quick-open .empty {
+  padding: calc(18 * var(--u)) calc(20 * var(--u));
+  border-top: 1px solid var(--line);
+}
+.quick-open footer {
+  display: flex;
+  flex: none;
+  gap: calc(16 * var(--u));
+  padding: calc(8 * var(--u)) calc(20 * var(--u));
+  font-size: calc(12 * var(--f));
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+}
+
+.quick-open kbd {
+  padding: 1px calc(5 * var(--u));
+  font: calc(11 * var(--f)) var(--mono);
+  color: var(--text);
+  background: var(--hover);
+  border-radius: calc(5 * var(--r));
 }
 
 /* The first steps, and what connects the tools */
