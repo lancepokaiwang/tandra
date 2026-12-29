@@ -38,7 +38,7 @@ export function QuietChoice(props: { quiet: Quiet; onChange: (quiet: Quiet) => v
         <button onClick={() => props.onChange(null)}>{t.quietOff}</button>
       ) : (
         <>
-          <div className="choices">
+          <div className="quiet-times">
             {PERIODS.map((minutes) => (
               <button key={minutes} onClick={() => props.onChange(quietFor(minutes))}>
                 {minutes < 60 ? t.quietMinutes(minutes) : t.quietHours(minutes / 60)}
@@ -46,7 +46,7 @@ export function QuietChoice(props: { quiet: Quiet; onChange: (quiet: Quiet) => v
             ))}
             <button onClick={() => props.onChange('always')}>{t.quietAlways}</button>
           </div>
-          <form className="choices" onSubmit={start}>
+          <form className="quiet-times" onSubmit={start}>
             <label htmlFor="quiet-own">{t.quietOwn}</label>
             <input
               id="quiet-own"

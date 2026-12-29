@@ -4068,7 +4068,7 @@ ol.steps-to {
   align-items: center;
   gap: calc(6 * var(--u));
 }
-.quiet .choices {
+.quiet-times {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -4079,6 +4079,11 @@ ol.steps-to {
 }
 .quiet input {
   width: 72px;
+  padding: calc(4 * var(--u)) calc(8 * var(--u));
+  color: inherit;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: calc(8 * var(--r));
 }
 .place .until {
   color: var(--muted);
