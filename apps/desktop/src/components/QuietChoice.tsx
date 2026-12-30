@@ -37,16 +37,8 @@ export function QuietChoice(props: { quiet: Quiet; onChange: (quiet: Quiet) => v
   }
   return (
     <section className="quiet" aria-label={t.quiet}>
-      <h3>{t.quiet}</h3>
-      <p role="status">
-        {props.quiet === null ? (
-          <small>{t.quietHint}</small>
-        ) : (
-          <>
-            <Icon name="moon" size={14} />
-            {quietText(props.quiet, t)}
-          </>
-        )}
+      <p>
+        <small>{props.quiet === null ? t.quietHint : t.quietMeans}</small>
       </p>
       {props.quiet !== null ? (
         <button onClick={() => props.onChange(null)}>{t.quietOff}</button>

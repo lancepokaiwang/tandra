@@ -1,5 +1,5 @@
 import type { Progress } from './progress'
-import { needOf } from './tasks'
+import { hasFailed, needOf } from './tasks'
 import type { Agent, Claimed, Session, Subscription, Task } from './api'
 
 /** What this window knows about its own chats and terminals. */
@@ -21,6 +21,8 @@ export type Local = {
   end?: 'failed' | 'stopped'
   /** Whether closing it would end something. */
   open?: boolean
+  /** It works for a dispatch, or has done so last. */
+  run?: true
 }
 
 export type Now = Omit<Session, 'id' | 'since'> & {
@@ -70,6 +72,14 @@ export const waitingBeside = (agents: Now[], tasks: Task[], isOf: (agent: Now, t
       agent.state === 'waiting' &&
       !tasks.some((task) => task.project_id === agent.project_id && needOf(task) !== undefined && isOf(agent, task)),
   )
+
+/** The other way round: the tasks that need the user, without those whose question a chat asks itself. */
+export const tasksBeside = (agents: Now[], tasks: Task[], isOf: (agent: Now, task: Task) => boolean) =>
+  tasks.filter((task) => {
+    const need = needOf(task)
+    const failed = task.latest_dispatch && hasFailed(task.latest_dispatch)
+    return need && !(need === 'answer' && !failed && agents.some((agent) => agent.state === 'waiting' && isOf(agent, task)))
+  })
 
 /** Those whose turn is over since the last time. */
 export const ended = (before: Now[], after: Now[]) =>

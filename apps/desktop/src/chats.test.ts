@@ -467,3 +467,51 @@ test('it tells what it has said once the turn is over, and what it asks', async 
   other.say(IS_READY, { ...ask, title: 'question', detail: '', questions: [{ id: 'a', text: 'A or B?', options: [], several: false, secret: false }] })
   expect(JSON.parse(other.chats.now())[0].said).toBe('A or B?')
 })
+
+const isRun = (chats: Chats) => (JSON.parse(chats.now()) as { run?: true }[])[0]!.run
+
+test('a chat belongs to its dispatch until that is over and somebody writes again', async () => {
+  const { chats, type, say } = await opened()
+  expect(isRun(chats)).toBeUndefined()
+  chats.send('k', 'work', 'run')
+  say(REST)
+  // An answer of the user is part of the work.
+  type('go on')
+  expect(isRun(chats)).toBe(true)
+  say(REST)
+  chats.leaveRun('k', true)
+  expect(isRun(chats)).toBe(true)
+  type('and now?')
+  expect(isRun(chats)).toBeUndefined()
+})
+
+test('what the user has asked before the end of a dispatch is known is not part of it', async () => {
+  const { chats, type, say } = await opened()
+  chats.send('k', 'work', 'run')
+  say(REST)
+  type('and now?')
+  // Without a result it was, and its end is told elsewhere.
+  chats.leaveRun('k', false)
+  expect(isRun(chats)).toBe(true)
+  chats.send('k', 'work', 'run')
+  say(REST)
+  type('and now?')
+  chats.leaveRun('k', true)
+  expect(isRun(chats)).toBeUndefined()
+})
+
+test('a question at the end of a dispatch counts only if it has no result, or the dispatch is over', async () => {
+  const { chats, type, say, state } = await opened()
+  chats.send('k', 'work', 'run')
+  say(QUESTION, REST)
+  expect(needsUser(state())).toBe(false)
+  chats.setStuck('k', true)
+  expect(needsUser(state())).toBe(true)
+  type('go on')
+  say({ ...QUESTION, id: 'u' }, REST)
+  expect(needsUser(state())).toBe(false)
+  chats.leaveRun('k', true)
+  type('and now?')
+  say({ ...QUESTION, id: 'v' }, REST)
+  expect(needsUser(state())).toBe(true)
+})

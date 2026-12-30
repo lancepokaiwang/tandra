@@ -31,35 +31,6 @@ export function useTitles(agents: Now[], projects: Project[], refresh: number) {
 
 export const keyOfAgent = (agent: Now, i: number) => `${agent.tool} ${agent.id ?? agent.chat ?? i}`
 
-/** What all agents do, also those outside of this window. */
-export function AgentsPanel(props: {
-  agents: Now[]
-  projects: Project[]
-  refresh: number
-  onOpen: (agent: Now) => void
-}) {
-  const t = useTexts()
-  const titleFor = useTitles(props.agents, props.projects, props.refresh)
-  return (
-    <section className="agents-now" aria-label={t.agentsNow}>
-      <h3>{t.agentsNow}</h3>
-      {props.agents.length === 0 && <p className="empty">{t.noAgents}</p>}
-      <ul>
-        {props.agents.map((agent, i) => (
-          <li key={keyOfAgent(agent, i)}>
-            <AgentRow
-              agent={agent}
-              project={props.projects.find((p) => p.id === agent.project_id)}
-              title={titleFor(agent)}
-              onOpen={props.onOpen}
-            />
-          </li>
-        ))}
-      </ul>
-    </section>
-  )
-}
-
 export function AgentRow(props: {
   agent: Now
   project: Project | undefined

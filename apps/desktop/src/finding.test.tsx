@@ -44,14 +44,16 @@ test('a task that waits for permission is news, and leads to the task', async ()
   expect(await screen.findByRole('heading', { name: '#7 Login page' })).toBeTruthy()
 })
 
-test('what already waited at the start is no news', async () => {
+test('what already waited at the start makes no noise, but is there', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(false)
   tasks({ ...TASK, latest_dispatch: DISPATCH })
   render(<App />)
   await sidebar().findByRole('button', { name: /^two/ })
   await wait(20)
   await lookAgain()
-  const center = await notices()
-  expect(center.queryByRole('button', { name: /Login page/ })).toBeNull()
+  expect([...backend.sent('notify'), ...backend.sent('audio_output')]).toEqual([])
+  const center = within((await notices()).getByRole('region', { name: '等你處理' }))
+  expect(center.getByRole('button', { name: /任務等你允許.*Login page/ })).toBeTruthy()
 })
 
 test('a failed dispatch is news, but not what the user has set by hand', async () => {
@@ -63,12 +65,12 @@ test('a failed dispatch is news, but not what the user has set by hand', async (
   tasks({ ...TASK, status: 'waiting' })
   await userEvent.click(await screen.findByRole('menuitem', { name: /等你/ }))
   await wait(20)
-  let center = await notices()
-  expect(center.queryByRole('button', { name: /Login page/ })).toBeNull()
-  await userEvent.keyboard('{Escape}')
+  // It waits, but the user knows that.
+  expect(sidebar().getByRole('button', { name: /^通知/ }).textContent).not.toMatch(/\d/)
   tasks({ ...TASK, status: 'in_progress', latest_dispatch: { ...DISPATCH, status: 'failed', attempts: 1 } })
   await lookAgain()
-  center = await notices()
+  expect(sidebar().getByRole('button', { name: /^通知/ }).textContent).toContain('1')
+  const center = await notices()
   expect(center.getByRole('button', { name: /任務已停下.*Login page/ })).toBeTruthy()
 })
 
@@ -262,7 +264,8 @@ test('an agent that is folded away is unfolded', async () => {
   await button('「Plan it」派出的對話')
   expect(screen.queryByRole('button', { name: /執行 #7/ })).toBeNull()
   const center = await notices()
-  await userEvent.click(await center.findByRole('button', { name: /Take over/ }))
+  await userEvent.click(center.getByRole('button', { name: /執行中/ }))
+  await userEvent.click(await center.findByRole('button', { name: /執行中.*Take over/ }))
   await waitFor(() => expect(document.activeElement?.textContent).toContain('執行 #7'))
 })
 

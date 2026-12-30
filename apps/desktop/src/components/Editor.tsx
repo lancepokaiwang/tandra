@@ -30,6 +30,7 @@ import { ImportFirst } from './Conversations'
 import { LeaveChatDialog, UnsavedDialog } from './Dialogs'
 import { fileIcon, Icon, type IconName } from './Icon'
 import { type MenuItem, useMenu, usePathItems } from './Menu'
+import { NewChatButton } from './NewChat'
 import { DiffView, FileView } from './Preview'
 import type { DispatchAct } from './Dispatch'
 import { type ChatOfTask, TaskView } from './Tasks'
@@ -304,23 +305,9 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
           )
         })}
       </div>
-      <button
-        className="ghost"
-        aria-label={t.newChat}
-        title={t.newChat}
-        aria-haspopup="menu"
-        disabled={!props.project.exists}
-        onClick={(e) => {
-          const item = (tool: Subscription): MenuItem => ({
-            label: t.newChatWith(t.programs[tool]),
-            icon: tool,
-            run: () => props.onChat(tool),
-          })
-          openMenu(e, TOOLS.map(item))
-        }}
-      >
+      <NewChatButton className="ghost" disabled={!props.project.exists} onChat={props.onChat}>
         <Icon name="plus" />
-      </button>
+      </NewChatButton>
       <button
         className="ghost"
         aria-label={t.openBeside}

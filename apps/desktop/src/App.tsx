@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { beginProject, ended, type Local, merge, type Now, TOOL_OF, waitingBeside } from './agents'
+import { beginProject, ended, type Local, merge, type Now, tasksBeside, TOOL_OF, waitingBeside } from './agents'
 import {
   addProject,
   closeWindow,
@@ -18,6 +18,7 @@ import {
   removeProject,
   renameProject,
   restartToUpdate,
+  type Task,
 } from './api'
 import { Broken } from './components/Broken'
 import { QuietBar } from './components/QuietChoice'
@@ -48,9 +49,9 @@ import { forgetDrafts } from './drafts'
 import { useLoaded, useRefresh } from './hooks'
 import { Icon } from './components/Icon'
 import { describeError, detectLanguage, texts, TextsContext } from './i18n'
-import { MOST, needKey, type News, newsOf, type Notice, readNotices, saveNotices, taskNews } from './notices'
+import { addFinished, collect, needKey, type News, newsOf, type Notice, readNotices, saveNotices, settle, taskNews } from './notices'
 import { type Schedule, SchedulesProvider, useSchedules } from './schedules'
-import { needOf } from './tasks'
+import { hasFailed, needOf } from './tasks'
 import { currentOutput, volumeFor } from './output'
 import { isQuiet, useQuiet } from './quiet'
 import { SettingsContext, useSettingsStore } from './settings'
@@ -138,7 +139,17 @@ export function App() {
       if (asked === version.current) setListError(e)
     }
   }, [])
-  const [runs, runner] = useDispatches(projects, load, setActionError)
+  const [runs, runner] = useDispatches(projects, load, setActionError, ({ project_id, task_id: task, kind, title }, { status, accepted }) => {
+    // The task tells it, so it is read at once.
+    if (status !== 'finished') return setEdits((n) => n + 1)
+    // Nobody goes on with work that was sent back, so the user has to know.
+    if (kind === 'review' && accepted === false) {
+      announce([{ project_id, kind: 'returned', title: `#${task} ${title}`, session: null, task }])
+      return
+    }
+    const id = ++lastNotice.current
+    setNotices((all) => addFinished(all, project_id, { task, kind, title, at: new Date().toISOString() }, id))
+  })
   // Their projects are opened in the back, and stay open for the chats.
   useEffect(() => setVisited((ids) => [...new Set([...ids, ...runs.map((run) => run.project_id)])]), [runs])
   /** The task that was clicked in the overview. A new object for each click. */
@@ -152,19 +163,21 @@ export function App() {
   }, [language])
 
   const [notices, setNotices] = useState<Notice[]>(readNotices)
-  const [noticesOpen, setNoticesOpen] = useState(false)
+  /** `running` also unfolds what the agents do now. */
+  const [noticesOpen, setNoticesOpen] = useState<boolean | 'running'>(false)
   useEffect(() => saveNotices(notices), [notices])
   const lastNotice = useRef(Math.max(0, ...notices.map((one) => one.id)))
   /** What can be seen of each project if it is selected, as JSON. */
   const [visible, setVisible] = useState<Record<number, string>>({})
   const tellVisible = useCallback((id: number, now: string) => setVisible((all) => ({ ...all, [id]: now })), [])
   /** Whether the user looks at what the news is about. */
-  const sees = (one: News) => {
+  const sees = (one: Omit<News, 'kind'> & Pick<Notice, 'kind'>) => {
     if (one.kind === 'schedule') return selected === 'schedules' && document.hasFocus()
     if (looked === null || one.project_id !== looked || !visible[Number(looked)] || !document.hasFocus()) return false
     const now = JSON.parse(visible[Number(looked)]!) as Visible
-    if (one.task !== undefined) return now.tasks.includes(one.task)
+    if (one.task !== undefined && now.tasks.includes(one.task)) return true
     if (one.chat) return now.chats.includes(one.chat)
+    if (one.task !== undefined) return false
     return now.terminal === 'shell' || (now.terminal !== null && now.terminal === one.tool)
   }
   // `refresh` changes when the focus comes back.
@@ -180,7 +193,7 @@ export function App() {
     const at = new Date().toISOString()
     // The words are only for the message of the system, and are not kept.
     const fresh = news.map(({ text: _, ...one }): Notice => ({ ...one, id: ++lastNotice.current, at, read: sees(one) }))
-    setNotices((all) => [...fresh.toReversed(), ...all].slice(0, MOST))
+    setNotices((all) => collect(all, fresh))
     const unseen = news.filter((_, i) => !fresh[i]!.read)
     // They are in the list, and nothing else happens.
     if (unseen.length === 0 || isQuiet(settings.quiet)) return
@@ -211,10 +224,13 @@ export function App() {
     if (over.length > 0) setNews((ids) => [...new Set([...ids, ...over.map((one) => one.project_id)])])
     announce(news)
   }, [local, agents, sessions.value])
-  /** The dispatches that had a chat in this window, which says itself what it needs. */
-  const chatted = useRef(new Set<number>())
+  /** The dispatches that had a chat in this window, which says itself what it asks. */
+  const chatted = useRef(new Map<number, string>())
   useEffect(() => {
-    for (const run of runs) if (runner.chatOf(run.id)) chatted.current.add(run.id)
+    for (const { id } of runs) {
+      const chat = runner.chatOf(id)
+      if (chat) chatted.current.set(id, chat)
+    }
   }, [runs, runner, local])
   /** The tasks that the user has changed by hand, until they are read again. */
   const touched = useRef(new Set<number>())
@@ -225,10 +241,17 @@ export function App() {
     needs.current = new Set(tasks.value.flatMap((task) => needKey(task) ?? []))
     const told = tasks.value.filter((task) => {
       const { latest_dispatch: dispatch } = task
-      return touched.current.has(task.id) || (dispatch?.status !== 'pending' && chatted.current.has(dispatch?.id ?? 0))
+      if (touched.current.has(task.id)) return true
+      if (!dispatch || dispatch.status === 'pending') return false
+      // The user knows what they have stopped, and else only the task tells that its run has failed.
+      return hasFailed(dispatch) ? dispatch.reason === 'stopped' : chatted.current.has(dispatch.id)
     })
     touched.current.clear()
-    announce(news.filter((one) => !told.some((task) => task.id === one.task)))
+    setNotices((all) => settle(all, tasks.value!))
+    const fresh = news.filter((one) => !told.some((task) => task.id === one.task))
+    const chatOf = (id?: number) => chatted.current.get(tasks.value!.find((task) => task.id === id)?.latest_dispatch?.id ?? 0)
+    // Who looks at its chat sees it, too.
+    announce(fresh.map((one) => ({ ...one, chat: chatOf(one.task) })))
   }, [tasks.value])
   /** The chats that wait, beside the tasks that do. */
   const askedIn = [...new Set(agents.filter((one) => one.state === 'waiting' && one.id).map((one) => one.project_id))].sort((a, b) => a - b)
@@ -242,16 +265,25 @@ export function App() {
     )
     return all.flat()
   })
-  const asking = waitingBeside(
-    agents,
-    tasks.value ?? [],
-    (agent, task) =>
-      (agent.chat !== undefined && !!task.latest_dispatch && runner.chatOf(task.latest_dispatch.id) === agent.chat) ||
-      !!links.value?.some((one) => one.task === task.id && one.tool === agent.tool && one.id === agent.id),
-  )
+  const isOf = (agent: Now, task: Task) =>
+    task.project_id === agent.project_id &&
+    ((agent.chat !== undefined && !!task.latest_dispatch && runner.chatOf(task.latest_dispatch.id) === agent.chat) ||
+      !!links.value?.some((one) => one.task === task.id && one.tool === agent.tool && one.id === agent.id))
+  const asking = waitingBeside(agents, tasks.value ?? [], isOf)
+  /**
+   * What this window calls it, if it knows more than the records. The chat of a
+   * dispatch has the name of its task, because its first words are those of Tandra.
+   */
+  const nameOf = (agent: Now) => {
+    const run = runs.find((one) => agent.chat !== undefined && one.project_id === agent.project_id && runner.chatOf(one.id) === agent.chat)
+    if (run) return `#${run.task_id} ${run.title}`
+    const task = tasks.value?.find((one) => isOf(agent, one))
+    if (task) return `#${task.id} ${task.title}`
+    return agent.chat && local[agent.project_id]?.find((one) => one.chat === agent.chat)?.title
+  }
   const waiting = (tasks.value?.filter((task) => needOf(task)).length ?? 0) + asking.length
   const needy = tasks.value?.filter((task) => needOf(task) === 'allow') ?? []
-  const showNotices = (open: boolean) => {
+  const showNotices = (open: boolean | 'running') => {
     setNoticesOpen(open)
     // They are marked as new while the user reads them.
     if (!open) setNotices((all) => all.map((one) => (one.read ? one : { ...one, read: true })))
@@ -508,6 +540,9 @@ export function App() {
                   <Broken onClose={() => showNotices(false)}>
                     <Notices
                       agents={agents}
+                      tasks={tasksBeside(agents, tasks.value ?? [], isOf)}
+                      nameOf={nameOf}
+                      unfolded={noticesOpen === 'running'}
                       projects={projects ?? []}
                       refresh={refresh}
                       notices={notices}
@@ -520,6 +555,10 @@ export function App() {
                       onNotice={(notice) => {
                         showNotices(false)
                         openNotice(notice)
+                      }}
+                      onTask={(project, task) => {
+                        showNotices(false)
+                        openTask(project, task)
                       }}
                       onClear={() => setNotices([])}
                       onClose={() => showNotices(false)}
@@ -572,7 +611,7 @@ export function App() {
                         asking={asking}
                         places={projects ?? []}
                         onAgent={(agent) => openTarget(agent.project_id, { agent })}
-                        onNotices={() => showNotices(!noticesOpen)}
+                        onNotices={() => showNotices(noticesOpen ? false : 'running')}
                         onWidgets={(widgets) => changeSettings({ widgets })}
                         activity={activity.value}
                         usage={usage}

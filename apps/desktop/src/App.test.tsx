@@ -1827,9 +1827,10 @@ test('the overview and the sidebar show which agent waits for the user', async (
   ]
   render(<App />)
   await click(/^通知/)
-  const panel = within(await screen.findByRole('region', { name: 'AI 狀態' }))
+  const panel = within(await screen.findByRole('dialog', { name: '通知' }))
   const row = await panel.findByRole('button', { name: /Login page/ })
   expect(row.textContent).toContain('等你回覆')
+  await userEvent.click(panel.getByRole('button', { name: /執行中/ }))
   expect(panel.getByRole('button', { name: /two/ }).textContent).toContain('執行中')
   const nav = within(screen.getByRole('navigation'))
   expect(nav.getByRole('button', { name: /^one/ }).textContent).toContain('等你回覆')
@@ -1867,7 +1868,7 @@ test('a question in the text shows wherever the chat is listed, until the user a
   expect([await row(), tab()]).toEqual([expect.stringContaining(WAITS), expect.stringContaining(WAITS)])
   await userEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: /^總覽/ }))
   await click(/^通知/)
-  const panel = within(await screen.findByRole('region', { name: 'AI 狀態' }))
+  const panel = within(await screen.findByRole('dialog', { name: '通知' }))
   await userEvent.click(await panel.findByRole('button', { name: new RegExp(WAITS) }))
   // Looking at it is not an answer.
   expect(nav()).toContain(WAITS)
@@ -2822,7 +2823,7 @@ test('closing the tab fails the run once', async () => {
   await click(/^關閉/)
   await click('停止並關閉')
   await round()
-  expect(reports()).toEqual(['working', 'failed: closed'])
+  expect(reports()).toEqual(['working', 'failed: stopped'])
   expect(sent('chat_close')).toHaveLength(1)
   expect(sent('dispatch_claim').at(-1)).toEqual({ held: [] })
 })
@@ -2867,7 +2868,7 @@ test('a run whose project leaves the list fails, so that its agent is free', asy
   answers.projects = () => [{ id: 2, name: 'two', path: 'C:\\two', exists: true }]
   fireEvent.focus(window)
   await round()
-  expect(reports()).toEqual(['working', 'failed: closed'])
+  expect(reports()).toEqual(['working', 'failed: stopped'])
 })
 
 test('a run that belongs to somebody else stops, says why, and is not reported again', async () => {

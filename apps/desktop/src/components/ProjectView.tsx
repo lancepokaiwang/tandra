@@ -60,6 +60,7 @@ import { Editor } from './Editor'
 import { FileSearch } from './FileSearch'
 import { Icon } from './Icon'
 import { useMenu, usePathItems } from './Menu'
+import { NewChatButton } from './NewChat'
 import { type AllPulls, PullList } from './Pulls'
 import { type ChatOfTask, Tasks } from './Tasks'
 import { type CloudRequest, Terminals } from './Terminals'
@@ -947,10 +948,16 @@ export function ProjectView(props: {
           </div>
           {tab === 'conversations' && (
             <div className="scroll">
-              <button className="to-cloud" disabled={!exists} onClick={() => setCloudOpen(true)}>
-                <Icon name="cloud" size={14} />
-                {t.cloudOpen}
-              </button>
+              <div className="chat-starters">
+                <NewChatButton disabled={!exists} onChat={(tool) => newChat(tool)}>
+                  <Icon name="plus" size={14} />
+                  {t.newChat}
+                </NewChatButton>
+                <button disabled={!exists} onClick={() => setCloudOpen(true)}>
+                  <Icon name="cloud" size={14} />
+                  {t.cloudOpen}
+                </button>
+              </div>
               <Broken>
                 <Conversations
                   gone={gone}

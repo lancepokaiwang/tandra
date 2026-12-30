@@ -102,6 +102,8 @@ export type ChatState = {
   suggested: string | null
   /** A turn of this window has ended well, and nothing has begun since. */
   rested: boolean
+  /** Whether the chat works for a dispatch. What came of one that is over is told by its report, until somebody writes again. */
+  run: 'on' | 'over' | null
   /** The run of this chat rests, but has no result. */
   stuck: boolean
   /** New handoffs of which nobody knows whether this chat has written them. */
@@ -185,6 +187,7 @@ export const START: ChatState = {
   owed: null,
   suggested: null,
   rested: false,
+  run: null,
   stuck: false,
   offer: null,
   plans: [],
@@ -239,9 +242,15 @@ const isGoalAction = (word: string): word is GoalAction => ['pause', 'resume', '
 /** Whether closing it would end something. */
 export const goesOn = (state: ChatState) => isWorking(state) || state.asks.length > 0
 
-/** Whether nothing goes on before the user has said something. */
+/**
+ * Whether nothing goes on before the user has said something. A dispatch that
+ * has its result only asks out of politeness, and without one it is stuck.
+ */
 export const needsUser = (state: ChatState) =>
-  state.asks.length > 0 || state.offer !== null || state.plans.length > 0 || (!state.closed && (state.asking || state.stuck))
+  state.asks.length > 0 ||
+  state.offer !== null ||
+  state.plans.length > 0 ||
+  (!state.closed && ((state.asking && state.run === null) || state.stuck))
 
 /** Whether something is in the queue that does not go out by itself now. */
 export const isHeld = (state: ChatState) => !state.busy && state.queue.length > 0
@@ -1004,6 +1013,7 @@ export class Chats {
       ...state,
       owed: isTimer(next) ? owed : null,
       author: isTimer(next) ? 'timer' : 'user',
+      run: state.run === 'on' ? 'on' : null,
       planning: state.planning || asksToSchedule(next.text),
       queue: state.queue.filter((one) => one !== next),
       items: [...state.items, item],
@@ -1068,6 +1078,7 @@ export class Chats {
         state.queue.some((one) => !isTimer(one)),
       planning: author === 'user' && asksToSchedule(text),
       author,
+      run: author === 'run' || state.run === 'on' ? 'on' : null,
       undelivered: author === 'start' ? null : state.undelivered,
       asking: false,
       owed: author !== 'timer' ? null : state.asking ? questionOf(state) : state.owed,
@@ -1089,6 +1100,11 @@ export class Chats {
   deliver(key: string) {
     const text = this.state(key)?.undelivered
     if (text) this.send(key, text, 'start')
+  }
+
+  /** The dispatch is over. A turn that somebody else has begun after its result does not belong to it. */
+  leaveRun(key: string, finished: boolean) {
+    this.change(key, (state) => ({ ...state, run: finished && state.busy && state.author !== 'run' ? null : state.run && 'over' }))
   }
 
   /** Says whether the run of a chat rests without a result. */
@@ -1236,6 +1252,7 @@ export class Chats {
         todo: leftOf(state),
         end: state.failure !== undefined ? 'failed' : state.stopped ? 'stopped' : undefined,
         open: goesOn(state) || undefined,
+        run: state.run !== null || undefined,
       })),
     )
 

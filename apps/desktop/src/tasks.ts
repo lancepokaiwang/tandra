@@ -9,6 +9,8 @@ export const stateName = (task: Task, t: Texts) => (isPaused(task) && task.statu
 /** What a task wants from the user, if anything. */
 export type Need = 'answer' | 'allow' | 'look'
 
+export const hasFailed = ({ status }: Dispatch) => status === 'failed' || status === 'interrupted'
+
 /** Work is often called waiting although its dispatch is what waits. */
 export function needOf(task: Task): Need | undefined {
   // It is put aside. Only a run that still waits for the user counts, because the agent takes no other work until then.
@@ -18,7 +20,7 @@ export function needOf(task: Task): Need | undefined {
   const counts = !!d && (task.status !== 'done' || d.kind === 'review')
   if (counts && d.status === 'pending') return 'allow'
   if (task.status === 'waiting' || (counts && d.status === 'waiting')) return 'answer'
-  if (counts && (d.status === 'failed' || d.status === 'interrupted')) return 'look'
+  if (counts && hasFailed(d)) return 'look'
 }
 
 const waitsForOthers = (d: Dispatch | null) => !!d && (d.status === 'pending' || d.status === 'queued')

@@ -28,8 +28,8 @@ test.each<[string, Partial<ChatState>, object]>([
   expect(progressOf({ ...START, ...state })).toEqual(expected)
 })
 
-test('a chat that is gone was closed', () => {
-  expect(progressOf(undefined)).toEqual(failed('closed'))
+test('a chat that is gone was stopped by the user', () => {
+  expect(progressOf(undefined)).toEqual(failed('stopped'))
 })
 
 afterEach(() => void vi.useRealTimers())
@@ -59,6 +59,7 @@ const setUp = async (answers: Record<string, (args: Record<string, unknown>) => 
     return channels.length
   })
   const errors: unknown[] = []
+  const over: unknown[] = []
   const chats = new Chats(1)
   let started = 0
   const runner: Runner = new Runner({
@@ -74,12 +75,13 @@ const setUp = async (answers: Record<string, (args: Record<string, unknown>) => 
     },
     reload: async () => {},
     onError: (error) => errors.push(error),
+    onOver: (run, { status, accepted }) => over.push([run.id, status, accepted]),
   })
   runner.projects = [{ id: 1, name: 'one', path: 'one', exists: true, auto_dispatch: true }]
   const wait = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
   runner.start()
   await wait()
-  return { answers, calls, reports, claims, errors, chats, runner, wait, round: () => wait(5000), say: (...events: ChatEvent[]) => channels.at(-1)!(events) }
+  return { answers, calls, reports, claims, errors, over, chats, runner, wait, round: () => wait(5000), say: (...events: ChatEvent[]) => channels.at(-1)!(events) }
 }
 /** An answer that comes when it is told to. */
 const later = () => {
@@ -132,7 +134,7 @@ test.each([
     throw new Error('offline')
   })
   const reload = vi.fn(async () => {})
-  const runner = new Runner({ onRuns: () => {}, reload, onError: () => {} })
+  const runner = new Runner({ onRuns: () => {}, reload, onError: () => {}, onOver: () => {} })
   runner.projects = [{ id: 1, name: 'one', path: 'one', exists: false, auto_dispatch: true }]
   const stop = runner.start()
   for (let i = 0; i < 4; i++) await vi.advanceTimersByTimeAsync(5000)
@@ -377,4 +379,20 @@ test('an answer that comes when the run goes on again says nothing', async () =>
   report.resolve()
   await app.wait()
   expect(needsUser(app.chats.state('chat 1')!)).toBe(false)
+})
+
+test.each<[string, Partial<Claimed> | null, unknown[]]>([
+  ['with a result', { status: 'finished', accepted: null }, [[40, 'finished', null]]],
+  ['with work that goes back', { status: 'finished', accepted: false }, [[40, 'finished', false]]],
+  ['without a result', { status: 'waiting' }, []],
+  ['with a failure', { status: 'failed' }, [[40, 'failed', undefined]]],
+  ['and belongs to somebody else', null, []],
+])('a run that rests %s is told as over only once, if it is', async (_, answer, expected) => {
+  const app = await setUp()
+  app.answers.dispatch_report = ({ progress }) =>
+    (progress as Progress).state === 'rested' ? answer && claim(answer) : claim()
+  app.say(IDLE)
+  await app.round()
+  await app.round()
+  expect(app.over).toEqual(expected)
 })

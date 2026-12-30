@@ -757,6 +757,7 @@ test('while it is quiet, news only comes into the list', async () => {
   localStorage.removeItem('tandra.notices')
   await newChat()
   await click('通知')
+  await click('請勿打擾')
   await click('30 分鐘')
   const at = JSON.parse(localStorage.getItem('tandra.settings')!).quiet as number
   expect(at - Date.now()).toBeGreaterThan(29 * 60_000)
@@ -780,6 +781,7 @@ test('while it is quiet, news only comes into the list', async () => {
   expect(sent('audio_output')).toEqual([])
 
   await userEvent.click(sidebar().getByRole('button', { name: /^通知/ }))
+  await click(/^請勿打擾到 /)
   await click('結束請勿打擾')
   await userEvent.keyboard('{Escape}')
   await answer()
@@ -809,6 +811,7 @@ test('every page and the settings say that it is quiet, and can end it', async (
 test('it can be quiet for a time of the user, and ends by itself', async () => {
   render(<App />)
   await click('通知')
+  await click('請勿打擾')
   await userEvent.selectOptions(await screen.findByRole('combobox', { name: '單位' }), '分鐘')
   const own = screen.getByRole('spinbutton', { name: '自訂時間' })
   await userEvent.clear(own)
@@ -818,7 +821,8 @@ test('it can be quiet for a time of the user, and ends by itself', async () => {
   // Another start, and the end comes soon.
   localStorage.setItem('tandra.settings', JSON.stringify({ ...saved, quiet: Date.now() + 200 }))
   fireEvent.focus(window)
-  await waitFor(() => expect(screen.getByText(/不播放提示音/)).toBeTruthy())
+  await click('請勿打擾')
+  expect(screen.getByText(/不播放提示音/)).toBeTruthy()
   await click('直到我關閉')
   expect(screen.getByText('請勿打擾已開啟')).toBeTruthy()
   localStorage.removeItem('tandra.settings')

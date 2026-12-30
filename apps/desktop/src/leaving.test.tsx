@@ -40,8 +40,9 @@ test('a chat that works goes on in the background if the user wants that', async
   expect(closed()).toBe(0)
   // It is still among the agents, and comes back from there.
   await userEvent.click(sidebar().getByRole('button', { name: /^通知/ }))
-  const now = within(await screen.findByRole('region', { name: 'AI 狀態' }))
-  await userEvent.click(await now.findByRole('button', { name: /執行中/ }))
+  const now = within(await screen.findByRole('region', { name: '執行中' }))
+  await userEvent.click(now.getByRole('button', { name: /執行中/ }))
+  await userEvent.click(await now.findByRole('button', { name: /go/ }))
   expect(await screen.findByRole('tab', { name: /go/ })).toBeTruthy()
   expect(backend.sent('chat_open')).toHaveLength(1)
 })

@@ -41,7 +41,7 @@ const en: Topic[] = [
     icon: 'chat',
     title: 'Chats',
     parts: [
-      { id: 'new-chat', title: 'Start a chat', text: 'Open a project and choose Claude Code, Codex or Antigravity. Tandra starts the official program with your own sign-in. The usage counts on your subscription or API key.', go: { settings: 'accounts' } },
+      { id: 'new-chat', title: 'Start a chat', text: 'Open a project and choose Claude Code, Codex or Antigravity, or press “New chat” above the list of chats. Tandra starts the official program with your own sign-in. The usage counts on your subscription or API key.', go: { settings: 'accounts' } },
       { id: 'old-chats', title: 'Go on with an earlier chat', text: 'The list has the chats of all three AIs in this folder, also those from a terminal or VS Code. Do not use the same chat in two places at once.', go: { tab: 'conversations' } },
       { id: 'write', title: 'Files, commands and side questions', text: 'Type @ to choose a file of the project and / for commands and skills. Pictures can be pasted. /btw asks something aside without disturbing the work, in Claude Code and Codex.' },
       { id: 'queue', title: 'Write while the AI works', text: 'Your message waits until the AI is done with its turn. You can also insert it at once, which interrupts the AI.' },
@@ -90,9 +90,9 @@ const en: Topic[] = [
     icon: 'bell',
     title: 'Notifications and usage',
     parts: [
-      { id: 'waiting', title: 'See who needs you', text: 'The list shows which AI works, which one has stopped and which one waits for you, also in VS Code and in the apps of the AIs.', go: { place: 'notices' } },
+      { id: 'waiting', title: 'See who needs you', text: 'What needs you is at the top until it is settled, then the AIs at work and what was done last, also in VS Code and in the apps of the AIs. Dispatched tasks that went well make no noise and are one line for each project.', go: { place: 'notices' } },
       { id: 'sound', title: 'Messages and sound', text: 'While Tandra is in the back, the system tells you when a chat needs you or is done. On Windows, a click on the message opens the chat. You can choose one of 20 sounds for each moment, or switch both off.', go: { settings: 'notices' } },
-      { id: 'quiet', title: 'Do not disturb', text: 'Choose under “Notifications” for how long no sound and no message should come. A line at the top of every page says until when, and ends it with one click. The list goes on, so you miss nothing.', go: { place: 'notices' } },
+      { id: 'quiet', title: 'Do not disturb', text: 'Press “Do not disturb” at the top of “Notifications” and choose for how long no sound and no message should come. A line at the top of every page says until when, and ends it with one click. The list goes on, so you miss nothing.', go: { place: 'notices' } },
       { id: 'usage', title: 'What is left of your subscriptions', text: 'The rings at the bottom of the sidebar show it for each AI. The numbers come from the official programs.', go: { place: 'overview' } },
       { id: 'bill', title: 'Statistics and bill', text: 'How many tasks were done, and what the tokens would cost at API prices. The bill is only for fun, and nothing is uploaded.', go: { place: 'report' } },
     ],
@@ -140,7 +140,7 @@ const zh: Topic[] = [
     icon: 'chat',
     title: '對話',
     parts: [
-      { id: 'new-chat', title: '開始對話', text: '打開專案，選擇 Claude Code、Codex 或 Antigravity。Tandra 會用你自己的登入啟動官方程式，用量算在你的訂閱或 API 金鑰上。', go: { settings: 'accounts' } },
+      { id: 'new-chat', title: '開始對話', text: '打開專案，選擇 Claude Code、Codex 或 Antigravity；也可以在「對話」列表最上方按「新對話」。Tandra 會用你自己的登入啟動官方程式，用量算在你的訂閱或 API 金鑰上。', go: { settings: 'accounts' } },
       { id: 'old-chats', title: '接續以前的對話', text: '列表有三家 AI 在這個資料夾的對話，包含在終端機和 VS Code 開的。同一個對話不要同時在兩個地方使用。', go: { tab: 'conversations' } },
       { id: 'write', title: '附加檔案、指令與順便問', text: '輸入 @ 可以選專案裡的檔案，輸入 / 會列出指令與 skill，圖片可以直接貼上。/btw 可以順便問問題，不會打斷工作，Claude Code 和 Codex 可用。' },
       { id: 'queue', title: 'AI 忙碌時也能寫', text: '訊息會先排隊，等 AI 做完這一輪再送出。你也可以立即插入，但會打斷 AI。' },
@@ -189,9 +189,9 @@ const zh: Topic[] = [
     icon: 'bell',
     title: '通知與用量',
     parts: [
-      { id: 'waiting', title: '看誰在等你', text: '列出哪個 AI 正在執行、哪個已停下、哪個在等你回覆，包含在 VS Code 和各家應用程式裡執行的。', go: { place: 'notices' } },
+      { id: 'waiting', title: '看誰在等你', text: '等你處理的事列在最上面，處理完就消失；接著是執行中的 AI 和最近完成的對話，包含在 VS Code 和各家應用程式裡執行的。順利完成的派工不會出聲，每個專案合併成一行。', go: { place: 'notices' } },
       { id: 'sound', title: '系統通知與提示音', text: 'Tandra 在背景時，對話需要你或已完成就會通知。在 Windows 上點通知會打開那個對話。每種時機有 20 個音效可選，兩者也都可以關閉。', go: { settings: 'notices' } },
-      { id: 'quiet', title: '請勿打擾', text: '在「通知」選擇要安靜多久，期間沒有提示音和系統通知。每一頁上方都會寫明到幾點，按「恢復通知」就能提早結束。清單照常更新，不會漏掉。', go: { place: 'notices' } },
+      { id: 'quiet', title: '請勿打擾', text: '在「通知」上方按「請勿打擾」，選擇要安靜多久，期間沒有提示音和系統通知。每一頁上方都會寫明到幾點，按「恢復通知」就能提早結束。清單照常更新，不會漏掉。', go: { place: 'notices' } },
       { id: 'usage', title: '訂閱還剩多少', text: '左側欄下方的圓環是各家 AI 的用量，數字來自官方程式。', go: { place: 'overview' } },
       { id: 'bill', title: '統計與帳單', text: '看完成了多少任務，以及 token 如果按 API 單價計費要多少錢。帳單只是好玩，不會上傳任何資料。', go: { place: 'report' } },
     ],

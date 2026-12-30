@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { type Claimed, claimDispatch, linkDispatch, type Progress, type Project, reportDispatch } from './api'
+import { useEffect, useRef, useState } from 'react'
+import { type Claimed, claimDispatch, type Dispatch, linkDispatch, type Progress, type Project, reportDispatch } from './api'
 import { type Chats, type ChatState, isWorking } from './chats'
 import { isActive } from './components/Dispatch'
 
@@ -21,9 +21,9 @@ function errorText(error: unknown): string {
   return String(error)
 }
 
-/** What the chat of a run says about the run. Without a state it was closed. */
+/** What the chat of a run says about the run. Without a state, the user has closed it. */
 export function progressOf(state: ChatState | undefined): Progress {
-  if (!state) return { state: 'failed', reason: 'closed' }
+  if (!state) return { state: 'failed', reason: 'stopped' }
   if (state.failure !== undefined) return { state: 'failed', reason: errorText(state.failure) }
   if (state.closed) return { state: 'failed', reason: 'closed' }
   if (state.stopped) return { state: 'failed', reason: 'stopped' }
@@ -74,6 +74,8 @@ export class Runner {
       /** Loads `projects` again. */
       reload: () => Promise<void>
       onError: (error: unknown) => void
+      /** A run is over, and `result` says with what. */
+      onOver: (run: Claimed, result: Dispatch) => void
     },
   ) {}
 
@@ -235,8 +237,9 @@ export class Runner {
           run.place.chats.setStuck(run.place.key, stuck)
         }
         if (!answer || !isActive(answer)) {
-          this.drop(run)
+          this.drop(run, answer?.status === 'finished')
           this.tell()
+          if (answer) this.window.onOver(run.claimed, answer)
           if (!answer) this.lose(run)
           // It can have begun to work again by itself. A new message of the
           // user is not part of the run that failed.
@@ -251,8 +254,9 @@ export class Runner {
     run.sending = undefined
   }
 
-  private drop(run: Run) {
+  private drop(run: Run, finished = false) {
     run.unsubscribe?.()
+    run.place?.chats.leaveRun(run.place.key, finished)
     this.held.delete(run.claimed.id)
   }
 
@@ -292,9 +296,14 @@ export function useDispatches(
   projects: Project[] | undefined,
   reload: () => Promise<void>,
   onError: (error: unknown) => void,
+  onOver: (run: Claimed, result: Dispatch) => void,
 ): [Claimed[], Runner] {
   const [runs, setRuns] = useState<Claimed[]>([])
-  const [runner] = useState(() => new Runner({ onRuns: setRuns, reload, onError }))
+  const over = useRef(onOver)
+  over.current = onOver
+  const [runner] = useState(
+    () => new Runner({ onRuns: setRuns, reload, onError, onOver: (run, result) => over.current(run, result) }),
+  )
   useEffect(() => {
     runner.projects = projects
   }, [runner, projects])
