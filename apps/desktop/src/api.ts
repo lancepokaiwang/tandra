@@ -64,6 +64,33 @@ export type Repository = {
   error?: string | null
 }
 export type Diff = { text: string; truncated: boolean }
+export type Commit = {
+  hash: string
+  parents: string[]
+  author: string
+  at: string
+  subject: string
+  /** The branches that are here: the current one, other local ones, and then remote ones. */
+  refs: string[]
+  /** Whether this one is checked out. */
+  head: boolean
+}
+export type CommitLog = {
+  /** Stays the same until a branch moves. */
+  state: string
+  commits: Commit[]
+  more: boolean
+}
+export type CommitDetails = {
+  hash: string
+  parents: string[]
+  author: string
+  at: string
+  message: string
+  /** Not all of them, if there are very many. Their paths start at the repository. */
+  changes: FileChange[]
+  total: number
+}
 export type Program = 'claude' | 'codex' | 'antigravity' | 'shell'
 export type Agent = 'claude-code' | 'codex' | 'antigravity'
 export type Handoff = {
@@ -461,6 +488,20 @@ export const readDiff = (projectId: number, change: FileChange) =>
     path: change.path,
     oldPath: change.old_path,
   })
+
+/** The newest commits. `null` if they are still those with the state `known`. */
+export const readHistory = (projectId: number, repo: string, all: boolean, limit: number, known: string | null) =>
+  invoke<CommitLog | null>('project_history', { projectId, repo, all, limit, known })
+
+export const readCommit = (projectId: number, repo: string, hash: string) =>
+  invoke<CommitDetails>('project_commit', { projectId, repo, hash })
+
+export const readCommitDiff = (projectId: number, repo: string, hash: string, change: FileChange) =>
+  invoke<Diff>('project_commit_diff', { projectId, repo, hash, path: change.path, oldPath: change.old_path })
+
+/** A picture as a commit has left it, or as it was before. */
+export const readCommitPicture = (projectId: number, repo: string, hash: string, path: string, before: boolean) =>
+  invoke<Preview | null>('project_commit_picture', { projectId, repo, hash, path, before })
 
 /** An empty path means the project itself. */
 export const openInVscode = (projectId: number, path = '') =>

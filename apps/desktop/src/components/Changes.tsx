@@ -1,5 +1,7 @@
-import type { FileChange, Project, Repository } from '../api'
+import { useRef } from 'react'
+import type { Commit, FileChange, Project, Repository } from '../api'
 import { describeError, useTexts } from '../i18n'
+import { CommitHistory, type CommitKey, type HistoryChoice } from './Commits'
 import { fileIcon, Icon } from './Icon'
 import { useMenu, usePathItems } from './Menu'
 
@@ -9,9 +11,15 @@ export function Changes(props: {
   /** The path of the change that is open. */
   selected: string | undefined
   onOpen: (change: FileChange) => void
+  visible: boolean
+  refresh: number
+  /** The commit that is open. */
+  commit: CommitKey | undefined
+  onCommit: (repo: string, commit: Commit) => void
 }) {
   const t = useTexts()
   const { value, error } = props.status
+  const chosen = useRef(new Map<string, HistoryChoice>())
   if (error !== undefined) {
     return (
       <p role="alert" className="error">
@@ -22,7 +30,28 @@ export function Changes(props: {
   if (value === undefined) return null
   if (value.length === 0) return <p className="hint">{t.noRepo}</p>
   const [only] = value
-  if (value.length === 1 && only!.path === '' && !only!.error) return <List {...props} repo={only!} />
+  const single = value.length === 1
+  const history = ({ path }: Repository, label: string) => (
+    <CommitHistory
+      project={props.project}
+      repo={path}
+      label={label}
+      open={single}
+      chosen={chosen.current}
+      visible={props.visible}
+      refresh={props.refresh}
+      selected={props.commit}
+      onOpen={(commit) => props.onCommit(path, commit)}
+    />
+  )
+  if (single && only!.path === '' && !only!.error) {
+    return (
+      <>
+        <List {...props} repo={only!} />
+        {history(only!, t.commitHistory)}
+      </>
+    )
+  }
   return value.map((repo) => {
     const name = repo.path || t.thisProject
     return (
@@ -40,7 +69,10 @@ export function Changes(props: {
             {t.errors.git(repo.error)}
           </p>
         ) : (
-          <List {...props} repo={repo} />
+          <>
+            <List {...props} repo={repo} />
+            {history(repo, t.historyOf(name))}
+          </>
         )}
       </section>
     )

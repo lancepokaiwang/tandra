@@ -941,6 +941,18 @@ const en = {
   changes: 'Changes',
   noRepo: 'This project does not use git.',
   noChanges: 'No changes since the last commit.',
+  commitHistory: 'History',
+  historyOf: (name: string) => `History of ${name}`,
+  historyScope: 'Branches to show',
+  allBranches: 'All branches',
+  currentBranch: 'Current branch',
+  moreCommits: 'Load more',
+  noCommits: 'There are no commits yet.',
+  mergeCompared: 'A merge. The files are compared with its first parent commit.',
+  filesCut: (n: number) => `Only the first ${n} files are listed.`,
+  commitEmpty: 'This commit has changed no files.',
+  copyHash: 'Copy the full hash',
+  checkedOut: 'Checked out',
   noBranch: 'no branch',
   nestedRepo: 'This folder is a git repository of its own. Add it as a project to see its changes.',
   emptyFolder: 'Empty',
@@ -2021,6 +2033,18 @@ const zhTW: Texts = {
   changes: '變更',
   noRepo: '這個專案沒有使用 git。',
   noChanges: '上次 commit 之後沒有變更。',
+  commitHistory: '歷史',
+  historyOf: (name) => `${name} 的歷史`,
+  historyScope: '要顯示的分支',
+  allBranches: '所有分支',
+  currentBranch: '目前分支',
+  moreCommits: '載入更多',
+  noCommits: '還沒有 commit。',
+  mergeCompared: '這是合併的 commit，檔案是和第一個上層 commit 比較。',
+  filesCut: (n) => `只列出前 ${n} 個檔案。`,
+  commitEmpty: '這個 commit 沒有改任何檔案。',
+  copyHash: '複製完整編號',
+  checkedOut: '目前所在',
   noBranch: '沒有分支',
   nestedRepo: '這個資料夾有自己的 git repo。要看它的變更，請把它新增為專案。',
   emptyFolder: '空的',
@@ -2199,6 +2223,20 @@ export function timeAgo(at: string | number, t: Texts): string {
 /** For example "14:32". */
 export const clockTime = (at: string | number, t: Texts) =>
   new Intl.DateTimeFormat(t.locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(at))
+
+/** For example "12/31/2026, 16:32". */
+export function fullTime(at: string, t: Texts): string {
+  const date = new Date(at)
+  if (Number.isNaN(date.getTime())) return at
+  return new Intl.DateTimeFormat(t.locale, {
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(date)
+}
 
 /** Seconds since 1970 or an ISO date, for example as "Dec 27, 19:55". */
 export function resetTime(at: number | string, t: Texts): string {

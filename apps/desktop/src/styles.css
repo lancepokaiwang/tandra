@@ -4001,6 +4001,150 @@ ol.steps-to {
 .image img {
   background: repeating-conic-gradient(var(--hover) 0 25%, transparent 0 50%) 0 0 / 16px 16px;
 }
+/* The history of a repository, with its graph */
+.history {
+  --lane-0: var(--blue);
+  --lane-1: var(--amber);
+  --lane-2: var(--violet);
+  --lane-3: var(--green);
+  --lane-4: var(--red);
+  margin-top: calc(8 * var(--u));
+}
+.history > header {
+  display: flex;
+  align-items: center;
+  gap: calc(6 * var(--u));
+}
+.history .done-fold {
+  flex: 1;
+  width: auto;
+}
+.history select {
+  flex: none;
+  padding: 1px calc(4 * var(--u));
+  font-size: calc(12 * var(--f));
+  color: var(--muted);
+}
+.commits li {
+  position: relative;
+}
+.commits .name {
+  flex: 1;
+}
+.commits .ref {
+  flex: 0 1 auto;
+  min-width: 3ch;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  align-self: center;
+  padding: 0 calc(6 * var(--u));
+  border-radius: calc(6 * var(--r));
+  font: calc(11 * var(--f)) / 1.5 var(--mono);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.commits .ref.others {
+  flex: none;
+}
+.graph {
+  flex: none;
+}
+/* From one end of the row to the other, so that the lines meet. */
+.graph svg {
+  position: absolute;
+  top: -0.5px;
+  height: calc(100% + 1px);
+  overflow: visible;
+}
+.graph path {
+  fill: none;
+  stroke-width: 1.6;
+  vector-effect: non-scaling-stroke;
+}
+.graph i {
+  position: absolute;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 0 calc(-4.5px + 1px + 8 * var(--u));
+  border-radius: 50%;
+}
+.graph i.head {
+  background: var(--panel);
+  border: 2px solid;
+}
+.lane-0 {
+  stroke: var(--lane-0);
+  color: var(--lane-0);
+}
+.lane-1 {
+  stroke: var(--lane-1);
+  color: var(--lane-1);
+}
+.lane-2 {
+  stroke: var(--lane-2);
+  color: var(--lane-2);
+}
+.lane-3 {
+  stroke: var(--lane-3);
+  color: var(--lane-3);
+}
+.lane-4 {
+  stroke: var(--lane-4);
+  color: var(--lane-4);
+}
+.graph i:not(.head) {
+  background: currentColor;
+}
+.history .more {
+  width: 100%;
+  justify-content: center;
+  font-size: calc(12 * var(--f));
+}
+.commit-view {
+  flex: 1;
+  overflow-y: auto;
+  padding: calc(16 * var(--u)) calc(18 * var(--u));
+  animation: fade var(--slow) var(--ease);
+}
+.preview .commit-view h3 {
+  display: block;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  font-size: calc(18 * var(--f));
+  font-weight: 650;
+  color: var(--text);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.commit-view .facts {
+  align-items: center;
+  margin: calc(6 * var(--u)) 0 calc(12 * var(--u));
+}
+.commit-view .hash {
+  display: inline-flex;
+  align-items: center;
+}
+.commit-view code {
+  font-family: var(--mono);
+}
+.commit-view h4 {
+  margin: calc(18 * var(--u)) 0 calc(6 * var(--u));
+  font-weight: 600;
+}
+.commit-view .hint {
+  padding: 0 0 calc(6 * var(--u));
+}
+.commit-change {
+  display: flex;
+  flex-direction: column;
+  margin: calc(4 * var(--u)) 0 calc(10 * var(--u));
+  border: 1px solid var(--line);
+  border-radius: calc(8 * var(--r));
+  overflow: hidden;
+}
 .repository + .repository {
   margin-top: calc(10 * var(--u));
 }

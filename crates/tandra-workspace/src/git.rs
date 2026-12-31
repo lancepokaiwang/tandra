@@ -1,5 +1,6 @@
 //! Reads the state of a repository through the installed `git`.
 
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -214,7 +215,7 @@ pub fn git_diff(root: &Path, path: &str, old_path: Option<&str>) -> Result<Diff>
         "HEAD".to_owned()
     } else {
         // Before the first commit, compare with the empty tree.
-        ok(run(root, &["hash-object", "-t", "tree", "--stdin"])?)?.trim().to_owned()
+        empty_tree(root)?
     };
     let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", "--no-color"];
     let old = old_path.map(literal);
@@ -233,7 +234,12 @@ pub fn git_diff(root: &Path, path: &str, old_path: Option<&str>) -> Result<Diff>
     Ok(cut(out))
 }
 
-fn cut(mut text: String) -> Diff {
+/// Its name depends on the kind of hashes in the repository.
+pub(crate) fn empty_tree(root: &Path) -> Result<String> {
+    Ok(ok(run(root, &["hash-object", "-t", "tree", "--stdin"])?)?.trim().to_owned())
+}
+
+pub(crate) fn cut(mut text: String) -> Diff {
     let truncated = text.len() > DIFF_LIMIT;
     if truncated {
         let end = text.as_bytes()[..DIFF_LIMIT].iter().rposition(|b| *b == b'\n');
@@ -255,7 +261,12 @@ pub(crate) fn has_remote(root: &Path) -> Result<bool> {
 /// `git_diff` switch off the monitor and the diff programs, because looking at
 /// a project should not start them. Content filters such as Git LFS still run:
 /// without them git would report wrong changes. `--no-optional-locks` keeps out of the way of an agent's own git.
-fn run(root: &Path, args: &[&str]) -> Result<Output> {
+pub(crate) fn run(root: &Path, args: &[&str]) -> Result<Output> {
+    run_with(root, args, None)
+}
+
+/// The same for a command that reads all of `input` before it answers.
+pub(crate) fn run_with(root: &Path, args: &[&str], input: Option<&str>) -> Result<Output> {
     let mut command = Command::new("git");
     crate::appimage::leave_std(&mut command);
     command
@@ -269,24 +280,31 @@ fn run(root: &Path, args: &[&str]) -> Result<Output> {
         // its settings. Older versions of git only know the second variable.
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_ALLOW_PROTOCOL", "none")
-        .stdin(Stdio::null());
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    command.output().map_err(|e| match e.kind() {
+    let mut child = command.spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound if root.is_dir() => Error::Git("git is not installed".into()),
         _ => e.into(),
-    })
+    })?;
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        // If git has ended already, its own message says why.
+        let _ = stdin.write_all(input.as_bytes());
+    }
+    Ok(child.wait_with_output()?)
 }
 
-fn text(out: &Output) -> String {
+pub(crate) fn text(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-fn ok(out: Output) -> Result<String> {
+pub(crate) fn ok(out: Output) -> Result<String> {
     if out.status.success() {
         return Ok(text(&out));
     }

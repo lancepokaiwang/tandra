@@ -5,6 +5,7 @@ export type Shown =
   /** With `preview`, it starts as a page instead of its text. */
   | { type: 'file'; path: string; preview?: boolean }
   | { type: 'change'; change: FileChange }
+  | { type: 'commit'; repo: string; hash: string; title: string }
   | { type: 'task'; id: number }
   | { type: 'conversation'; conversation: Conversation }
   /**
@@ -34,6 +35,8 @@ export function keyOf(item: Shown): string {
       return `file ${item.path}`
     case 'change':
       return `change ${item.change.path}`
+    case 'commit':
+      return `commit ${item.repo} ${item.hash}`
     case 'task':
       return `task ${item.id}`
     case 'conversation':

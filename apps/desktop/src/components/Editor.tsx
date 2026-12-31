@@ -26,6 +26,7 @@ import type { Panes, Shown, Tab } from '../panes'
 import { AgentState } from './Agents'
 import { Broken } from './Broken'
 import { ChatView, type Restart } from './Chat'
+import { CommitView } from './CommitView'
 import { ImportFirst } from './Conversations'
 import { LeaveChatDialog, UnsavedDialog } from './Dialogs'
 import { fileIcon, Icon, type IconName } from './Icon'
@@ -425,6 +426,9 @@ const Content = (props: Props & { at: number; tab: Tab; visible: boolean }) => {
           />
         )
       break
+    case 'commit':
+      view = <CommitView projectId={project.id} commit={item} title={item.title} refresh={refresh.current} missing={!project.exists} />
+      break
     case 'task': {
       const task = tasks?.find((task) => task.id === item.id)
       const latest = task?.latest_dispatch
@@ -495,6 +499,8 @@ function describe(
       return [fileIcon(item.path), last(item.path), item.path]
     case 'change':
       return ['branch', t.changesOf(last(item.change.path)), t.changesOf(item.change.path)]
+    case 'commit':
+      return ['commit', item.title, item.title]
     case 'task': {
       const title = `#${item.id} ${tasks?.find((task) => task.id === item.id)?.title ?? ''}`.trim()
       return ['task', title, title]

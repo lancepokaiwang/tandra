@@ -4,6 +4,7 @@ mod account;
 mod agents;
 mod appimage;
 mod chat;
+mod commits;
 mod conversation;
 mod design;
 mod editor;
@@ -18,6 +19,9 @@ mod usage;
 pub use account::{Account, account};
 pub use agents::{ClaudeSession, claude_sessions};
 pub use chat::{Act, Answer, ChatEvent, Chats, Fork, GoalAction, PastHelper, Wish};
+pub use commits::{
+    Commit, CommitDetails, CommitLog, commit_diff, commit_picture, git_commit, git_history,
+};
 pub use conversation::delete_conversation;
 pub use design::{Brief, design_icons};
 #[cfg(windows)]

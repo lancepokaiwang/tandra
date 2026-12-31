@@ -15,14 +15,15 @@ use tandra_history::{
     Conversation, History, Homes, Ledger, Running, Session, Spent, State as Doing, Tool, Watch,
 };
 use tandra_workspace::{
-    Account, Act, Answer, Brief, ChatEvent, Chats, ClaudeSession, CloudJob, Diff, Entry, Fork,
-    GitHubAccount, GoalAction, Limit, Opener, PastHelper, Preview, Program, Pulls, Repository,
-    TerminalEvent, Terminals, ToolSchedule, Wish, account as ask_account, claude_sessions,
-    create_folder, delete_conversation as delete_with_tool, design_icons as draw_icons, find_icon,
-    find_repositories, forget_icon, git_diff, git_init, keep_drawing as keep_svg, keep_icon,
-    list_dir, list_files, old_picture, open_file, open_in, open_in_vscode, open_pulls,
-    openers as find_openers, own_icon, picture as read_picture, preview, repositories,
-    show_in_file_manager, usage, write_file,
+    Account, Act, Answer, Brief, ChatEvent, Chats, ClaudeSession, CloudJob, CommitDetails,
+    CommitLog, Diff, Entry, Fork, GitHubAccount, GoalAction, Limit, Opener, PastHelper, Preview,
+    Program, Pulls, Repository, TerminalEvent, Terminals, ToolSchedule, Wish,
+    account as ask_account, claude_sessions, commit_diff, commit_picture, create_folder,
+    delete_conversation as delete_with_tool, design_icons as draw_icons, find_icon,
+    find_repositories, forget_icon, git_commit, git_diff, git_history, git_init,
+    keep_drawing as keep_svg, keep_icon, list_dir, list_files, old_picture, open_file, open_in,
+    open_in_vscode, open_pulls, openers as find_openers, own_icon, picture as read_picture,
+    preview, repositories, show_in_file_manager, usage, write_file,
 };
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{AppHandle, Manager, State, UserAttentionType, WebviewWindow};
@@ -974,6 +975,56 @@ pub fn project_diff(
         old => old.as_deref(),
     };
     Ok(git_diff(&root, path, old_path)?)
+}
+
+/// The commits of a repository in the project, or `None` if they are still those
+/// that `known` stands for.
+#[tauri::command(async)]
+pub fn project_history(
+    app: State<App>,
+    project_id: i64,
+    repo: String,
+    all: bool,
+    limit: usize,
+    known: Option<String>,
+) -> Result<Option<CommitLog>> {
+    Ok(git_history(&app.repository(project_id, &repo)?, all, limit, known.as_deref())?)
+}
+
+#[tauri::command(async)]
+pub fn project_commit(
+    app: State<App>,
+    project_id: i64,
+    repo: String,
+    hash: String,
+) -> Result<CommitDetails> {
+    Ok(git_commit(&app.repository(project_id, &repo)?, &hash)?)
+}
+
+/// Unlike in `project_diff`, the paths start at the repository.
+#[tauri::command(async)]
+pub fn project_commit_diff(
+    app: State<App>,
+    project_id: i64,
+    repo: String,
+    hash: String,
+    path: String,
+    old_path: Option<String>,
+) -> Result<Diff> {
+    let root = app.repository(project_id, &repo)?;
+    Ok(commit_diff(&root, &hash, &path, old_path.as_deref())?)
+}
+
+#[tauri::command(async)]
+pub fn project_commit_picture(
+    app: State<App>,
+    project_id: i64,
+    repo: String,
+    hash: String,
+    path: String,
+    before: bool,
+) -> Result<Option<Preview>> {
+    Ok(commit_picture(&app.repository(project_id, &repo)?, &hash, &path, before)?)
 }
 
 #[tauri::command(async)]

@@ -158,7 +158,6 @@ export const DiffView = (props: DiffProps) =>
 
 /** A picture before and after the change. */
 function PictureDiff({ projectId, change, refresh, missing }: DiffProps) {
-  const t = useTexts()
   const { kind, path } = change
   const { value, error } = useLoaded(
     path,
@@ -170,23 +169,30 @@ function PictureDiff({ projectId, change, refresh, missing }: DiffProps) {
     0,
     missing,
   )
-  const both = !!value?.before && !!value.after
-  const side = (preview: Preview | null, title: string) =>
+  return (
+    <Frame title={path} error={error} waiting={missing && !value}>
+      {value && <Pictures name={path} deleted={kind === 'deleted'} {...value} />}
+    </Frame>
+  )
+}
+
+/** Those that there are, side by side. */
+export function Pictures(props: { name: string; deleted: boolean; before?: Preview | null; after?: Preview | null }) {
+  const t = useTexts()
+  const { name, before, after } = props
+  const both = !!before && !!after
+  const side = (preview: Preview | null | undefined, title: string) =>
     preview && (
       <figure>
-        {(both || kind === 'deleted') && <figcaption>{title}</figcaption>}
-        <FileContent preview={preview} name={path} />
+        {(both || props.deleted) && <figcaption>{title}</figcaption>}
+        <FileContent preview={preview} name={name} />
       </figure>
     )
   return (
-    <Frame title={path} error={error} waiting={missing && !value}>
-      {value && (
-        <div className={both ? 'pictures both' : 'pictures'}>
-          {side(value.before, t.pictureBefore)}
-          {side(value.after, t.pictureAfter)}
-        </div>
-      )}
-    </Frame>
+    <div className={both ? 'pictures both' : 'pictures'}>
+      {side(before, t.pictureBefore)}
+      {side(after, t.pictureAfter)}
+    </div>
   )
 }
 
@@ -475,7 +481,7 @@ const placeOf = ({ newNo, oldNo, text }: DiffLine): Place | undefined =>
 const isAt = (a: Place, b: Place) => a.line === b.line && a.old === b.old && a.code === b.code
 const keyAt = ({ line, old, code }: Place) => `${old} ${line} ${code}`
 
-const DiffContent = memo(({ path, text, truncated }: { path: string; text: string; truncated: boolean }) => {
+export const DiffContent = memo(({ path, text, truncated }: { path: string; text: string; truncated: boolean }) => {
   const t = useTexts()
   const shared = useComments()
   const all = useSyncExternalStore(shared?.comments.subscribe ?? silent, shared?.comments.all ?? none)

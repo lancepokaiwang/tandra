@@ -58,6 +58,7 @@ import { AutoDispatchSwitch, type DispatchAct, isActive, isUnstarted } from './D
 import { RenameChatDialog } from './Dialogs'
 import { Editor } from './Editor'
 import { FileSearch } from './FileSearch'
+import { titleOfCommit } from './Commits'
 import { Icon } from './Icon'
 import { useMenu, usePathItems } from './Menu'
 import { NewChatButton } from './NewChat'
@@ -922,6 +923,10 @@ export function ProjectView(props: {
                 status={status}
                 selected={shown?.type === 'change' ? shown.change.path : undefined}
                 onOpen={(change) => show({ type: 'change', change })}
+                visible={tab === 'changes' && exists}
+                refresh={refresh}
+                commit={shown?.type === 'commit' ? shown : undefined}
+                onCommit={(repo, commit) => show({ type: 'commit', repo, hash: commit.hash, title: titleOfCommit(commit) })}
               />
             </Broken>
           </div>

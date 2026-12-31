@@ -9,7 +9,7 @@ import { useDrag } from './useDrag'
 
 export const TAB_ICONS: Record<TabId, IconName> = {
   files: 'folder',
-  changes: 'diff',
+  changes: 'source',
   tasks: 'task',
   conversations: 'chat',
   pulls: 'pull',
