@@ -21,7 +21,10 @@ pub use memory::{Checkpoint, ContextNote, Match, NewCheckpoint, NewNote, Note, R
 pub use path::normalize_path;
 pub use project::Project;
 pub use record::{
-    Context, Decision, Handoff, NewHandoff, TaskDetails, TaskHistory, TaskWithHandoff,
+    BriefDispatch, Context, ContextTask, Decision, Handoff, ListedTask, NewHandoff, RecordRef,
+    TaskDetails, TaskHistory, TaskWithHandoff,
 };
-pub use task::{Agent, CheckItem, NewTask, Pause, Status, Task, TaskEvent, TaskPatch, Updated};
+pub use task::{
+    Agent, BriefTask, CheckItem, NewTask, Pause, Status, Task, TaskEvent, TaskPatch, Updated,
+};
 pub use work::Work;

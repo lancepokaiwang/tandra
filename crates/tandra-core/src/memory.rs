@@ -124,6 +124,11 @@ pub struct Match {
     pub task_id: Option<i64>,
     /// All of a note while there is room, and a part of longer records.
     pub text: String,
+    /// Whether `text` is only a part.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+    /// Only to the second if the text is cut. So it never is the `updated_at`
+    /// that replaces a task or a note, which only who has read it all may do.
     pub at: String,
 }
 
@@ -330,7 +335,7 @@ impl Store {
                     lower.contains(word.as_str())
                 })
             })
-            .map(|(kind, id, task_id, text, at)| Match { kind, id, task_id, text, at })
+            .map(|(kind, id, task_id, text, at)| Match { kind, id, task_id, text, cut: false, at })
             .collect();
         found.sort_by(|a, b| b.at.cmp(&a.at));
         found.truncate(limit);
@@ -342,8 +347,11 @@ impl Store {
             let size = one.text.chars().count();
             if one.kind == RecordKind::Note && size <= room {
                 room -= size;
-            } else {
-                one.text = excerpt(&one.text, &words);
+            } else if let Some(part) = excerpt(&one.text, &words) {
+                // Not before they are sorted, which needs all of the time.
+                one.at = to_the_second(&one.at);
+                one.text = part;
+                one.cut = true;
             }
         }
         Ok(found)
@@ -382,10 +390,15 @@ fn find_note(conn: &Connection, project_id: i64, id: i64) -> Result<Note> {
     .ok_or_else(|| Error::Invalid(format!("note {id} was not found in this project")))
 }
 
-fn excerpt(text: &str, words: &[String]) -> String {
+fn to_the_second(at: &str) -> String {
+    at.split_once('.').map_or_else(|| at.to_owned(), |(seconds, _)| format!("{seconds}Z"))
+}
+
+/// The part of a long text around the first match, or `None` if it is short.
+fn excerpt(text: &str, words: &[String]) -> Option<String> {
     let chars: Vec<char> = text.trim().chars().collect();
     if chars.len() <= EXCERPT {
-        return chars.into_iter().collect();
+        return None;
     }
     // Letter by letter, because the lower case of a text can be longer.
     let lower: Vec<char> = chars.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
@@ -402,5 +415,5 @@ fn excerpt(text: &str, words: &[String]) -> String {
     let part: String = chars[start..end].iter().collect();
     let (before, after) =
         (if start > 0 { "…" } else { "" }, if end < chars.len() { "…" } else { "" });
-    format!("{before}{part}{after}")
+    Some(format!("{before}{part}{after}"))
 }

@@ -6,8 +6,8 @@ use serde::Serialize;
 use crate::db::now;
 use crate::task::{find_task, patch_task};
 use crate::{
-    Agent, Checkpoint, ContextNote, Dispatch, Error, Pause, Project, Result, Status, Store, Task,
-    TaskEvent, TaskPatch,
+    Agent, BriefTask, Checkpoint, ContextNote, Dispatch, DispatchKind, DispatchStatus, Error,
+    Pause, Project, Result, Status, Store, Task, TaskEvent, TaskPatch,
 };
 
 const CONTEXT_HANDOFFS: i64 = 5;
@@ -50,14 +50,66 @@ pub struct Decision {
 
 /// A task as listed, with the handoff to continue from and its dispatch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct TaskWithHandoff {
+pub struct TaskWithHandoff<T = Task> {
     #[serde(flatten)]
-    pub task: Task,
+    pub task: T,
     pub latest_handoff: Option<Handoff>,
     /// Only if it is newer than the handoff.
     pub latest_progress: Option<Checkpoint>,
     /// The latest work dispatch, or its review if there is one.
     pub latest_dispatch: Option<Dispatch>,
+}
+
+/// What a list says about a dispatch. The details of the task have the rest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BriefDispatch {
+    pub id: i64,
+    pub kind: DispatchKind,
+    pub to: Agent,
+    pub status: DispatchStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<bool>,
+}
+
+impl From<Dispatch> for BriefDispatch {
+    fn from(d: Dispatch) -> BriefDispatch {
+        BriefDispatch { id: d.id, kind: d.kind, to: d.to, status: d.status, accepted: d.accepted }
+    }
+}
+
+/// Where a record is, for the search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecordRef {
+    pub id: i64,
+    pub at: String,
+}
+
+/// A task as an agent sees it in the list of all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum ListedTask {
+    Open(Box<TaskWithHandoff<BriefTask>>),
+    /// There are ever more of these, so they come without their text.
+    Done {
+        id: i64,
+        title: String,
+        status: Status,
+        assignee: Option<Agent>,
+        parent_id: Option<i64>,
+        latest_dispatch: Option<BriefDispatch>,
+        latest_handoff: Option<RecordRef>,
+        latest_progress: Option<RecordRef>,
+    },
+}
+
+/// An unfinished task as an agent sees it before it starts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ContextTask {
+    #[serde(flatten)]
+    pub task: BriefTask,
+    /// Only one that is not over: it says who works on the task, or soon will.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_dispatch: Option<BriefDispatch>,
 }
 
 /// Everything that has happened to a task. Every list is oldest first.
@@ -88,10 +140,10 @@ pub struct TaskDetails {
 
 /// What an agent needs to resume work. Every list is newest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Context {
+pub struct Context<T = Task> {
     pub project: Project,
     /// Unfinished tasks only.
-    pub tasks: Vec<Task>,
+    pub tasks: Vec<T>,
     pub handoffs: Vec<Handoff>,
     pub decisions: Vec<Decision>,
     /// Of unfinished tasks, saved after their latest handoff.
@@ -164,6 +216,41 @@ impl Store {
             .collect())
     }
 
+    /// The same for agents, who pay for every word that they read.
+    pub fn list_tasks_for_agent(
+        &self,
+        project_id: i64,
+        include_done: bool,
+    ) -> Result<Vec<ListedTask>> {
+        let brief = |one: TaskWithHandoff| {
+            let TaskWithHandoff { task, latest_handoff, latest_progress, latest_dispatch } = one;
+            let is_done = task.status == Status::Done;
+            let goes_on = latest_dispatch.as_ref().is_some_and(Dispatch::is_open);
+            if is_done && !goes_on {
+                return ListedTask::Done {
+                    id: task.id,
+                    title: task.title,
+                    status: task.status,
+                    assignee: task.assignee,
+                    parent_id: task.parent_id,
+                    latest_dispatch: latest_dispatch.map(BriefDispatch::from),
+                    latest_handoff: latest_handoff.map(|h| RecordRef { id: h.id, at: h.at }),
+                    latest_progress: latest_progress.map(|p| RecordRef { id: p.id, at: p.at }),
+                };
+            }
+            // A window of version 0.2.0 tells the reviewer to read the task here.
+            let task = if is_done { BriefTask::whole(task) } else { BriefTask::new(task) };
+            ListedTask::Open(Box::new(TaskWithHandoff {
+                task,
+                latest_handoff,
+                latest_progress,
+                latest_dispatch,
+            }))
+        };
+        let all = self.list_tasks_with_handoff(project_id, include_done)?;
+        Ok(all.into_iter().map(brief).collect())
+    }
+
     pub fn task_history(&self, project_id: i64, task_id: i64) -> Result<TaskHistory> {
         find_task(&self.conn, project_id, task_id)?;
         let handoffs = self
@@ -225,6 +312,21 @@ impl Store {
         )?;
         let id = self.conn.last_insert_rowid();
         Ok(Decision { id, content: content.to_owned(), reason: reason.to_owned(), at })
+    }
+
+    /// The same for agents: see [`Store::list_tasks_for_agent`].
+    pub fn context_for_agent(&self, project_id: i64) -> Result<Context<ContextTask>> {
+        let Context { project, tasks, handoffs, decisions, progress, notes } =
+            self.context(project_id)?;
+        let mut dispatches = self.latest_dispatches(project_id)?;
+        let tasks = tasks.into_iter().map(|task| {
+            let latest = dispatches.remove(&task.id).filter(Dispatch::is_open);
+            ContextTask {
+                task: BriefTask::new(task),
+                latest_dispatch: latest.map(BriefDispatch::from),
+            }
+        });
+        Ok(Context { project, tasks: tasks.collect(), handoffs, decisions, progress, notes })
     }
 
     pub fn context(&self, project_id: i64) -> Result<Context> {

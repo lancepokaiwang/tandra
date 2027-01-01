@@ -123,7 +123,8 @@ export const askReview = (run: Claimed, language: string) =>
 1. Call get_task of the tandra MCP server with this folder as project_path and task_id ${run.task_id}. If there is no get_task, use list_tasks with include_done true, because the task is done. Read its description and its checklist, with what the work has to meet, and its latest handoff.
 2. Call get_project_context for the decisions of the project, which the work has to follow, too.
 3. Check the files themselves and run the tests that cover the work. Do not rely on what the handoff says.
-4. Call review_dispatch with dispatch_id ${run.id}, from "${run.to}" and accept true or false. If you return the work, write in note what has to change.
+4. If you return the work, first take the check off each item of the checklist that is not true, with check_items and done false. You may do that in a review.
+5. Call review_dispatch with dispatch_id ${run.id}, from "${run.to}" and accept true or false. If you return the work, write in note what has to change.
 
 Do not change the status of the task, and do not write a handoff, even if the instructions of the tandra server ask for it: review_dispatch does what is needed.
 

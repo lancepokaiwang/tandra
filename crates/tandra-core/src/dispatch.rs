@@ -73,6 +73,13 @@ pub struct Dispatch {
 }
 
 impl Dispatch {
+    /// Whether its result is still to come. A review can have given it while
+    /// its chat still says the last words.
+    pub(crate) fn is_open(&self) -> bool {
+        use DispatchStatus::*;
+        matches!(self.status, Pending | Queued | Running | Waiting) && self.accepted.is_none()
+    }
+
     /// Leaves `depends_on` empty, because it is in another table.
     fn from_row(row: &Row) -> rusqlite::Result<Dispatch> {
         Ok(Dispatch {

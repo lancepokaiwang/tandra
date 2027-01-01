@@ -167,7 +167,8 @@ struct SaveNoteParams {
     /// The note to replace. Leave out for a new one.
     note_id: Option<i64>,
     /// With `note_id`: the `updated_at` of the note as you have read it. The
-    /// search calls it `at`.
+    /// search calls it `at`, but not if `cut` is true: then read all of the
+    /// note first, with `note:` and its id.
     updated_at: Option<String>,
     /// At most 100 characters.
     title: String,
@@ -182,9 +183,11 @@ struct SearchRecordsParams {
     project_path: String,
     /// Words that all have to be in the record. `#12` means task 12.
     /// `note:5`, `handoff:5`, `progress:5` or `decision:5` gives all of the
-    /// one with this id. Other long records are cut.
+    /// one with this id. Other long records are cut and say so with `cut`:
+    /// read all of a task with get_task.
     query: String,
-    /// Defaults to 20, at most 50.
+    /// Defaults to 20, at most 50. If you get as many as this,
+    /// there may be more: use more exact words.
     limit: Option<usize>,
 }
 
@@ -245,20 +248,20 @@ impl Tandra {
     }
 
     #[tool(
-        description = "Read the project's unfinished tasks, latest handoffs, progress and decisions, and its notes. Leave a task with `paused` alone until the user wants it to go on. Always call this before you start working.",
+        description = "Read the project's unfinished tasks, latest handoffs, progress and decisions, and its notes. Leave a task with `paused` alone until the user wants it to go on. A long description is cut: read all of it with get_task before you work on its task. Always call this before you start working.",
         annotations(read_only_hint = true)
     )]
     fn get_project_context(&self, Parameters(p): Parameters<ProjectParams>) -> ToolResult {
-        self.run(&p.project_path, |store, project| store.context(project.id))
+        self.run(&p.project_path, |store, project| store.context_for_agent(project.id))
     }
 
     #[tool(
-        description = "List the project's tasks, newest first, each with its latest handoff. For one task, use get_task instead.",
+        description = "List the project's tasks, newest first, each with its latest handoff. Finished tasks come without their text, and long descriptions are cut: use get_task for all of one task.",
         annotations(read_only_hint = true)
     )]
     fn list_tasks(&self, Parameters(p): Parameters<ListTasksParams>) -> ToolResult {
         self.run(&p.project_path, |store, project| {
-            store.list_tasks_with_handoff(project.id, p.include_done.unwrap_or(false))
+            store.list_tasks_for_agent(project.id, p.include_done.unwrap_or(false))
         })
     }
 
@@ -408,7 +411,7 @@ impl Tandra {
     }
 
     #[tool(
-        description = "Give the result of a review of dispatched work. Only call this when a review message asks you to, with the id that it names. Returning the work sets its task to todo and hands your note to the agent that did it; it is not dispatched again."
+        description = "Give the result of a review of dispatched work. Only call this when a review message asks you to, with the id that it names. Before you return work, take the check off each item of the checklist that is not true, with check_items. Returning the work sets its task to todo and hands your note to the agent that did it; it is not dispatched again."
     )]
     fn review_dispatch(&self, Parameters(p): Parameters<ReviewDispatchParams>) -> ToolResult {
         let review = Review {

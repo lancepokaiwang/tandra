@@ -85,6 +85,72 @@ pub struct Task {
     pub checklist: Vec<CheckItem>,
 }
 
+/// A task among others, as an agent sees it. Everybody reads the lists, but a
+/// long description only matters to who starts the task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BriefTask {
+    pub id: i64,
+    pub project_id: i64,
+    pub title: String,
+    pub description: String,
+    pub status: Status,
+    pub assignee: Option<Agent>,
+    /// Only with all of the description, because a description can be replaced
+    /// only by who has read it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    pub parent_id: Option<i64>,
+    pub after: Vec<i64>,
+    pub paused: Option<String>,
+    pub paused_by_user: bool,
+    pub checklist: Vec<CheckItem>,
+}
+
+const BRIEF: usize = 1500;
+const CUT: &str = " more characters: read them with get_task before you work on it)";
+
+/// Whether the text ends as a cut description does.
+fn is_cut(text: &str) -> bool {
+    text.trim_end()
+        .strip_suffix(CUT)
+        .and_then(|rest| rest.rsplit_once("… ("))
+        .is_some_and(|(_, count)| !count.is_empty() && count.bytes().all(|b| b.is_ascii_digit()))
+}
+
+impl BriefTask {
+    pub(crate) fn whole(task: Task) -> BriefTask {
+        let Task { id, project_id, title, description, status, assignee, updated_at, .. } = task;
+        let Task { parent_id, after, paused, paused_by_user, checklist, .. } = task;
+        BriefTask {
+            id,
+            project_id,
+            title,
+            description,
+            status,
+            assignee,
+            updated_at: Some(updated_at),
+            parent_id,
+            after,
+            paused,
+            paused_by_user,
+            checklist,
+        }
+    }
+
+    /// Cuts a long description, but not of a task in progress: who works on it
+    /// may read it here again after their conversation was summarized.
+    pub(crate) fn new(task: Task) -> BriefTask {
+        let mut brief = BriefTask::whole(task);
+        let more = brief.description.chars().count().saturating_sub(BRIEF);
+        if more > 0 && brief.status != Status::InProgress {
+            let start: String = brief.description.chars().take(BRIEF).collect();
+            brief.description = format!("{start}… ({more}{CUT}");
+            brief.updated_at = None;
+        }
+        brief
+    }
+}
+
 /// One thing that has to be true before the task is done.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckItem {
@@ -332,6 +398,12 @@ impl Store {
         patch: TaskPatch,
         seen: Option<&str>,
     ) -> Result<Updated> {
+        if patch.description.as_deref().is_some_and(is_cut) {
+            return Err(Error::Invalid(format!(
+                "nothing was changed: this description ends where a list has cut it. Read all of \
+                 task {task_id} with get_task first"
+            )));
+        }
         let tx = self.write_tx()?;
         let old = find_task(&tx, project_id, task_id)?;
         let items: Vec<&str> = old.checklist.iter().map(|item| item.text.as_str()).collect();

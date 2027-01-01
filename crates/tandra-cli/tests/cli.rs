@@ -60,6 +60,16 @@ fn relative_paths_are_resolved_from_the_current_folder() {
     assert!(e.run(&sub, "en", &["context"]).status.success());
 }
 
+/// What agents read of it is cut, but people have no other command for it.
+#[test]
+fn the_context_shows_all_of_a_long_description() {
+    let e = Env::new();
+    e.ok(&["project", "add", "."]);
+    let long = format!("{} the last condition", "word ".repeat(600));
+    e.ok(&["task", "add", "a", "--desc", &long]);
+    assert!(e.ok(&["context"]).contains(&long));
+}
+
 #[test]
 fn missing_folder_is_rejected() {
     let e = Env::new();

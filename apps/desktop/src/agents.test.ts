@@ -81,6 +81,8 @@ test('a review is not a handover, and gives its result with the right names', ()
   expect(text).toMatch(/get_task .*task_id 7\. .*list_tasks .*include_done true/)
   expect(text).toMatch(/get_project_context .*decisions/)
   expect(text).toContain('Do not change the status of the task, and do not write a handoff')
+  // What is not true any more loses its check, before the work goes back.
+  expect(text).toMatch(/check_items .*done false.*\n.*review_dispatch/)
 })
 
 test('an agent that takes over checks what the task waits for before it assigns the task', () => {

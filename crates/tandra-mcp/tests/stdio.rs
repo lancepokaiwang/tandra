@@ -294,6 +294,18 @@ fn tool_descriptions_carry_the_workflow() {
     let update = description("update_task");
     assert!(update.contains("in_progress") && update.contains("done"), "{update}");
     assert!(description("add_handoff").contains("before you stop"));
+    // What the lists leave out, and where it is.
+    assert!(description("get_project_context").contains("get_task"));
+    assert!(description("list_tasks").contains("Finished tasks come without their text"));
+    let review = description("review_dispatch");
+    assert!(review.contains("check_items") && review.contains("Before you return"), "{review}");
+    let schema = |name: &str, field: &str| {
+        let tools = r["result"]["tools"].as_array().unwrap();
+        let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+        tool["inputSchema"]["properties"][field]["description"].to_string()
+    };
+    assert!(schema("search_records", "limit").contains("there may be more"));
+    assert!(schema("save_note", "updated_at").contains("`cut`"));
 }
 
 /// The window finds the handoff that it has asked for by this code.
@@ -376,6 +388,11 @@ fn a_returned_review_hands_the_task_back() {
     let list = s.ok("list_tasks", json!({ "project_path": PROJECT }));
     assert_eq!(list[0]["status"], "todo");
     assert_eq!(list[0]["latest_handoff"]["next"], "補測試");
+    // A dispatch that is over says nothing about who works on the task now.
+    assert_eq!(list[0]["latest_dispatch"]["id"], review);
+    let context = s.ok("get_project_context", json!({ "project_path": PROJECT }));
+    assert_eq!(context["tasks"][0]["id"], task["id"]);
+    assert!(context["tasks"][0].get("latest_dispatch").is_none());
 }
 
 #[test]
@@ -602,4 +619,228 @@ fn one_task_can_be_read_and_changed_safely() {
     assert_eq!((&read["description"], &read["handoffs"][0]["next"]), (&json!("old"), &json!("n")));
     words["updated_at"] = read["updated_at"].clone();
     assert_eq!(s.ok("update_task", words)["description"], "new");
+}
+
+/// A description that no list gives in full.
+fn long(start: &str) -> String {
+    format!("{start} {} the last condition", "word ".repeat(600))
+}
+
+fn error_of(r: &Value) -> String {
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    r["result"]["content"][0]["text"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_cut_result_of_the_search_does_not_prove_that_its_record_was_read() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let p = PROJECT;
+    let task = s.ok(
+        "create_task",
+        json!({ "project_path": p, "title": "a", "description": long("needle") }),
+    );
+    // A note is shown in full only while there is room for it.
+    let mut note = Value::Null;
+    for i in 0..3 {
+        note = s.ok(
+            "save_note",
+            json!({ "project_path": p, "from": "codex", "title": format!("n{i}"), "content": format!("needle {}", "z".repeat(3900)) }),
+        );
+    }
+    let found = s.ok("search_records", json!({ "project_path": p, "query": "needle" }));
+    let of = |kind: &str, id: &Value| {
+        let all = found.as_array().unwrap();
+        all.iter().find(|m| m["kind"] == kind && m["id"] == *id).unwrap().clone()
+    };
+    let cut = of("task", &task["id"]);
+    assert_eq!(cut["cut"], true);
+    assert!(!cut["text"].as_str().unwrap().contains("the last condition"));
+    let refused = s.call(
+        "update_task",
+        json!({ "project_path": p, "task_id": task["id"], "description": "new", "updated_at": cut["at"] }),
+    );
+    // The answer has all of it, so the agent can go on from there.
+    assert!(error_of(&refused).contains("the last condition"));
+
+    let whole = of("note", &note["id"]);
+    assert_eq!((&whole["cut"], &whole["at"]), (&Value::Null, &note["updated_at"]));
+    let cut = found.as_array().unwrap().iter().find(|m| m["kind"] == "note" && m["cut"] == true);
+    let cut = cut.expect("no note was cut").clone();
+    let mut change = json!({
+        "project_path": p, "from": "codex", "note_id": cut["id"], "updated_at": cut["at"],
+        "title": "n", "content": "new"
+    });
+    assert!(error_of(&s.call("save_note", change.clone())).contains(&"z".repeat(3900)));
+    let all = s
+        .ok("search_records", json!({ "project_path": p, "query": format!("note:{}", cut["id"]) }));
+    assert_eq!(all[0]["cut"], Value::Null);
+    change["updated_at"] = all[0]["at"].clone();
+    assert_eq!(s.ok("save_note", change)["content"], "new");
+}
+
+#[test]
+fn a_short_result_of_the_search_is_all_of_its_record() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let p = PROJECT;
+    let task =
+        s.ok("create_task", json!({ "project_path": p, "title": "a", "description": "needle" }));
+    let found = s.ok("search_records", json!({ "project_path": p, "query": "needle" }));
+    assert_eq!((&found[0]["cut"], &found[0]["at"]), (&Value::Null, &task["updated_at"]));
+}
+
+#[test]
+fn cut_results_stay_in_their_order() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let p = PROJECT;
+    // Within a second, where a time without its fraction says nothing.
+    for i in 0..4 {
+        let task = s.ok(
+            "create_task",
+            json!({ "project_path": p, "title": i.to_string(), "description": long("needle") }),
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        s.ok(
+            "save_progress",
+            json!({ "project_path": p, "task_id": task["id"], "from": "codex", "done": "needle", "next": "" }),
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let found = s.ok("search_records", json!({ "project_path": p, "query": "needle" }));
+    let kinds: Vec<_> = found.as_array().unwrap().iter().map(|m| m["kind"].clone()).collect();
+    assert_eq!(kinds, ["progress", "task"].repeat(4));
+}
+
+#[test]
+fn the_context_cuts_what_only_matters_to_who_starts_the_task() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let p = PROJECT;
+    let new = |s: &mut Server, description: &str| {
+        s.ok(
+            "create_task",
+            json!({ "project_path": p, "title": "a", "description": description, "checklist": ["c"] }),
+        )["id"]
+            .clone()
+    };
+    let short = new(&mut s, &"語".repeat(1500));
+    let waiting = new(&mut s, &"語".repeat(1501));
+    let started = new(&mut s, &long("x"));
+    let begun = s.ok(
+        "update_task",
+        json!({ "project_path": p, "task_id": started, "status": "in_progress" }),
+    );
+    // Who starts a task gets all of it.
+    assert_eq!(begun["description"], long("x"));
+    let work = s.ok(
+        "dispatch_task",
+        json!({ "project_path": p, "task_id": waiting, "from": "claude-code", "to": "codex" }),
+    );
+
+    for tool in ["get_project_context", "list_tasks"] {
+        let answer = s.ok(tool, json!({ "project_path": p }));
+        let tasks = if tool == "list_tasks" { &answer } else { &answer["tasks"] };
+        let of =
+            |id: &Value| tasks.as_array().unwrap().iter().find(|t| t["id"] == *id).unwrap().clone();
+        assert_eq!(of(&short)["description"], "語".repeat(1500), "{tool}");
+        assert!(of(&short)["updated_at"].is_string());
+        assert_eq!(of(&started)["description"], long("x"), "{tool}");
+        assert!(of(&started)["updated_at"].is_string());
+        let cut = of(&waiting);
+        let text = cut["description"].as_str().unwrap();
+        assert!(text.starts_with(&"語".repeat(1500)) && !text.contains(&"語".repeat(1501)));
+        assert!(
+            text.ends_with("… (1 more characters: read them with get_task before you work on it)")
+        );
+        assert_eq!(cut.get("updated_at"), None);
+        assert_eq!(cut["checklist"][0]["text"], "c");
+        assert_eq!(cut["latest_dispatch"]["id"], work["id"], "{tool}");
+        assert_eq!(cut["latest_dispatch"]["status"], "pending");
+    }
+    let context = s.ok("get_project_context", json!({ "project_path": p }));
+    assert_eq!(
+        context["tasks"].as_array().unwrap().iter().find(|t| t["id"] == waiting).unwrap()["latest_dispatch"],
+        json!({ "id": work["id"], "kind": "work", "to": "codex", "status": "pending" })
+    );
+}
+
+#[test]
+fn a_cut_description_cannot_be_saved() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let p = PROJECT;
+    let task =
+        s.ok("create_task", json!({ "project_path": p, "title": "a", "description": long("x") }));
+    let context = s.ok("get_project_context", json!({ "project_path": p }));
+    let cut = context["tasks"][0]["description"].as_str().unwrap();
+    let mut change = json!({
+        "project_path": p, "task_id": task["id"], "description": cut, "updated_at": task["updated_at"]
+    });
+    assert!(error_of(&s.call("update_task", change.clone())).contains("get_task"));
+    let read = s.ok("get_task", json!({ "project_path": p, "task_id": task["id"] }));
+    assert_eq!(read["description"], long("x"));
+    // Only the mark at the end counts: a task can be about it.
+    change["description"] = json!(format!("{cut} is what the list says"));
+    s.ok("update_task", change);
+}
+
+#[test]
+fn finished_tasks_are_listed_without_their_text() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let p = PROJECT;
+    let new = |s: &mut Server| {
+        s.ok(
+            "create_task",
+            json!({ "project_path": p, "title": "a", "description": long("x"), "checklist": ["c"] }),
+        )["id"]
+            .clone()
+    };
+    let (plain, reviewed) = (new(&mut s), new(&mut s));
+    let handoff = s.ok(
+        "add_handoff",
+        json!({ "project_path": p, "task_id": plain, "from": "codex", "done": "d", "next": "n" }),
+    );
+    std::thread::sleep(Duration::from_millis(5));
+    let progress = s.ok(
+        "save_progress",
+        json!({ "project_path": p, "task_id": plain, "from": "codex", "done": "d", "next": "n" }),
+    );
+    s.ok("update_task", json!({ "project_path": p, "task_id": plain, "status": "done" }));
+    let work = s.ok(
+        "dispatch_task",
+        json!({ "project_path": p, "task_id": reviewed, "from": "claude-code", "to": "codex" }),
+    );
+    let review = start_review(dir.path(), work["id"].as_i64().unwrap());
+    let listed = |s: &mut Server, id: &Value| {
+        let list = s.ok("list_tasks", json!({ "project_path": p, "include_done": true }));
+        list.as_array().unwrap().iter().find(|t| t["id"] == *id).unwrap().clone()
+    };
+
+    assert_eq!(
+        listed(&mut s, &plain),
+        json!({
+            "id": plain, "title": "a", "status": "done", "assignee": null, "parent_id": null,
+            "latest_dispatch": null,
+            "latest_handoff": { "id": handoff["id"], "at": handoff["at"] },
+            "latest_progress": { "id": progress["id"], "at": progress["at"] }
+        })
+    );
+    // The review of an older app reads what the work has to meet from here.
+    let under_review = listed(&mut s, &reviewed);
+    assert_eq!(under_review["description"], long("x"));
+    assert_eq!(under_review["checklist"][0]["text"], "c");
+
+    s.ok(
+        "review_dispatch",
+        json!({ "project_path": p, "dispatch_id": review, "from": "claude-code", "accept": true }),
+    );
+    let over = listed(&mut s, &reviewed);
+    assert_eq!(over.get("description"), None);
+    assert_eq!(
+        over["latest_dispatch"],
+        json!({ "id": review, "kind": "review", "to": "claude-code", "status": "running", "accepted": true })
+    );
 }
