@@ -15,12 +15,12 @@ import { type Comment, useComments } from '../comments'
 import { type DiffLine, parseDiff } from '../diff'
 import type { Drafts } from '../drafts'
 import { useLoaded } from '../hooks'
-import { highlight } from '../highlight'
+import { highlight, highlightDiff } from '../highlight'
 import { describeError, useTexts } from '../i18n'
 import { insideProject, isExternal, localPath, renderMarkdown, resolveLink } from '../markdown'
 import { CopyButton } from './CopyButton'
 import { CommentForm, CommentsBar, CommentText } from './DiffComments'
-import { fileIcon, Icon } from './Icon'
+import { fileIcon, Icon, type IconName } from './Icon'
 import { TextEditor } from './TextEditor'
 
 /** More rows than this make the window slow. */
@@ -40,8 +40,11 @@ export function FileView(props: {
   refresh: number
   /** Whether the folder of the project is missing. Then nothing is read. */
   missing: boolean
-  /** Whether to start with the preview, where there is one. */
-  preview?: boolean
+  /**
+   * With `preview` it starts as a page, where there is one. Without the word, a
+   * file that is open stays as it is. A new object each time it is asked for.
+   */
+  request: { preview?: boolean }
   drafts: Drafts
   /** Opens another file, for links. */
   onOpen: (path: string) => void
@@ -52,7 +55,10 @@ export function FileView(props: {
 }) {
   const t = useTexts()
   const { projectId, path, drafts } = props
-  const [rendered, setRendered] = useState(props.preview ?? false)
+  const [rendered, setRendered] = useState(props.request.preview ?? false)
+  useEffect(() => {
+    if (props.request.preview === false) setRendered(false)
+  }, [props.request])
   /** Counts what was saved here, after which the file is read again at once. */
   const [saved, setSaved] = useState(0)
   const { value, error } = useLoaded(
@@ -151,13 +157,42 @@ export function FileView(props: {
   )
 }
 
-type DiffProps = Parameters<typeof TextDiff>[0]
+type DiffProps = {
+  projectId: number
+  change: FileChange
+  refresh: number
+  missing: boolean
+  /** Opens the changed file that comes before or after. Missing if there is no other. */
+  onStep?: (by: Step) => void
+  onEdit: () => void
+}
+export type Step = 1 | -1
+
+/** A small button in the title. */
+const Act = (props: { icon: IconName; label: string; off?: boolean; step?: Step; onClick: (e: MouseEvent) => void }) => (
+  <button className="ghost" aria-label={props.label} title={props.label} disabled={props.off} data-step={props.step} onClick={props.onClick}>
+    <Icon name={props.icon} size={14} />
+  </button>
+)
+
+/** The ways from a change to the next one, and to its file. */
+function FileActs({ change, missing, onStep, onEdit }: DiffProps) {
+  const t = useTexts()
+  return (
+    <>
+      <Act icon="back" label={t.previousFile} off={!onStep} step={-1} onClick={() => onStep!(-1)} />
+      <Act icon="arrow" label={t.nextFile} off={!onStep} step={1} onClick={() => onStep!(1)} />
+      <Act icon="edit" label={t.editFile} off={missing || change.kind === 'deleted'} onClick={onEdit} />
+    </>
+  )
+}
 
 export const DiffView = (props: DiffProps) =>
   isPicture(props.change.path) ? <PictureDiff {...props} /> : <TextDiff {...props} />
 
 /** A picture before and after the change. */
-function PictureDiff({ projectId, change, refresh, missing }: DiffProps) {
+function PictureDiff(props: DiffProps) {
+  const { projectId, change, refresh, missing } = props
   const { kind, path } = change
   const { value, error } = useLoaded(
     path,
@@ -170,7 +205,7 @@ function PictureDiff({ projectId, change, refresh, missing }: DiffProps) {
     missing,
   )
   return (
-    <Frame title={path} error={error} waiting={missing && !value}>
+    <Frame title={path} error={error} waiting={missing && !value} action={<FileActs {...props} />}>
       {value && <Pictures name={path} deleted={kind === 'deleted'} {...value} />}
     </Frame>
   )
@@ -196,12 +231,23 @@ export function Pictures(props: { name: string; deleted: boolean; before?: Previ
   )
 }
 
-function TextDiff(props: {
-  projectId: number
-  change: FileChange
-  refresh: number
-  missing: boolean
-}) {
+/** The part that `by` leads to, counted from the last one or from what is seen now. After the end it starts again. */
+function stepTo(rows: HTMLElement[], here: number | undefined, by: Step): number {
+  const { top, bottom } = rows[0]!.closest('.code')!.getBoundingClientRect()
+  const tops = rows.map((row) => row.getBoundingClientRect().top)
+  let from = here
+  if (from === undefined || from >= rows.length || tops[from]! < top - 1 || tops[from]! >= bottom) {
+    // Going back leads to the start of the one that is only seen in part.
+    from = by === 1 ? tops.findLastIndex((one) => one <= top + 1) : tops.findIndex((one) => one >= top - 1)
+    if (from < 0) from = by === 1 ? -1 : rows.length
+  }
+  return (from + by + rows.length) % rows.length
+}
+
+function TextDiff(props: DiffProps) {
+  const t = useTexts()
+  /** The part of the change that the buttons have led to. */
+  const [here, setHere] = useState<number>()
   const { path, old_path } = props.change
   const { value, error } = useLoaded(
     `${old_path ?? ''}\0${path}`,
@@ -210,13 +256,29 @@ function TextDiff(props: {
     0,
     props.missing,
   )
+  // Lines of the file have a sign before them.
+  const parts = useMemo(() => value?.text.match(/^@@ /gm)?.length ?? 0, [value?.text])
+  const step = (by: Step) => (e: MouseEvent) => {
+    const rows = [...e.currentTarget.closest('.content')!.querySelectorAll<HTMLElement>('tr.hunk')]
+    if (rows.length === 0) return
+    const next = stepTo(rows, here, by)
+    setHere(next)
+    rows[next]!.scrollIntoView({ block: 'start' })
+  }
   return (
     <Frame
       title={old_path ? `${old_path} → ${path}` : path}
       error={error}
       waiting={props.missing && !value}
+      action={
+        <>
+          <Act icon="up" label={t.previousHunk} off={parts < 2} onClick={step(-1)} />
+          <Act icon="down" label={t.nextHunk} off={parts < 2} onClick={step(1)} />
+          <FileActs {...props} />
+        </>
+      }
     >
-      {value && <DiffContent path={path} text={value.text} truncated={value.truncated} />}
+      {value && <DiffContent path={path} text={value.text} truncated={value.truncated} here={here} />}
       {value && <CommentsBar missing={props.missing} />}
     </Frame>
   )
@@ -481,7 +543,8 @@ const placeOf = ({ newNo, oldNo, text }: DiffLine): Place | undefined =>
 const isAt = (a: Place, b: Place) => a.line === b.line && a.old === b.old && a.code === b.code
 const keyAt = ({ line, old, code }: Place) => `${old} ${line} ${code}`
 
-export const DiffContent = memo(({ path, text, truncated }: { path: string; text: string; truncated: boolean }) => {
+export const DiffContent = memo((props: { path: string; text: string; truncated: boolean; /** The part that is marked. */ here?: number }) => {
+  const { path, text, truncated, here } = props
   const t = useTexts()
   const shared = useComments()
   const all = useSyncExternalStore(shared?.comments.subscribe ?? silent, shared?.comments.all ?? none)
@@ -494,6 +557,8 @@ export const DiffContent = memo(({ path, text, truncated }: { path: string; text
     // The file names are already in the title.
     return all.filter((l) => l.kind !== 'meta' || !/^(diff|index|---|\+\+\+) /.test(l.text)).slice(0, MAX_DIFF_LINES + 1)
   }, [text])
+  const html = useMemo(() => highlightDiff(path, lines.slice(0, MAX_DIFF_LINES)), [path, lines])
+  const marked = useMemo(() => lines.flatMap((line, i) => (line.kind === 'hunk' ? i : []))[here ?? -1], [lines, here])
   const ours = useMemo(() => all.filter((one) => one.path === path), [all, path])
   const shown = useMemo(() => new Set(lines.flatMap((line) => placeOf(line) ?? []).map(keyAt)), [lines])
   const begin = useCallback((place: Place) => {
@@ -533,11 +598,11 @@ export const DiffContent = memo(({ path, text, truncated }: { path: string; text
           <tbody onKeyDown={move}>
             {lines.slice(0, MAX_DIFF_LINES).map((line, i) => {
               const place = placeOf(line)
-              const here = place && ours.length > 0 ? ours.filter((one) => isAt(one, place)) : []
+              const said = place && ours.length > 0 ? ours.filter((one) => isAt(one, place)) : []
               return (
                 <Fragment key={i}>
-                  <DiffRow line={line} first={i === first} onComment={shared ? begin : undefined} />
-                  {here.map((one) => (
+                  <DiffRow line={line} html={html[i]} here={i === marked} first={i === first} onComment={shared ? begin : undefined} />
+                  {said.map((one) => (
                     <tr key={one.id} className="commented">
                       <td colSpan={3}>
                         <CommentText comment={one} />
@@ -559,7 +624,8 @@ export const DiffContent = memo(({ path, text, truncated }: { path: string; text
   )
 })
 
-const DiffRow = memo(({ line, first, onComment }: { line: DiffLine; first: boolean; onComment?: (place: Place) => void }) => {
+const DiffRow = memo((props: { line: DiffLine; html: string | undefined; here: boolean; first: boolean; onComment?: (place: Place) => void }) => {
+  const { line, html, here, first, onComment } = props
   const t = useTexts()
   const place = placeOf(line)
   const number = (no: number | undefined, own: boolean) => {
@@ -572,10 +638,10 @@ const DiffRow = memo(({ line, first, onComment }: { line: DiffLine; first: boole
     )
   }
   return (
-    <tr className={line.kind}>
+    <tr className={here ? `${line.kind} here` : line.kind}>
       <td>{number(line.oldNo, line.newNo === undefined)}</td>
       <td>{number(line.newNo, line.newNo !== undefined)}</td>
-      <td>{line.text}</td>
+      {html === undefined ? <td key="plain">{line.text}</td> : <td key="colored" dangerouslySetInnerHTML={{ __html: html }} />}
     </tr>
   )
 })

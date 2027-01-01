@@ -312,6 +312,105 @@ test('do not disturb is one button until the user wants to choose', async () => 
   expect(all.getByRole('button', { name: '請勿打擾' })).toBeTruthy()
 })
 
+// What an agent asks can be read without opening its chat.
+
+const ASK = { type: 'ask', id: 'q', helper: null, title: 'command', detail: 'npm test -- --run', choices: ['allow', 'deny'], always: [], questions: [] }
+
+test('the list shows what a chat asks, and none of it is kept', async () => {
+  render(<App />)
+  await openProject('one')
+  await click('與 Codex 的新對話')
+  backend.say(READY)
+  await userEvent.type(await composer(), 'first{Enter}')
+  await openProject('two')
+  backend.say(ASK)
+  const row = await section(await center(), '等你處理').findByRole('button', { name: /Codex 等你回覆/ })
+  expect(row.textContent).toContain('npm test -- --run')
+  // It only tells. The user answers in the chat, with all of the question before them.
+  expect(within(row).queryAllByRole('button')).toEqual([])
+  expect(JSON.stringify({ ...localStorage })).not.toContain('npm test')
+  await userEvent.click(row)
+  expect(await screen.findByRole('button', { name: '允許' })).toBeTruthy()
+})
+
+test('a dispatch that asks has the name of its task outside of the window, too', async () => {
+  taskWith({})
+  await dispatches({ status: 'finished' }, run())
+  backend.say(READY, ASK)
+  await waitFor(() => expect(backend.sent('notify')).toHaveLength(1))
+  expect(backend.sent('notify')[0]).toMatchObject({ title: 'one · #7 Login page', body: 'npm test -- --run' })
+})
+
+test('work that is sent back before the eyes of the user makes no noise', async () => {
+  backend.answers.project_tasks = () => [TASK]
+  await dispatches({ status: 'finished', accepted: false }, run({ kind: 'review', work_id: 2 }))
+  backend.say(READY, { type: 'working' })
+  const all = await center()
+  await userEvent.click(all.getByRole('button', { name: /執行中/ }))
+  await userEvent.click(await all.findByRole('button', { name: /#7 Login page/ }))
+  await composer()
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  await lookAgain()
+  backend.say(IDLE)
+  await wait(50)
+  expect(noises()).toEqual([])
+  expect(bell().textContent).not.toMatch(/\d/)
+  // It is there for later all the same.
+  expect((await center()).getByRole('button', { name: /驗收未通過，工作已退回.*#7 Login page/ })).toBeTruthy()
+})
+
+const quickOpen = async () => {
+  await userEvent.keyboard('{Control>}k{/Control}')
+  const list = within(await screen.findByRole('listbox', { name: '搜尋' }))
+  await wait(30)
+  /** The entries below each name of a group. */
+  const groups: Record<string, string[]> = {}
+  let group = ''
+  for (const one of list.getByRole('option', { selected: true }).parentElement!.children) {
+    if (one.className === 'group-name') groups[(group = one.textContent!)] = []
+    else groups[group]!.push(one.querySelector('.name')!.textContent!)
+  }
+  return { list, groups }
+}
+
+test('Ctrl+K lists the chats at work once, with the names of their tasks', async () => {
+  taskWith({})
+  const chat = (id: string, title: string, at: number) => ({ tool: 'codex', id, title, at, model: null, archived: false })
+  backend.answers.project_conversations = ({ projectId }) =>
+    projectId === 1 ? [{ tool: 'codex', conversations: [chat('id-1', 'Take over task #7', 3), chat('b', 'At work', 2), chat('c', 'Old one', 1)], error: null }] : []
+  backend.answers.agents = () => [{ tool: 'codex', id: 'b', project_id: 1, state: 'busy', since: Date.now() }]
+  await dispatches({ status: 'finished' }, run())
+  backend.say(READY, { type: 'working' })
+  const { list, groups } = await quickOpen()
+  expect(Object.keys(groups).slice(0, 2)).toEqual(['執行中', '最近的對話'])
+  expect(groups['執行中']!.toSorted()).toEqual(['#7 Login page', 'At work'])
+  expect(groups['最近的對話']).toEqual(['Old one'])
+  await userEvent.click(list.getByRole('option', { name: /#7 Login page/ }))
+  expect(await composer()).toBeTruthy()
+})
+
+test('a dispatch that asks is in Ctrl+K once', async () => {
+  taskWith({ status: 'waiting', latest_dispatch: { ...DISPATCH, status: 'waiting', attempts: 1 } })
+  await dispatches({ status: 'finished' }, run())
+  backend.say(READY, ASK)
+  await wait(50)
+  expect((await quickOpen()).groups['等你處理']).toEqual(['#7 Login page'])
+})
+
+test('with many chats at work, Ctrl+K leaves those out that it does not list as such', async () => {
+  const ids = [1, 2, 3, 4, 5, 6, 7]
+  backend.answers.project_conversations = ({ projectId }) =>
+    projectId === 1 ? [{ tool: 'codex', conversations: ids.map((n) => ({ tool: 'codex', id: `${n}`, title: `chat ${n}`, at: n, model: null, archived: false })), error: null }] : []
+  backend.answers.agents = () => ids.map((n) => ({ tool: 'codex', id: `${n}`, project_id: 1, state: 'busy', since: n }))
+  render(<App />)
+  await sidebar().findByRole('button', { name: /^two/ })
+  await wait(30)
+  const { groups } = await quickOpen()
+  expect(groups['執行中']).toHaveLength(5)
+  // The others are still conversations, and can be found as such.
+  expect([...groups['執行中']!, ...groups['最近的對話']!].toSorted()).toEqual(ids.map((n) => `chat ${n}`))
+})
+
 // New chats from the list.
 
 const starter = async () => {

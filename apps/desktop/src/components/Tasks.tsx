@@ -206,6 +206,7 @@ export function Tasks(props: {
   const needy = value.filter((task) => needOf(task))
   const quiet = alone.filter((task) => !needy.includes(task))
   const rest = quiet.filter((task) => !isPaused(task))
+  const finished = over.filter((task) => !needy.includes(task))
   return (
     <>
       {head}
@@ -236,16 +237,16 @@ export function Tasks(props: {
       {list(t.statuses.in_progress, 'in_progress', rest.filter((task) => task.status === 'in_progress'))}
       {list(t.statuses.todo, 'todo', rest.filter((task) => task.status === 'todo'))}
       {list(t.paused, 'paused', quiet.filter(isPaused))}
-      {over.length > 0 && (
+      {finished.length > 0 && (
         <section className="task-group done" aria-label={t.statuses.done}>
           <button className="ghost done-fold" aria-expanded={showDone} onClick={() => setShowDone(!showDone)}>
             <Icon name="chevron" size={12} />
             {t.statuses.done}
-            <span className="count">{over.length}</span>
+            <span className="count">{finished.length}</span>
           </button>
           {showDone && (
             <ul>
-              {over.map((task) => (
+              {finished.map((task) => (
                 <li key={task.id}>{row(task)}</li>
               ))}
             </ul>

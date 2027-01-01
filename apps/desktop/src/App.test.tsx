@@ -616,6 +616,18 @@ test('a project shows its tasks, and a task shows its handoff', async () => {
     expect(await screen.findByText(text)).toBeTruthy()
 })
 
+test('a done task whose review needs the user is listed once', async () => {
+  const sent = { id: 3, project_id: 1, task_id: 2, kind: 'review', work_id: 1, from: 'codex', to: 'codex', status: 'failed', reason: null, attempts: 1, accepted: null, depends_on: [], created_at: '', updated_at: '' }
+  answers.project_tasks = () => [{ ...task(2, 1, '舊任務', 'done'), latest_dispatch: sent }, task(3, 1, '更舊的任務', 'done')]
+  render(<App />)
+  await openProject('one')
+  await click(/^任務/)
+  await click(/^完成/)
+  expect(screen.getAllByRole('button', { name: /#2 舊任務/ })).toHaveLength(1)
+  expect(screen.getAllByRole('button', { name: /#3 更舊的任務/ })).toHaveLength(1)
+  expect(screen.getByRole('button', { name: /^完成/ }).textContent).toBe('完成1')
+})
+
 test('a task in the overview opens in its project', async () => {
   const open = { ...task(1, 1, '選資料庫', 'waiting'), description: '比較三種資料庫' }
   answers.open_tasks = answers.project_tasks = () => [open]

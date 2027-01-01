@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 import { type AudioOutput, notify, type Project } from '../api'
 import type { SettingsPage } from '../guide'
 import { describeError, type Texts, useTexts } from '../i18n'
@@ -56,6 +56,47 @@ const OUTPUT_MS = 2000
 /** A click scrolls for so long. */
 const GLIDE_MS = 1000
 
+/** A part that is on the screen for a shorter time is only passed on the way to another one. */
+const PASSING_MS = 300
+/** A part is read a little before it comes into view, so that the keyboard finds something there, too. */
+const AHEAD = '0px 0px 200px 0px'
+
+/**
+ * Which parts are in view now, and which have been. Some ask programs for what
+ * they show, which takes long, so they wait until somebody looks.
+ */
+function useSeen(pages: RefObject<HTMLElement | null>, first: Page | undefined) {
+  const [shown, setShown] = useState<Page[]>([])
+  const [seen, setSeen] = useState<Page[]>(first ? [first] : [])
+  useEffect(() => {
+    const timers = new Map<Page, ReturnType<typeof setTimeout>>()
+    let opened = false
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const { target, isIntersecting } of entries) {
+          const id = target.id.slice('settings-'.length) as Page
+          clearTimeout(timers.get(id))
+          const show = () => {
+            setShown((all) => [...all.filter((one) => one !== id), id])
+            setSeen((all) => (all.includes(id) ? all : [...all, id]))
+          }
+          if (!isIntersecting) setShown((all) => all.filter((one) => one !== id))
+          else if (opened) timers.set(id, setTimeout(show, PASSING_MS))
+          else show()
+        }
+        opened = true
+      },
+      { root: pages.current, rootMargin: AHEAD },
+    )
+    for (const section of pages.current!.children) observer.observe(section)
+    return () => {
+      observer.disconnect()
+      for (const timer of timers.values()) clearTimeout(timer)
+    }
+  }, [])
+  return { shown, seen }
+}
+
 const Section = (props: { id: Page; title: string; now: Page; children: ReactNode }) => (
   <section id={`settings-${props.id}`} aria-label={props.title} data-now={props.id === props.now ? '' : undefined}>
     <h3>
@@ -67,6 +108,9 @@ const Section = (props: { id: Page; title: string; now: Page; children: ReactNod
     {props.children}
   </section>
 )
+
+/** Takes about the place of what comes, so that little moves then. */
+const Later = () => <div className="later" />
 
 const Group = (props: { icon: IconName; title: string; children: ReactNode }) => (
   <fieldset>
@@ -121,7 +165,11 @@ export function SettingsDialog(props: {
   const [problem, setProblem] = useState<unknown>()
   /** Where sounds come out. The user can plug something in while this is open. */
   const [output, setOutput] = useState<AudioOutput | null>(null)
+  const pages = useRef<HTMLDivElement>(null)
+  const { shown, seen } = useSeen(pages, props.page)
+  const hears = shown.includes('notices')
   useEffect(() => {
+    if (!hears) return
     let on = true
     const look = () => currentOutput().then((now) => on && setOutput(now))
     look()
@@ -130,32 +178,39 @@ export function SettingsDialog(props: {
       on = false
       clearInterval(timer)
     }
-  }, [])
+  }, [hears])
   const volume = volumeFor(settings, output)
   const quiet = useQuiet(settings.quiet)
-  const pages = useRef<HTMLDivElement>(null)
   const slider = useSlider<HTMLElement>()
   const tabsShown = settings.tabs.filter((tab) => !tab.hidden).length
   const [current, setCurrent] = useState<Page>(props.page ?? 'general')
   const titles = pageNames(t)
   const clicked = useRef(-Infinity)
+  /** The part that the user has asked for. A new object for each click. */
+  const [goal, setGoal] = useState<{ id: Page; glide?: boolean } | undefined>(props.page && { id: props.page })
   const goTo = (id: Page) => {
     setCurrent(id)
-    clicked.current = performance.now()
-    pages.current!.querySelector(`#settings-${id}`)?.scrollIntoView({ block: 'start' })
+    setGoal({ id, glide: true })
   }
-  // Some parts above it get their content later, and push it down. It is held until the user does something.
+  // Some parts above it get their content later, and move it. It is held until the user does something.
   useEffect(() => {
     const area = pages.current!
-    const section = props.page && area.querySelector(`#settings-${props.page}`)
+    const section = goal && area.querySelector(`#settings-${goal.id}`)
     if (!section) return
-    const hold = () => {
+    const hold = (behavior?: ScrollBehavior) => {
       clicked.current = performance.now()
-      section.scrollIntoView({ block: 'start', behavior: 'instant' })
+      section.scrollIntoView({ block: 'start', behavior })
     }
-    const sizes = new ResizeObserver(hold)
+    const heights = () => [...area.children].map((one) => one.clientHeight).join()
+    let before = heights()
+    const sizes = new ResizeObserver(() => {
+      // It also tells of the sizes at the start, which would end the glide.
+      const now = heights()
+      if (now !== before) hold('instant')
+      before = now
+    })
     for (const one of area.children) sizes.observe(one)
-    hold()
+    hold(goal.glide ? undefined : 'instant')
     const stop = () => sizes.disconnect()
     const signs = ['wheel', 'pointerdown', 'keydown'] as const
     const box = dialog.current!
@@ -164,7 +219,7 @@ export function SettingsDialog(props: {
       stop()
       for (const sign of signs) box.removeEventListener(sign, stop)
     }
-  }, [])
+  }, [goal])
   /**
    * Marks the section that is at the top. At the end it is the last one, unless
    * the user has just clicked on one that cannot come to the top.
@@ -383,15 +438,21 @@ export function SettingsDialog(props: {
             </Section>
             <Section id="accounts" now={current} title={titles.accounts}>
               <p className="hint">{t.aiAccountsHint}</p>
-              <Accounts />
-              <p className="hint">{t.githubHint}</p>
-              <GitHubAccount />
+              {seen.includes('accounts') ? (
+                <>
+                  <Accounts />
+                  <p className="hint">{t.githubHint}</p>
+                  <GitHubAccount />
+                </>
+              ) : (
+                <Later />
+              )}
             </Section>
             <Section id="extensions" now={current} title={titles.extensions}>
-              <Extensions />
+              {seen.includes('extensions') ? <Extensions /> : <Later />}
             </Section>
             <Section id="records" now={current} title={titles.records}>
-              <Records projects={props.projects} />
+              {seen.includes('records') ? <Records projects={props.projects} /> : <Later />}
             </Section>
             <Section id="notices" now={current} title={titles.notices}>
               <QuietBar quiet={quiet} onEnd={() => onChange({ quiet: null })} />

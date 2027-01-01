@@ -15,12 +15,15 @@ import {
   notify,
   onCloseRequested,
   type Project,
+  readSetup,
   removeProject,
   renameProject,
   restartToUpdate,
+  type Subscription,
   type Task,
 } from './api'
 import { Broken } from './components/Broken'
+import { Empty } from './components/Empty'
 import { QuietBar } from './components/QuietChoice'
 import { ConfirmDialog, Dialog, type NewProject, NewProjectDialog } from './components/Dialogs'
 import { FirstSteps } from './components/FirstSteps'
@@ -82,6 +85,9 @@ function readPlace(): Place {
 /** Always the same one, so that nothing is done again for it. */
 const NONE: Project[] = []
 
+/** What is enough to find the task that a chat works on. */
+type Chatting = Pick<Now, 'project_id' | 'id' | 'chat'> & { tool?: Subscription }
+
 export function App() {
   const [settings, changeSettings] = useSettingsStore()
   const [settingsOpen, setSettingsOpen] = useState<{ page?: SettingsPage }>()
@@ -139,12 +145,12 @@ export function App() {
       if (asked === version.current) setListError(e)
     }
   }, [])
-  const [runs, runner] = useDispatches(projects, load, setActionError, ({ project_id, task_id: task, kind, title }, { status, accepted }) => {
+  const [runs, runner] = useDispatches(projects, load, setActionError, ({ id: run, project_id, task_id: task, kind, title }, { status, accepted }) => {
     // The task tells it, so it is read at once.
     if (status !== 'finished') return setEdits((n) => n + 1)
     // Nobody goes on with work that was sent back, so the user has to know.
     if (kind === 'review' && accepted === false) {
-      announce([{ project_id, kind: 'returned', title: `#${task} ${title}`, session: null, task }])
+      announce([{ project_id, kind: 'returned', title: `#${task} ${title}`, session: null, task, chat: chatted.current.get(run) }])
       return
     }
     const id = ++lastNotice.current
@@ -188,8 +194,9 @@ export function App() {
   }, [notices, visible, looked, refresh])
   /** For a click on a message of the system, which can come much later. */
   const clicked = useRef<(one: News) => void>(() => {})
-  const announce = (news: News[]) => {
-    if (news.length === 0) return
+  const announce = (all: News[]) => {
+    if (all.length === 0) return
+    const news = all.map((one) => (one.task === undefined && one.chat ? { ...one, title: taskOf({ ...one, id: one.session }) ?? one.title } : one))
     const at = new Date().toISOString()
     // The words are only for the message of the system, and are not kept.
     const fresh = news.map(({ text: _, ...one }): Notice => ({ ...one, id: ++lastNotice.current, at, read: sees(one) }))
@@ -265,22 +272,21 @@ export function App() {
     )
     return all.flat()
   })
-  const isOf = (agent: Now, task: Task) =>
+  const isOf = (agent: Chatting, task: Task) =>
     task.project_id === agent.project_id &&
     ((agent.chat !== undefined && !!task.latest_dispatch && runner.chatOf(task.latest_dispatch.id) === agent.chat) ||
       !!links.value?.some((one) => one.task === task.id && one.tool === agent.tool && one.id === agent.id))
   const asking = waitingBeside(agents, tasks.value ?? [], isOf)
-  /**
-   * What this window calls it, if it knows more than the records. The chat of a
-   * dispatch has the name of its task, because its first words are those of Tandra.
-   */
-  const nameOf = (agent: Now) => {
+  /** The chat of a dispatch has the name of its task, because its first words are those of Tandra. */
+  const taskOf = (agent: Chatting) => {
     const run = runs.find((one) => agent.chat !== undefined && one.project_id === agent.project_id && runner.chatOf(one.id) === agent.chat)
     if (run) return `#${run.task_id} ${run.title}`
     const task = tasks.value?.find((one) => isOf(agent, one))
-    if (task) return `#${task.id} ${task.title}`
-    return agent.chat && local[agent.project_id]?.find((one) => one.chat === agent.chat)?.title
+    return task && `#${task.id} ${task.title}`
   }
+  const localOf = (agent: Now) => (agent.chat ? local[agent.project_id]?.find((one) => one.chat === agent.chat) : undefined)
+  /** What this window calls it, if it knows more than the records. */
+  const nameOf = (agent: Now) => taskOf(agent) ?? localOf(agent)?.title
   const waiting = (tasks.value?.filter((task) => needOf(task)).length ?? 0) + asking.length
   const needy = tasks.value?.filter((task) => needOf(task) === 'allow') ?? []
   const showNotices = (open: boolean | 'running') => {
@@ -363,10 +369,36 @@ export function App() {
   useEffect(() => {
     if (projects) setStarting((now) => now ?? projects.every((p) => p.general))
   }, [projects])
+  /** Whoever is at the first steps stays there, because the others are still to do. */
+  const atStart = !!starting && selected === null
   const add = async () => {
     const project = await addProject()
-    if (project) enter(project, !(starting && selected === null))
+    if (project) enter(project, !atStart)
   }
+  /** Whether the user has left the first steps for a chat, before the one about the shared records. */
+  const [leftStart, setLeftStart] = useState(false)
+  /** Whether a tool has no shared records yet. */
+  const [unlinked, setUnlinked] = useState(false)
+  useEffect(() => {
+    // They can be connected in the settings and in the first steps, so this looks again after both.
+    if (!leftStart || selected === null || settingsOpen) return
+    let over = false
+    // The text for the agents in the project is not what this is about.
+    readSetup(null, t.languageCode).then(
+      ({ changes, connected }) => {
+        if (over) return
+        // What is missing can also be a rule that only makes it easier.
+        const open = changes.length > 0 && Object.values(connected).some((one) => !one)
+        setUnlinked(open)
+        if (!open) setLeftStart(false)
+      },
+      // The settings say what is wrong with it.
+      () => {},
+    )
+    return () => {
+      over = true
+    }
+  }, [leftStart, selected, !settingsOpen])
   /** Without the place for chats that belong to none. */
   const folders = useMemo(() => projects?.filter((p) => !p.general), [projects])
   const arranged = (tree: Entry[]) => arrange(tree, folders?.map((p) => p.id) ?? [])
@@ -417,11 +449,12 @@ export function App() {
     const project = await createProject(parent, name, purpose, git)
     // The project is there also without it. It is kept first, because the list looks for it once.
     const problem = icon && (await keepDrawing(project.id, icon).then(() => undefined, (e: unknown) => ({ e })))
-    enter(project)
+    enter(project, !atStart || !!agent)
     if (problem) setActionError(problem.e)
     if (!agent) return
     const message = beginProject(name, purpose, t.languageName)
     setTarget({ project: project.id, begin: { tool: agent, message } })
+    if (atStart) setLeftStart(true)
   }
   const rename = async (project: Project, name: string) => {
     await renameProject(project.id, name)
@@ -542,6 +575,7 @@ export function App() {
                       agents={agents}
                       tasks={tasksBeside(agents, tasks.value ?? [], isOf)}
                       nameOf={nameOf}
+                      saidOf={(agent) => localOf(agent)?.said}
                       unfolded={noticesOpen === 'running'}
                       projects={projects ?? []}
                       refresh={refresh}
@@ -583,6 +617,20 @@ export function App() {
                         </div>
                       ),
                   )}
+                  {leftStart && unlinked && selected !== null && (
+                    <div className="banner tip">
+                      <Icon name="plug" />
+                      <p role="status">{t.recordsMissing}</p>
+                      <button
+                        onClick={() => setSettingsOpen({ page: 'records' })}
+                      >
+                        {t.recordsSetUp}
+                      </button>
+                      <button className="ghost" aria-label={t.dismiss} title={t.dismiss} onClick={() => setLeftStart(false)}>
+                        <Icon name="close" size={14} />
+                      </button>
+                    </div>
+                  )}
                   {starting && folders && selected === null && (
                     <FirstSteps
                       projects={folders}
@@ -593,13 +641,36 @@ export function App() {
                       onCreate={() => setCreating(true)}
                       onDone={() => {
                         setStarting(false)
+                        setLeftStart(false)
                         if (folders.length === 0 || settings.knowsTour) return
                         changeSettings({ knowsTour: true })
                         setOffering(true)
                       }}
                     />
                   )}
-                  {starting === false && folders?.length === 0 && selected === null && <p className="hint">{t.noProjects}</p>}
+                  {starting === false && folders?.length === 0 && selected === null && (
+                    <Empty icon="folder" text={t.noProjects}>
+                      <div className="choices-of-step">
+                        <button
+                          className="primary"
+                          onClick={() => {
+                            setActionError(undefined)
+                            add().catch(setActionError)
+                          }}
+                        >
+                          <Icon name="folder" size={14} />
+                          {t.addExisting}
+                        </button>
+                        <button onClick={() => setCreating(true)}>
+                          <Icon name="plus" size={14} />
+                          {t.createNew}
+                        </button>
+                      </div>
+                      <button className="link" onClick={() => setStarting(true)}>
+                        {t.backToFirstSteps}
+                      </button>
+                    </Empty>
+                  )}
                   {starting === false && folders && folders.length > 0 && selected === null && (
                     <Broken>
                       <Overview
@@ -710,7 +781,9 @@ export function App() {
                   places={projects ?? []}
                   project={projects?.find((p) => p.id === selected)}
                   tasks={tasks.value ?? []}
+                  needy={tasksBeside(agents, tasks.value ?? [], isOf)}
                   agents={agents}
+                  nameOf={nameOf}
                   onPlace={select}
                   onTarget={openTarget}
                   onSettings={() => setSettingsOpen({})}

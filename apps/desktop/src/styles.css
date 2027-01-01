@@ -1456,6 +1456,9 @@ header h2 {
   text-align: center;
   animation: enter var(--slow) var(--ease);
 }
+main > .nothing {
+  margin: auto;
+}
 .widget .nothing {
   flex: 1;
   align-content: center;
@@ -2008,6 +2011,9 @@ header h2 {
 .code .meta {
   color: var(--blue);
 }
+.code .hunk.here {
+  background: var(--active);
+}
 .hljs-comment,
 .hljs-quote,
 .hljs-meta {
@@ -2140,6 +2146,19 @@ header h2 {
   border-radius: calc(10 * var(--r));
   background: var(--red-soft);
   animation: enter var(--slow) var(--ease);
+}
+.banner.tip {
+  display: flex;
+  align-items: center;
+  gap: calc(12 * var(--u));
+  background: var(--active);
+  padding: calc(8 * var(--u)) calc(14 * var(--u));
+}
+.banner.tip > p {
+  flex: 1;
+}
+.banner.tip > svg {
+  color: var(--accent);
 }
 
 /* Terminals */
@@ -2473,6 +2492,9 @@ header h2 {
 .pages > section + section {
   padding-top: calc(22 * var(--u));
   border-top: 1px solid var(--line);
+}
+.pages .later {
+  min-height: calc(260 * var(--f));
 }
 .pages h3 {
   display: flex;
@@ -3678,8 +3700,9 @@ ol.steps-to {
   border-radius: calc(6 * var(--r));
 }
 .code td > button {
+  position: relative;
   min-width: 100%;
-  padding: 0;
+  padding: 0 0 0 calc(18 * var(--f));
   color: inherit;
   font: inherit;
   text-align: right;
@@ -3688,6 +3711,26 @@ ol.steps-to {
 }
 .code td > button:hover {
   color: var(--accent);
+}
+/* Shows that a line can be commented on, beside its number. */
+.code td > button::before {
+  content: '+';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  translate: 0 -50%;
+  width: calc(14 * var(--f));
+  border-radius: calc(4 * var(--r));
+  font-weight: 700;
+  line-height: calc(14 * var(--f));
+  text-align: center;
+  color: var(--panel);
+  background: var(--accent);
+  opacity: 0;
+}
+.code tr:hover td > button::before,
+.code td > button:focus-visible::before {
+  opacity: 1;
 }
 .code .commented td:last-child {
   padding: calc(4 * var(--u)) calc(10 * var(--u));
@@ -4189,10 +4232,13 @@ ol.steps-to {
   border: 1px solid var(--line);
   border-radius: calc(16 * var(--r));
   box-shadow: 0 24px 70px light-dark(#1d282440, #000c);
+  transition: left var(--slow) var(--ease);
   animation: notices var(--slow) var(--ease);
 }
-.app:not(.narrow) > .notices {
-  left: 232px;
+/* Beside the sidebar, also while that is only wide under the mouse. */
+.app:not(.narrow) > .notices,
+.sidebar.above ~ .notices {
+  left: calc(224 * var(--f) + 8px);
 }
 @keyframes notices {
   from {
@@ -4304,6 +4350,8 @@ ol.steps-to {
 }
 .notice-list {
   display: grid;
+  /* A long question is cut, and does not make the list wider. */
+  grid-template-columns: minmax(0, 1fr);
   gap: calc(6 * var(--u));
 }
 .notice-list button {
@@ -4324,6 +4372,15 @@ ol.steps-to {
 .notice-list small {
   display: block;
   overflow-wrap: anywhere;
+}
+.notice-list q {
+  display: block;
+  margin-top: calc(3 * var(--u));
+  overflow: hidden;
+  font-size: calc(12 * var(--f));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  quotes: none;
 }
 .notice-list time {
   flex: none;
@@ -5010,6 +5067,7 @@ button.primary {
   display: grid;
   flex: none;
   place-items: center;
+  padding: 0;
   width: 20px;
   height: 20px;
   color: var(--tone);

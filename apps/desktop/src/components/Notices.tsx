@@ -28,6 +28,8 @@ function Row(props: {
   look: string
   text: string
   about: (string | null | undefined)[]
+  /** What the agent asks, in one line. */
+  said?: string
   /** In milliseconds since 1970, or as text. */
   at: number | string | null
   disabled?: boolean
@@ -40,6 +42,7 @@ function Row(props: {
       <span>
         <strong>{props.text}</strong>
         <small>{props.about.filter(Boolean).join(' · ')}</small>
+        {props.said && <q title={props.said}>{props.said}</q>}
       </span>
       {props.at !== null && <time dateTime={typeof props.at === 'string' ? props.at : new Date(props.at).toISOString()}>{timeAgo(props.at, t)}</time>}
     </button>
@@ -65,6 +68,8 @@ export function Notices(props: {
   tasks: Task[]
   /** What the window calls an agent, if it knows more than the records of the tools. */
   nameOf: (agent: Now) => string | undefined
+  /** What a chat of this window asks. It is only shown and never kept, because it can be private. */
+  saidOf: (agent: Now) => string | undefined
   /** Whether the agents at work are shown from the start. */
   unfolded: boolean
   projects: Project[]
@@ -160,6 +165,7 @@ export function Notices(props: {
                     look="waiting"
                     text={noticeText({ kind: 'waiting', tool: agent.tool }, t)}
                     about={[nameOf(agent), project?.name]}
+                    said={props.saidOf(agent)}
                     at={agent.since}
                     disabled={!project?.exists}
                     onClick={() => props.onAgent(agent)}

@@ -232,6 +232,9 @@ test('a chat that is over tells the user who is elsewhere', async () => {
   vi.spyOn(document, 'hasFocus').mockReturnValue(false)
   say({ type: 'text', id: 't', role: 'agent', text: '**All** good', append: false }, IDLE)
   await waitFor(() => expect(told()).toEqual([{ title: 'one · go', body: 'All good' }]))
+  // What was said is only for the message of the system.
+  await waitFor(() => expect(localStorage.getItem('tandra.notices')).toContain('done'))
+  expect(JSON.stringify({ ...localStorage })).not.toContain('All good')
   await userEvent.click(await sidebar().findByRole('button', { name: /^通知 ?1$/ }))
   await userEvent.click(await button(/Codex 已完成/))
   expect((await composer()).closest('[hidden]')).toBeNull()

@@ -511,7 +511,8 @@ export function ProjectView(props: {
   const status = useLoaded(`${project.id}`, files.current, () => readChanges(project.id))
   const git = status.value
   const root = git?.find((repo) => repo.path === '')
-  const changeCount = git?.reduce((sum, repo) => sum + repo.changes.length, 0) ?? 0
+  const changes = git?.flatMap((repo) => repo.changes) ?? []
+  const changeCount = changes.length
   // The list of projects is read less often, so this notices it first.
   useEffect(() => {
     if (status.error !== undefined && there.current) onCheck()
@@ -1032,6 +1033,7 @@ export function ProjectView(props: {
           onChange={setPanes}
           refresh={refresh}
           tasks={tasks.value}
+          changes={changes}
           runs={runs}
           chatOf={runner.chatOf}
           chats={chats}

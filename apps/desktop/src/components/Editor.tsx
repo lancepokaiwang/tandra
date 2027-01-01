@@ -13,6 +13,7 @@ import type { Local } from '../agents'
 import {
   type Claimed,
   copyText,
+  type FileChange,
   type Project,
   type Subscription,
   type Task,
@@ -32,7 +33,7 @@ import { LeaveChatDialog, UnsavedDialog } from './Dialogs'
 import { fileIcon, Icon, type IconName } from './Icon'
 import { type MenuItem, useMenu, usePathItems } from './Menu'
 import { NewChatButton } from './NewChat'
-import { DiffView, FileView } from './Preview'
+import { DiffView, FileView, type Step } from './Preview'
 import type { DispatchAct } from './Dispatch'
 import { type ChatOfTask, TaskView } from './Tasks'
 
@@ -42,6 +43,8 @@ type Props = {
   onChange: (change: (panes: Panes) => Panes) => void
   refresh: number
   tasks: Task[] | undefined
+  /** The files with changes, in the order of the list. */
+  changes: FileChange[]
   /** The dispatches that this window runs in the project. */
   runs: Claimed[]
   /** The chat of a run, once it is started. */
@@ -86,7 +89,9 @@ export function Editor(props: Props) {
     goal.current = undefined
     if (!wanted || (wanted === 'if lost' && document.activeElement !== document.body)) return
     const group = element.current!.querySelectorAll('.group')[focus]
-    group?.querySelector<HTMLElement>('[data-current] [role=tab], :scope > .blank')?.focus()
+    const button = typeof wanted === 'object' && group?.querySelector<HTMLElement>(`.content:not([hidden]) > h3 [data-step='${wanted.step}']`)
+    if (button) button.focus()
+    else group?.querySelector<HTMLElement>('[data-current] [role=tab], :scope > .blank')?.focus()
   }, [groups, focus])
   const limit = (next: number) => Math.max(0.2, Math.min(next, 0.8))
   const drag = (e: PointerEvent<HTMLDivElement>) => {
@@ -144,7 +149,14 @@ export function Editor(props: Props) {
             <Tabs {...props} at={at} onGoal={(next) => (goal.current = next)} />
           </Broken>
           {group.tabs.map((tab) => (
-            <Content key={tab.key} {...props} at={at} tab={tab} visible={tab.key === group.current} />
+            <Content
+              key={tab.key}
+              {...props}
+              at={at}
+              tab={tab}
+              visible={tab.key === group.current}
+              onGoal={(next) => (goal.current = next)}
+            />
           ))}
         </section>
       ))}
@@ -168,8 +180,8 @@ export function Editor(props: Props) {
   )
 }
 
-/** `if lost` leaves the focus where it is, unless what had it is gone. */
-type Goal = 'tab' | 'if lost' | undefined
+/** `if lost` leaves the focus where it is, unless what had it is gone. `step` is the button that led to this file. */
+type Goal = 'tab' | 'if lost' | { step: Step } | undefined
 
 function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
   const t = useTexts()
@@ -343,7 +355,7 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
   )
 }
 
-const Content = (props: Props & { at: number; tab: Tab; visible: boolean }) => {
+const Content = (props: Props & { at: number; tab: Tab; visible: boolean; onGoal: (goal: Goal) => void }) => {
   const { item } = props.tab
   const { project, visible, tasks } = props
   const openMenu = useMenu()
@@ -352,11 +364,11 @@ const Content = (props: Props & { at: number; tab: Tab; visible: boolean }) => {
   // A tab in the back stays as it is, and catches up when it is shown.
   const refresh = useRef(props.refresh)
   if (visible) refresh.current = props.refresh
-  /** For links. The page that they are in stays open. */
-  const openFile = (path: string) =>
+  /** The page that leads to it stays open. */
+  const openFile = (path: string, preview = true) =>
     props.onChange((p) => {
       const kept = panes.keep(p, p.focus, p.groups[p.focus]!.current)
-      return panes.open(kept, { type: 'file', path, preview: true })
+      return panes.open(kept, { type: 'file', path, preview })
     })
   const menu = (e: MouseEvent) => {
     const text = getSelection()?.toString() ?? ''
@@ -403,7 +415,7 @@ const Content = (props: Props & { at: number; tab: Tab; visible: boolean }) => {
         <FileView
           projectId={project.id}
           path={item.path}
-          preview={item.preview}
+          request={item}
           refresh={refresh.current}
           missing={!project.exists}
           drafts={props.drafts}
@@ -413,19 +425,35 @@ const Content = (props: Props & { at: number; tab: Tab; visible: boolean }) => {
         />
       )
       break
-    case 'change':
+    case 'change': {
+      // A repository has no changes to show here.
+      const all = props.changes.filter((one) => one.kind !== 'repository')
+      // The file can have become another kind of change since it was opened.
+      const same = all.filter((one) => one.path === item.change.path)
+      const at = all.indexOf(same.find((one) => one.kind === item.change.kind) ?? same[0]!)
+      const now = all[at] ?? item.change
+      const others = all.length > (at < 0 ? 0 : 1)
+      const step = (by: Step) => {
+        // What is not in the list any more has the first and the last one beside it.
+        const next = all[((at < 0 && by === -1 ? 0 : at) + by + all.length) % all.length]!
+        props.onGoal({ step: by })
+        props.onChange((p) => panes.open(p, { type: 'change', change: next }))
+      }
       view =
         item.change.kind === 'repository' ? (
           <p className="hint">{t.nestedRepo}</p>
         ) : (
           <DiffView
             projectId={project.id}
-            change={item.change}
+            change={now}
             refresh={refresh.current}
             missing={!project.exists}
+            onStep={others ? step : undefined}
+            onEdit={() => openFile(item.change.path, false)}
           />
         )
       break
+    }
     case 'commit':
       view = <CommitView projectId={project.id} commit={item} title={item.title} refresh={refresh.current} missing={!project.exists} />
       break
@@ -498,7 +526,7 @@ function describe(
     case 'file':
       return [fileIcon(item.path), last(item.path), item.path]
     case 'change':
-      return ['branch', t.changesOf(last(item.change.path)), t.changesOf(item.change.path)]
+      return ['source', t.changesOf(last(item.change.path)), t.changesOf(item.change.path)]
     case 'commit':
       return ['commit', item.title, item.title]
     case 'task': {

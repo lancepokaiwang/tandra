@@ -6,7 +6,7 @@ import { GUIDE } from '../guide'
 import { type Language, useTexts } from '../i18n'
 import { rank, search } from '../mentions'
 import { isArchived, nameIn, useSettings } from '../settings'
-import { needOf, stateName } from '../tasks'
+import { stateName } from '../tasks'
 import { shortTitle } from '../words'
 import { Dialog } from './Dialogs'
 import { TOOLS } from './Editor'
@@ -20,6 +20,8 @@ const MOST = 40
 /** How many projects are read at the same time. */
 const AT_ONCE = 3
 const RECENT = 8
+/** So many chats at work are shown. The others are in the list of notices. */
+const MOST_BUSY = 5
 
 type Chat = { project: number; conversation: Conversation }
 type Item = { key: string; group?: string; icon: IconName; label: string; where?: string; at: number; run: () => void }
@@ -61,7 +63,11 @@ export function QuickOpen(props: {
   project: Project | undefined
   /** The open ones of all projects. */
   tasks: Task[]
+  /** Those of them that need the user, without those whose chat asks itself. */
+  needy: Task[]
   agents: Now[]
+  /** What the window calls an agent, if it knows more than the records of the tools. */
+  nameOf: (agent: Now) => string | undefined
   onPlace: (place: Place) => void
   onTarget: (project: number, target: Target) => void
   onSettings: () => void
@@ -130,21 +136,24 @@ export function QuickOpen(props: {
     }
     if (!wanted) {
       const group = t.searchWaiting
-      const waiting = props.agents.filter((agent) => agent.state === 'waiting')
-      waiting.forEach((agent, i) => {
-        const { tool, id, project_id } = agent
-        const conversation = chats.find(({ conversation: c }) => c.tool === tool && c.id === id)?.conversation
-        all.push({
-          key: `agent ${tool} ${id ?? agent.chat ?? i}`,
-          group,
-          icon: tool,
-          label: conversation ? titleOf(conversation) : t.programs[tool],
-          where: projectName(project_id),
-          at: 0,
-          run: () => onTarget(project_id, { agent }),
+      const addAgents = (agents: Now[], group: string) =>
+        agents.forEach((agent, i) => {
+          const { tool, id, project_id } = agent
+          const conversation = chats.find(({ conversation: c }) => c.tool === tool && c.id === id)?.conversation
+          all.push({
+            key: `agent ${tool} ${id ?? agent.chat ?? `${group} ${i}`}`,
+            group,
+            icon: tool,
+            label: props.nameOf(agent) || (conversation ? titleOf(conversation) : t.programs[tool]),
+            where: projectName(project_id),
+            at: 0,
+            run: () => onTarget(project_id, { agent }),
+          })
         })
-      })
-      for (const task of props.tasks.filter(needOf)) {
+      const waiting = props.agents.filter((agent) => agent.state === 'waiting')
+      const busy = props.agents.filter((agent) => agent.state === 'busy').slice(0, MOST_BUSY)
+      addAgents(waiting, group)
+      for (const task of props.needy) {
         all.push({
           key: `task ${task.id}`,
           group,
@@ -155,8 +164,9 @@ export function QuickOpen(props: {
           run: () => onTarget(task.project_id, { task: task.id }),
         })
       }
+      addAgents(busy, t.agentStates.busy)
       const recent = chats
-        .filter(({ conversation: c }) => !isArchived(archived, c) && !waiting.some((agent) => agent.tool === c.tool && agent.id === c.id))
+        .filter(({ conversation: c }) => !isArchived(archived, c) && ![...waiting, ...busy].some((agent) => agent.tool === c.tool && agent.id === c.id))
         .sort((a, b) => b.conversation.at - a.conversation.at)
       // The chosen one stays when newer ones push it down.
       for (const { project, conversation } of recent.filter((chat, i) => i < RECENT || keyOf(chat.conversation) === chosen)) {

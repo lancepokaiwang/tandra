@@ -23,4 +23,16 @@ globalThis.ResizeObserver ??= class {
   unobserve() {}
   disconnect() {}
 }
+// Without a layout, all of it is in view.
+globalThis.IntersectionObserver ??= class {
+  private entries: IntersectionObserverEntry[] = []
+  constructor(private tell: IntersectionObserverCallback) {}
+  // Tells of all at once, like a browser.
+  observe(target: Element) {
+    if (this.entries.push({ target, isIntersecting: true } as unknown as IntersectionObserverEntry) > 1) return
+    queueMicrotask(() => this.tell(this.entries.splice(0), this as unknown as IntersectionObserver))
+  }
+  unobserve() {}
+  disconnect() {}
+} as unknown as typeof IntersectionObserver
 Element.prototype.scrollIntoView ??= () => {}
