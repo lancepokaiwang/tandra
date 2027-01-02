@@ -6,6 +6,7 @@ mod bundled;
 mod commands;
 mod dispatch;
 mod ime;
+mod page;
 mod setup;
 #[cfg(windows)]
 mod toast;
@@ -37,6 +38,8 @@ fn main() {
         )
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Updates::new(data_dir.as_deref()))
+        .manage(tandra_workspace::Pages::default())
+        .register_asynchronous_uri_scheme_protocol(page::SCHEME, page::answer)
         .manage(App::new(Store::open_default().map(|(store, _)| store)))
         .setup(|app| {
             dispatch::start_heartbeat(app.handle().clone());
@@ -107,6 +110,8 @@ fn main() {
             commands::project_open_in,
             commands::project_dir,
             commands::project_file,
+            commands::project_find,
+            page::page_open,
             commands::project_changes,
             commands::project_pulls,
             commands::project_diff,

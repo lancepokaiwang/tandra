@@ -47,6 +47,14 @@ pub fn files(home: &Path, project: &Project, cache: &Cache, id: &str) -> Vec<Pat
     more.into_iter().filter(|path| path.is_dir()).chain([transcript]).collect()
 }
 
+pub fn folders(home: &Path, project: &Project, cache: &Cache, id: &str) -> Vec<String> {
+    let found = transcripts(home, project, cache).unwrap_or_default();
+    let file = found.into_iter().find(|(_, c)| c.id == id).map(|(file, _)| file);
+    let known = cache.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let session = file.and_then(|file| known.get(&file));
+    session.map(|(_, _, session)| session.folders.clone()).unwrap_or_default()
+}
+
 /// A subagent of one conversation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subagent {

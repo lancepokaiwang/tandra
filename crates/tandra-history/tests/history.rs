@@ -346,3 +346,14 @@ fn the_subagents_of_a_claude_conversation_are_found() {
     assert_eq!(found, [("x", Some("Look around"), Some("t")), ("y", None, None)]);
     assert!(setup.history.claude_subagents(&project, "missing").is_empty());
 }
+
+#[test]
+fn a_conversation_knows_where_it_was() {
+    let setup = Setup::new();
+    let project = setup.project();
+    let moved = r#"{"type":"user","cwd":"/else/where","message":{"content":"x"}}"#;
+    setup.claude("a", &project, &[USER, moved]);
+    let folders = setup.history.claude_folders(&project, "a");
+    assert_eq!(folders, [project.to_string_lossy().as_ref(), "/else/where"]);
+    assert!(setup.history.claude_folders(&project, "b").is_empty());
+}

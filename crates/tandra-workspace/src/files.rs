@@ -135,6 +135,71 @@ pub fn list_files(root: &Path) -> Result<Vec<String>> {
     Ok(files)
 }
 
+/// Asking for a network folder would sign in to that computer. Windows takes
+/// both kinds of slashes, also mixed.
+pub(crate) fn is_network(path: &Path) -> bool {
+    path.to_string_lossy().replace('\\', "/").starts_with("//")
+}
+
+/// The files that an agent can mean with `name`. It often leaves out the first
+/// folders, or starts from the one that it works in. `used` are the files that it
+/// has read or changed, and `folders` those that it was in. A file of the project
+/// has its path from there, and any other one its full path.
+pub fn find_named(
+    root: &Path,
+    name: &str,
+    used: &[String],
+    folders: impl FnOnce() -> Vec<String>,
+) -> Result<Vec<String>> {
+    const MOST: usize = 200;
+    let name = name.replace('\\', "/");
+    if resolve(root, &name).is_ok_and(|file| file.is_file()) {
+        return Ok(vec![name]);
+    }
+    let real = fs::canonicalize(root)?;
+    let parts: Vec<_> = name.split('/').filter(|part| !matches!(*part, "" | "." | "..")).collect();
+    if parts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let end = format!("/{}", parts.join("/")).to_lowercase();
+    let fits = |path: &str| format!("/{}", path.replace('\\', "/")).to_lowercase().ends_with(&end);
+    let place = |path: PathBuf| {
+        if is_network(&path) && !path.starts_with(root) {
+            return None;
+        }
+        let file = fs::canonicalize(&path).ok().filter(|file| file.is_file())?;
+        Some(match file.strip_prefix(&real) {
+            Ok(inside) => {
+                inside.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/")
+            }
+            Err(_) => file.to_string_lossy().trim_start_matches(r"\\?\").to_owned(),
+        })
+    };
+    let sorted = |found: &mut dyn Iterator<Item = String>| {
+        let mut found: Vec<_> = found.collect();
+        found.sort_by_key(|path| (path.len(), path.clone()));
+        found.dedup();
+        found.truncate(MOST);
+        found
+    };
+    let known = sorted(&mut used.iter().filter(|u| fits(u)).filter_map(|u| place(root.join(u))));
+    if !known.is_empty() {
+        return Ok(known);
+    }
+    let from = sorted(&mut folders().iter().filter_map(|f| place(root.join(f).join(&name))));
+    if !from.is_empty() {
+        return Ok(from);
+    }
+    // Folders around the files that it has used, as git ignores some.
+    let near = used.iter().flat_map(|file| {
+        let file = root.join(file);
+        let above: Vec<_> = file.ancestors().skip(1).take_while(|f| f.starts_with(root)).collect();
+        above.into_iter().map(|folder| folder.join(&name)).collect::<Vec<_>>()
+    });
+    let all = list_files(root)?.into_iter().filter(|file| fits(file));
+    Ok(sorted(&mut near.filter_map(place).chain(all)))
+}
+
 /// A picture anywhere on this computer, for example one that an agent has made
 /// in a folder of its own. Nothing else can be read like this.
 pub fn picture(path: &Path) -> Result<Preview> {

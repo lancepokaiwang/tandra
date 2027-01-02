@@ -11,6 +11,7 @@ mod editor;
 mod files;
 mod git;
 mod icon;
+mod page;
 mod pulls;
 mod schedules;
 mod terminal;
@@ -30,13 +31,15 @@ pub use editor::{
     Opener, open_file, open_in, open_in_vscode, openers, reveal_file, show_in_file_manager,
 };
 pub use files::{
-    Entry, Preview, create_folder, list_dir, list_files, picture, preview, resolve, write_file,
+    Entry, Preview, create_folder, find_named, list_dir, list_files, picture, preview, resolve,
+    write_file,
 };
 pub use git::{
     ChangeKind, Diff, FileChange, GitStatus, Repository, find_repositories, git_diff, git_init,
     git_status, old_picture, repositories,
 };
 pub use icon::{find_icon, forget_icon, keep_drawing, keep_icon, own_icon};
+pub use page::{Pages, Part, TOP};
 pub use pulls::{Checks, GitHubAccount, Pull, Pulls, Review, github_account, open_pulls};
 pub use schedules::{ToolSchedule, tool_schedules};
 pub use terminal::{CloudJob, Program, TerminalEvent, Terminals};

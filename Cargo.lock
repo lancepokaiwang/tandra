@@ -4154,6 +4154,7 @@ dependencies = [
 name = "tandra-desktop"
 version = "0.2.0"
 dependencies = [
+ "percent-encoding",
  "serde",
  "serde_json",
  "tandra-core",
@@ -4204,6 +4205,7 @@ name = "tandra-workspace"
 version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
+ "getrandom 0.4.4",
  "ignore",
  "portable-pty",
  "serde",

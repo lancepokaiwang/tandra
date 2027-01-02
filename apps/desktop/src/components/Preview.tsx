@@ -4,6 +4,7 @@ import {
   type FileChange,
   openLink,
   openOutside,
+  openPage,
   type Preview,
   readDiff,
   readFile,
@@ -27,7 +28,10 @@ import { TextEditor } from './TextEditor'
 const MAX_DIFF_LINES = 5000
 
 /** Files that look different from their text. */
-const RENDERED = /\.(md|markdown|svg)$/i
+const RENDERED = /\.(md|markdown|svg|html?)$/i
+const PAGE = /\.html?$/i
+/** Nobody reads an address faster. */
+const LOOK_MS = 700
 
 /** An answer can link to a whole folder of them. */
 const MOST_PICTURES = 8
@@ -137,7 +141,10 @@ export function FileView(props: {
         </div>
       )}
       {dirty && error !== undefined && <p className="notice">{t.goneOutside}</p>}
-      {shown && rendered && shown.kind === 'text' ? (
+      {rendered && PAGE.test(path) ? (
+        // Otherwise the error says that the file is gone.
+        error === undefined && <PageView projectId={projectId} path={path} refresh={props.refresh + saved} missing={props.missing} unsaved={dirty} />
+      ) : shown && rendered && shown.kind === 'text' ? (
         <Rendered {...props} text={shown.text} truncated={shown.truncated} />
       ) : (
         shown && (
@@ -352,6 +359,55 @@ function FileContent(props: {
   }
 }
 
+/**
+ * A web page, with its scripts. It has no origin, so it can neither reach this
+ * window nor what Tandra can do.
+ */
+function PageView(props: { projectId: number; path: string; refresh: number; missing: boolean; unsaved: boolean }) {
+  const { projectId, path } = props
+  const t = useTexts()
+  const frame = useRef<HTMLIFrameElement>(null)
+  /** An address that the page wants to open. Its scripts can ask for that too, so the user decides. */
+  const [far, setFar] = useState<{ link: string; since: number }>()
+  const { value } = useLoaded(path, props.refresh, () => openPage(projectId, path), 0, props.missing)
+  useEffect(() => {
+    const hear = ({ source, data }: MessageEvent) => {
+      const link = (data as { tandraLink?: unknown } | null)?.tandraLink
+      if (source === null || source !== frame.current?.contentWindow) return
+      if (typeof link !== 'string' || link.length > 2000) return
+      // What is shown is exactly what opens.
+      const url = URL.canParse(link) ? new URL(link) : undefined
+      if (!url || !/^https?:$/.test(url.protocol)) return
+      // The first one stays, so that a page cannot exchange it below the mouse.
+      setFar((old) => old ?? { link: url.href, since: performance.now() })
+    }
+    window.addEventListener('message', hear)
+    return () => window.removeEventListener('message', hear)
+  }, [])
+  return (
+    <>
+      {props.unsaved && <p className="notice">{t.pageUnsaved}</p>}
+      {far !== undefined && (
+        <div className="notice far-link" role="status">
+          <span>{t.pageLink(far.link)}</span>
+          <button
+            onClick={() => {
+              // A click that was meant for the page, or for the bar before.
+              if (performance.now() - far.since < LOOK_MS) return
+              setFar(undefined)
+              openLink(far.link).catch(() => {})
+            }}
+          >
+            {t.pageLinkOpen}
+          </button>
+          <button onClick={() => setFar(undefined)}>{t.cancel}</button>
+        </div>
+      )}
+      {value && <iframe key={value.version} ref={frame} className="page" title={path} src={value.url} sandbox="allow-scripts allow-forms" />}
+    </>
+  )
+}
+
 function Rendered(props: {
   projectId: number
   missing: boolean
@@ -392,7 +448,8 @@ export function MarkdownPage(props: {
   /** The folder of the project, if links may have the full path. */
   root?: string
   text: string
-  onOpen: (path: string) => void
+  /** `full` if the link had the whole path. */
+  onOpen: (path: string, event: MouseEvent, full: boolean) => void
   /** A file outside of the project could not be opened. */
   onError?: (error: unknown) => void
 }) {
@@ -408,11 +465,12 @@ export function MarkdownPage(props: {
       heading?.scrollIntoView({ block: 'start' })
       return
     }
+    const full = localPath(link) !== null
     if (root !== undefined) link = insideProject(root, link)
     const far = outside(root, link)
     if (far !== null) openOutside(far).catch(props.onError ?? (() => {}))
     else if (isExternal(link)) openLink(link).catch(() => {})
-    else props.onOpen(resolveLink(path, link))
+    else props.onOpen(resolveLink(path, link), e, full)
   }
   return (
     <article

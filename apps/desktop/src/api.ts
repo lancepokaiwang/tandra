@@ -432,6 +432,20 @@ export const setAutoDispatch = (projectId: number, on: boolean) =>
 export const listDir = (projectId: number, path: string) =>
   invoke<Entry[]>('project_dir', { projectId, path })
 
+/** A page for a frame. The version changes when the page or something in it has changed. */
+export const openPage = (projectId: number, path: string) =>
+  invoke<{ url: string; version: number }>('page_open', { projectId, path })
+
+/**
+ * The files that an agent means with this path, which can lack its first folders.
+ * Those outside of the project have their full path.
+ */
+export const findFiles = (
+  projectId: number,
+  path: string,
+  from: { used: string[]; tool: Subscription; conversation: string | null },
+) => invoke<string[]>('project_find', { projectId, path, ...from })
+
 export const readFile = (projectId: number, path: string) =>
   invoke<Preview>('project_file', { projectId, path })
 

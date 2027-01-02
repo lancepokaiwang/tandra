@@ -13,7 +13,7 @@
       { "title": "Tandra", "width": 1280, "height": 820, "minWidth": 800, "minHeight": 500 }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost",
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; frame-src tandra-page: http://*.localhost",
       "devCsp": null,
       "dangerousDisableAssetCspModification": ["style-src"]
     }

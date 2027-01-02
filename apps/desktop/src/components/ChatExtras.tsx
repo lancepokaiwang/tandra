@@ -1,4 +1,4 @@
-import { type CSSProperties, useEffect, useState } from 'react'
+import { type CSSProperties, type MouseEvent, useEffect, useState } from 'react'
 import { openOutside, readPicture } from '../api'
 import { nameOf } from '../attachments'
 import type { Chats, ChatState } from '../chats'
@@ -80,7 +80,7 @@ export function TodoBar({ chats, id, chat }: Bar) {
 }
 
 /** A question that the work does not know of. */
-export function AsideCard(props: Bar & { projectId: number; root: string; missing: boolean; onOpen: (path: string) => void }) {
+export function AsideCard(props: Bar & { projectId: number; root: string; missing: boolean; onOpen: (path: string, event: MouseEvent, full: boolean) => void }) {
   const { chats, id, chat } = props
   const t = useTexts()
   const { aside } = chat

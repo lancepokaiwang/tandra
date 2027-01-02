@@ -155,14 +155,9 @@ pub fn reveal_file(path: &Path) -> Result<()> {
     start(reveal(&path, path.is_dir()), Error::FileManager, "no file manager was found")
 }
 
-/// Asking for a network folder would sign in to that computer.
 fn absolute(path: &Path) -> Result<()> {
     let text = path.to_string_lossy();
-    if !path.is_absolute()
-        || text.starts_with(r"\\")
-        || text.starts_with("//")
-        || text.contains('"')
-    {
+    if !path.is_absolute() || crate::files::is_network(path) || text.contains('"') {
         return Err(Error::Outside);
     }
     if path.exists() { Ok(()) } else { Err(Error::NotFound) }

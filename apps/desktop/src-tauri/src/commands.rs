@@ -19,7 +19,7 @@ use tandra_workspace::{
     CommitLog, Diff, Entry, Fork, GitHubAccount, GoalAction, Limit, Opener, PastHelper, Preview,
     Program, Pulls, Repository, TerminalEvent, Terminals, ToolSchedule, Wish,
     account as ask_account, claude_sessions, commit_diff, commit_picture, create_folder,
-    delete_conversation as delete_with_tool, design_icons as draw_icons, find_icon,
+    delete_conversation as delete_with_tool, design_icons as draw_icons, find_icon, find_named,
     find_repositories, forget_icon, git_commit, git_diff, git_history, git_init,
     keep_drawing as keep_svg, keep_icon, list_dir, list_files, old_picture, open_file, open_in,
     open_in_vscode, open_pulls, openers as find_openers, own_icon, picture as read_picture,
@@ -910,6 +910,29 @@ pub fn project_dir(app: State<App>, project_id: i64, path: String) -> Result<Vec
 #[tauri::command(async)]
 pub fn project_file(app: State<App>, project_id: i64, path: String) -> Result<Preview> {
     Ok(preview(&app.root(project_id)?, &path)?)
+}
+
+/// The files that an agent can mean with `path`, which is not always the whole
+/// path. `used` are those that it has read or changed.
+#[tauri::command]
+pub async fn project_find(
+    handle: AppHandle,
+    project_id: i64,
+    path: String,
+    used: Vec<String>,
+    tool: Program,
+    conversation: Option<String>,
+) -> Result<Vec<String>> {
+    with_app(handle, move |app| {
+        let root = app.root(project_id)?;
+        // Only Claude Code writes down where it is.
+        let folders = || match conversation {
+            Some(id) if tool == Program::Claude => app.history.claude_folders(&root, &id),
+            _ => Vec::new(),
+        };
+        Ok(find_named(&root, &path, &used, folders)?)
+    })
+    .await
 }
 
 #[tauri::command]

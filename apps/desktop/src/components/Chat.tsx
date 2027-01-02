@@ -1,4 +1,5 @@
 import {
+  type MouseEvent,
   memo,
   type ReactNode,
   type SyntheticEvent,
@@ -24,6 +25,7 @@ import { CopyButton } from './CopyButton'
 import { GoalBar } from './GoalBar'
 import { Icon } from './Icon'
 import { useMenu } from './Menu'
+import { useNamedFile } from '../named'
 import { MarkdownPage } from './Preview'
 import { describe, moment, ScheduleDialog } from './SchedulesPage'
 import { TimerBar } from './TimerBar'
@@ -141,6 +143,7 @@ export function ChatView(props: {
   }
 
   const report = useCallback((error: unknown) => chats.report(id, error), [chats, id])
+  const openNamed = useNamedFile(props.project, tool, chat, props.onOpenFile, report)
   const [restarting, setRestarting] = useState<string>()
   /** The files that the agent has changed since the message that the user takes back. */
   const [changed, setChanged] = useState<{ start: Restart; restore: string; files: string[] }>()
@@ -280,6 +283,7 @@ export function ChatView(props: {
               item={item}
               project={props.project}
               onOpenFile={props.onOpenFile}
+              onOpenNamed={openNamed}
               onError={report}
               helper={chat.helpers.find((one) => one.tool === item.id && one !== helper)?.id}
               onLook={show}
@@ -373,7 +377,7 @@ export function ChatView(props: {
         projectId={props.project.id}
         root={props.project.path}
         missing={missing}
-        onOpen={props.onOpenFile}
+        onOpen={openNamed}
       />
       <Composer
         chats={chats}
@@ -514,6 +518,8 @@ type MessageProps = {
   item: Item
   project: Project
   onOpenFile: (path: string) => void
+  /** For what an agent has written, which is not always the whole path. */
+  onOpenNamed: (path: string, event: MouseEvent, full: boolean) => void
   onError: (error: unknown) => void
   /** The helper that this step has started. */
   helper: string | undefined
@@ -587,7 +593,7 @@ const Message = memo((props: MessageProps) => {
       path=""
       root={project.path}
       text={text}
-      onOpen={props.onOpenFile}
+      onOpen={props.onOpenNamed}
       onError={props.onError}
     />
   )

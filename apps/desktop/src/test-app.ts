@@ -51,6 +51,7 @@ export function fakeBackend() {
     projects: () => PROJECTS,
     project_dir: () => [{ name: 'notes.txt', path: 'notes.txt', is_dir: false }],
     project_file: () => ({ kind: 'text', text: 'hello\n', truncated: false, editable: true }),
+    project_find: ({ path }) => [path],
     project_files: () => ['src/main.rs', 'src/lib.rs', 'README.md'],
     openers: () => ['vscode'],
     account: () => 'signed_in',

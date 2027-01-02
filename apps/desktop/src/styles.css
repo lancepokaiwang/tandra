@@ -2062,6 +2062,26 @@ main > .nothing {
 .image img {
   max-width: 100%;
 }
+.far-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(8 * var(--u));
+  max-height: 40%;
+  overflow: auto;
+}
+.far-link span {
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+}
+/* Most pages expect a white window. */
+iframe.page {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  background: #fff;
+  border: 0;
+}
 
 .hint {
   padding: calc(18 * var(--u));
@@ -2406,6 +2426,9 @@ main > .nothing {
   position: fixed;
   z-index: 10;
   min-width: 200px;
+  max-width: calc(100vw - 8px);
+  max-height: calc(100vh - 8px);
+  overflow: auto;
   padding: calc(5 * var(--u));
   background: var(--menu-bg);
   border: 1px solid var(--line);

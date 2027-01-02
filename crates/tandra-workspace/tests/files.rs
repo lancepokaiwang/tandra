@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use tandra_workspace::{
-    Error, Preview, create_folder, list_dir, list_files, picture, preview, write_file,
+    Error, Preview, create_folder, find_named, list_dir, list_files, picture, preview, write_file,
 };
 
 fn link_dir(target: &Path, link: &Path) {
@@ -179,4 +179,56 @@ fn a_new_project_gets_a_folder_that_says_what_it_is_for() {
     for bad in ["", "..", "a/b", "a\\b", "nul", "COM1.txt", "a:", "a."] {
         assert!(matches!(create_folder(dir.path(), bad, ""), Err(Error::Name)), "{bad}");
     }
+}
+
+#[test]
+fn finds_the_files_that_an_agent_means() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = &dir.path().join("project");
+    let files = [
+        "a.md",
+        "app/src/a.md",
+        "app/src/only.rs",
+        "app/docs/plan.md",
+        "lib/src/main.rs",
+        "app/src/main.rs",
+        "out/made.html",
+        "out/other.html",
+    ];
+    for file in files.iter().map(|file| root.join(file)).chain([dir.path().join("report.html")]) {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "").unwrap();
+    }
+    fs::write(root.join(".gitignore"), "out/\n").unwrap();
+    let find = |name: &str, used: &[&str], folders: &[&str]| {
+        let used: Vec<_> = used.iter().map(|one| one.to_string()).collect();
+        let folders = folders.iter().map(|one| one.to_string()).collect();
+        find_named(root, name, &used, || folders).unwrap()
+    };
+    // The top of the project comes first.
+    assert_eq!(find("a.md", &["app/src/a.md"], &["app/src"]), ["a.md"]);
+    assert_eq!(find("only.rs", &[], &[]), ["app/src/only.rs"]);
+    assert_eq!(find("src/Only.rs", &[], &[]), ["app/src/only.rs"]);
+    assert_eq!(find("main.rs", &[], &[]), ["app/src/main.rs", "lib/src/main.rs"]);
+    // Only whole names.
+    assert!(find("ain.rs", &[], &[]).is_empty());
+    assert!(find("gone.rs", &["app/src/gone.rs"], &["app"]).is_empty());
+    assert!(find("..", &[], &[]).is_empty());
+    // What the agent has used, and where it was, say which one it is.
+    let full = root.join("lib").join("src").join("main.rs");
+    assert_eq!(find("main.rs", &[full.to_str().unwrap()], &["app/src"]), ["lib/src/main.rs"]);
+    let folder = root.join("app").join("src");
+    assert_eq!(find("main.rs", &[], &[folder.to_str().unwrap()]), ["app/src/main.rs"]);
+    assert_eq!(find("../docs/plan.md", &[], &["app/src"]), ["app/docs/plan.md"]);
+    // Git ignores this folder.
+    assert!(find("made.html", &[], &[]).is_empty());
+    assert_eq!(find("made.html", &["out/other.html"], &[]), ["out/made.html"]);
+    // One that the agent has made outside of the project keeps its full path.
+    let outside = dir.path().join("report.html");
+    let found = find("report.html", &[outside.to_str().unwrap()], &[]);
+    assert!(found.len() == 1 && Path::new(&found[0]).is_absolute(), "{found:?}");
+    let share =
+        if cfg!(windows) { r"/\127.0.0.1\C$\Windows\win.ini" } else { "//127.0.0.1/win.ini" };
+    assert!(find("win.ini", &[share], &[share.trim_end_matches("win.ini")]).is_empty());
+    assert!(find("report.html", &[r"\\server\share\report.html"], &[]).is_empty());
 }

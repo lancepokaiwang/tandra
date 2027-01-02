@@ -38,6 +38,7 @@ beforeEach(() => {
     projects: () => PROJECTS,
     project_dir: () => [entry('notes.txt')],
     project_file: () => ({ kind: 'text', text: 'hello\n', truncated: false, editable: true }),
+    project_find: ({ path }) => [path],
     project_files: () => ['src/main.rs', 'src/lib.rs', 'README.md'],
     project_changes: none,
     openers: () => ['vscode', 'cursor'],

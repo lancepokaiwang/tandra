@@ -104,6 +104,11 @@ impl History {
         claude::files(&self.homes.claude, &paths::Project::new(project), &self.claude, id)
     }
 
+    /// Every folder that one conversation of `project` with Claude Code was in.
+    pub fn claude_folders(&self, project: &Path, id: &str) -> Vec<String> {
+        claude::folders(&self.homes.claude, &paths::Project::new(project), &self.claude, id)
+    }
+
     /// The conversations held in `project` or a folder inside it, newest first.
     /// A tool that was never used has none.
     pub fn list(&self, tool: Tool, project: &Path) -> Result<Vec<Conversation>, String> {
