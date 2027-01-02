@@ -8,6 +8,7 @@ import { type DispatchAct, DispatchView } from './components/Dispatch'
 import { useLoaded } from './hooks'
 import { TextsContext, texts } from './i18n'
 import { picture } from './picture'
+import { button, openTabs } from './test-app'
 
 type Args = Record<string, unknown>
 let calls: [string, Args][]
@@ -79,8 +80,7 @@ beforeEach(() => {
   })
 })
 
-const click = (name: string | RegExp) =>
-  screen.findByRole('button', { name }).then((button) => userEvent.click(button))
+const click = (name: string | RegExp) => button(name).then((one) => userEvent.click(one))
 
 /** The overview has buttons with the same names, so this looks in the sidebar. */
 const openProject = async (name: string) => {
@@ -599,7 +599,7 @@ test('a project shows its tasks, and a task shows its handoff', async () => {
   answers.project_tasks = () => [task(2, 1, '舊任務', 'done'), open]
   render(<App />)
   await openProject('one')
-  const tab = await screen.findByRole('button', { name: /^任務/ })
+  const tab = await screen.findByRole('tab', { name: /^任務/ })
   // Done tasks do not count.
   await waitFor(() => expect(tab.textContent).toBe('任務1'))
   await userEvent.click(tab)
@@ -634,7 +634,7 @@ test('a task in the overview opens in its project', async () => {
   render(<App />)
   await click(/選資料庫/)
   expect(await screen.findByText('比較三種資料庫')).toBeTruthy()
-  expect(screen.getByRole('button', { name: /^任務/ }).getAttribute('aria-pressed')).toBe('true')
+  expect(screen.getByRole('tab', { name: /^任務/ }).getAttribute('aria-selected')).toBe('true')
 })
 
 test('the overview lists what happened last', async () => {
@@ -1076,7 +1076,7 @@ test('a shell can be left and entered again with the keyboard, and goes on', asy
   const chord = (target: HTMLElement, key: string, keyCode: number) =>
     fireEvent.keyDown(target, { key, code: key, keyCode, ctrlKey: true, shiftKey: true })
   chord(input, 'ArrowUp', 38)
-  const tab = region.getByRole('button', { name: '終端機', pressed: true })
+  const tab = region.getByRole('tab', { name: '終端機', selected: true })
   expect(focused()).toBe(tab)
   chord(tab, 'ArrowDown', 40)
   expect(focused()).toBe(input)
@@ -1874,7 +1874,7 @@ test('a question in the text shows wherever the chat is listed, until the user a
   await click('對話')
   const nav = () => within(screen.getByRole('navigation')).getByRole('button', { name: /^one/ }).textContent
   const row = async () => (await screen.findByRole('button', { name: /Fix it/ })).textContent
-  const tab = () => screen.getByRole('tab').textContent
+  const tab = () => openTabs()[0]!.textContent
   const WAITS = '等你回覆'
   await waitFor(() => expect(nav()).toContain(WAITS))
   expect([await row(), tab()]).toEqual([expect.stringContaining(WAITS), expect.stringContaining(WAITS)])
@@ -1920,7 +1920,7 @@ test('a task is handed to another agent with one click', async () => {
 const handOverTo = async (group: string) => {
   render(<App />)
   await openProject('one')
-  await click(/^(任務|Tasks)/)
+  await userEvent.click(await screen.findByRole('tab', { name: /^(任務|Tasks)/ }))
   await click(/Fix it/)
   return within(screen.getByRole('group', { name: group }))
 }
@@ -2185,7 +2185,7 @@ test('a chat shows that it works, and what runs beside it', async () => {
   // The answer is there, but something still goes on.
   expect(screen.getByRole('progressbar', { name: '已結束（0）' })).toBeTruthy()
   expect(screen.getByText('背景還有 1 項在執行')).toBeTruthy()
-  expect(screen.getByRole('tab', { selected: true }).textContent).toContain('執行中')
+  expect(openTabs().find((tab) => tab.getAttribute('aria-selected') === 'true')!.textContent).toContain('執行中')
   expect(screen.queryByText('inside text')).toBeNull()
   await click('查看過程')
   expect(await screen.findByText('inside text')).toBeTruthy()
@@ -2244,7 +2244,7 @@ test('a project shows its pull requests, and reads them again only when asked', 
   answers.project_pulls = () => ({ pulls: [{ ...pull, checks: null }], checks_hidden: true })
   render(<App />)
   await openProject('one')
-  fireEvent.click(await screen.findByRole('button', { name: 'PR1' }))
+  fireEvent.click(await screen.findByRole('tab', { name: 'PR1' }))
   expect((await screen.findByRole('button', { name: /Show PRs/ })).textContent).not.toContain('檢查')
   expect(screen.getByText(/沒有權限讀取檢查結果/)).toBeTruthy()
   const reads = sent('project_pulls').filter(({ projectId }) => projectId === 1).length
@@ -2768,7 +2768,7 @@ test('a chat that starts by itself does not take the tab in front or the focus',
   add(claimed())
   await round()
   expect(tabNames(0)).toHaveLength(2)
-  expect(screen.getAllByRole('tab')[0]!.getAttribute('aria-selected')).toBe('true')
+  expect(openTabs()[0]!.getAttribute('aria-selected')).toBe('true')
 })
 
 test('a chat that starts in an empty editor is shown, but does not take the focus', async () => {

@@ -38,7 +38,7 @@ import { ProjectIconsProvider } from './components/ProjectIcons'
 import { type Place, ProjectList } from './components/ProjectList'
 import { ProjectView, type Target, type Visible } from './components/ProjectView'
 import { usePulls } from './components/Pulls'
-import { QuickOpen, useQuickKeys } from './components/QuickOpen'
+import { QuickOpen, type RecentChats } from './components/QuickOpen'
 import { Report } from './components/Report'
 import { SchedulesPage } from './components/SchedulesPage'
 import { SettingsDialog } from './components/SettingsDialog'
@@ -50,6 +50,8 @@ import { forgetSent } from './cloud'
 import { forgetComments } from './comments'
 import { forgetDrafts } from './drafts'
 import { useLoaded, useRefresh } from './hooks'
+import { write } from './keeping'
+import { useShortcuts } from './shortcuts'
 import { Icon } from './components/Icon'
 import { describeError, detectLanguage, texts, TextsContext } from './i18n'
 import { addFinished, collect, needKey, type News, newsOf, type Notice, readNotices, saveNotices, settle, taskNews } from './notices'
@@ -107,7 +109,7 @@ export function App() {
   const [edits, setEdits] = useState(0)
   const [deleted, setDeleted] = useState<number[]>([])
   const tasks = useLoaded('tasks', refresh, listOpenTasks, edits)
-  const activity = useLoaded('activity', refresh, listActivity)
+  const activity = useLoaded('activity', refresh, listActivity, 0, selected !== null)
   const usage = useUsage((selected === null || settings.usageRings) && !!projects?.length, refresh)
   const shown = projects?.filter((p) => p.exists && !p.general && (selected === null || p.id === selected)) ?? []
   const pulls = usePulls(shown.map((p) => p.id), refresh)
@@ -306,7 +308,7 @@ export function App() {
     if (typeof id === 'number') setVisited((ids) => (ids.includes(id) ? ids : [...ids, id]))
   }
 
-  useEffect(() => localStorage.setItem(PLACE, JSON.stringify(selected)), [selected])
+  useEffect(() => void write(PLACE, selected), [selected])
   // The project can be gone since the last time.
   useEffect(() => {
     if (projects && typeof selected === 'number' && !projects.some((p) => p.id === selected)) setSelected(null)
@@ -338,13 +340,17 @@ export function App() {
     if (noticesOpen) showNotices(false)
     openNotice(one)
   }
-  useQuickKeys(
-    () => setQuick(true),
-    () => {
+  /** What the search has read of the conversations a moment ago. */
+  const recentChats = useRef<RecentChats>(new Map())
+  useShortcuts({
+    search: () => setQuick(true),
+    help: () => {
       if (noticesOpen) showNotices(false)
       select('help')
     },
-  )
+    settings: () => setSettingsOpen({}),
+    lists: typeof selected === 'number' ? () => changeSettings(({ browse }) => ({ browse: !browse })) : undefined,
+  })
   const [helpAt, setHelpAt] = useState<HelpAt>({ query: '' })
   const [helpPart, setHelpPart] = useState<Wanted>()
   /** The project that the user has looked at last. The help and the tour show things in it. */
@@ -443,6 +449,7 @@ export function App() {
     canRun: (one) => !!projects?.some((p) => p.id === one.project && p.exists),
     onRun: (one) => setWaitingRuns((all) => [...all, one]),
     onBlocked: (one) => missed(one, t.scheduleFailed(one.title)),
+    onUnwritten: (one) => missed(one, t.scheduleUnwritten(one.title)),
   })
   const [creating, setCreating] = useState(false)
   const create = async ({ parent, name, purpose, git, agent, icon }: NewProject) => {
@@ -606,6 +613,9 @@ export function App() {
                       error !== undefined && (
                         <div key={i} className="error banner">
                           <p role="alert">{describeError(error, t)}</p>
+                          {(error as { code?: unknown } | null)?.code === 'store' && (
+                            <button onClick={() => setSettingsOpen({ page: 'records' })}>{t.findReason}</button>
+                          )}
                           <button
                             className="ghost"
                             aria-label={t.dismiss}
@@ -744,6 +754,10 @@ export function App() {
                           onMissed={missed}
                           onVisible={tellVisible}
                           onTasks={() => setEdits((n) => n + 1)}
+                          onDeleted={() => {
+                            // What is still being read goes into the old one.
+                            recentChats.current = new Map()
+                          }}
                           onCheck={load}
                           onProject={(saved) => {
                             // A list that is being read may not have it yet.
@@ -777,6 +791,7 @@ export function App() {
               )}
               {quick && (
                 <QuickOpen
+                  recent={recentChats.current}
                   projects={folders ?? []}
                   places={projects ?? []}
                   project={projects?.find((p) => p.id === selected)}

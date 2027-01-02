@@ -84,10 +84,10 @@ pub(crate) fn installed(name: &'static str, args: &[&str]) -> Result<Command> {
 /// Uses a login shell for the same reason as the terminals do.
 #[cfg(unix)]
 pub(crate) fn installed(name: &'static str, args: &[&str]) -> Result<Command> {
-    let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
-    let mut command = Command::new(shell);
+    let (line, vars) = crate::terminal::shell_line(name, args);
+    let mut command = Command::new(crate::terminal::line_shell());
     crate::appimage::leave_std(&mut command);
-    command.args(["-l", "-i", "-c", &format!("exec {name} {}", args.join(" "))]);
+    command.args(["-l", "-i", "-c", &line]).envs(vars);
     Ok(command)
 }
 

@@ -34,7 +34,7 @@ test('tabs show icons, and all have names', async () => {
   const seen = () => tabs().filter((one) => !one.querySelector('.unseen')).map((one) => one.textContent)
   expect(seen()).toEqual(['檔案'])
   expect(tab('對話').getAttribute('title')).toBe('對話')
-  await userEvent.click(within(document.querySelector<HTMLElement>('.browse')!).getByRole('button', { name: /^對話/ }))
+  await userEvent.click(within(document.querySelector<HTMLElement>('.browse')!).getByRole('tab', { name: /^對話/ }))
   expect(seen()).toEqual(['對話'])
 })
 
@@ -45,7 +45,7 @@ test('tabs are moved and hidden, and come back', async () => {
   // The hidden one was in front, so the next one is now.
   await menu('檔案', '隱藏')
   expect(names()).toEqual(['變更', '對話', '任務', 'PR'])
-  expect(tab('變更').getAttribute('aria-pressed')).toBe('true')
+  expect(tab('變更').getAttribute('aria-selected')).toBe('true')
   await menu('PR', '顯示「檔案」')
   expect(names()).toEqual(['檔案', '變更', '對話', '任務', 'PR'])
   expect(saved().tabs.map(({ id }: { id: string }) => id)).toEqual(['files', 'changes', 'conversations', 'tasks', 'pulls'])

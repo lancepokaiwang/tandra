@@ -61,7 +61,7 @@ test('a link into a project opens the one that was used last', async () => {
   await userEvent.type(screen.getByRole('searchbox', { name: '搜尋說明' }), '記事')
   await userEvent.click((await screen.findAllByRole('button', { name: '前往「任務」' }))[0]!)
   await waitFor(() => expect(sidebar().getByRole('button', { name: /^two/ }).getAttribute('aria-current')).toBe('page'))
-  expect((await button(/^任務/)).getAttribute('aria-pressed')).toBe('true')
+  expect((await button(/^任務/)).getAttribute('aria-selected')).toBe('true')
 })
 
 test('without a project, such a link cannot be used and says why', async () => {

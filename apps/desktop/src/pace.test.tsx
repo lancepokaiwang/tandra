@@ -2,7 +2,13 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { App } from './App'
-import { click, composer, fakeBackend, IDLE, openProject, READY } from './test-app'
+import { groupSteps } from './steps'
+import { click, composer, fakeBackend, IDLE, openProject, READY, sidebar } from './test-app'
+
+vi.mock('./steps', async (real) => {
+  const all = await real<typeof import('./steps')>()
+  return { ...all, groupSteps: vi.fn(all.groupSteps) }
+})
 
 let backend: ReturnType<typeof fakeBackend>
 beforeEach(() => {
@@ -113,7 +119,7 @@ test('a read that began before an agent has finished does not hold the next one 
   backend.answers.project_changes = () => late
   backend.say(IDLE)
   await pass(50)
-  expect(screen.getByRole('button', { name: /^變更/ }).textContent).toContain('1')
+  expect(screen.getByRole('tab', { name: /^變更/ }).textContent).toContain('1')
 })
 
 test('nothing is read for a project that is not on the screen', async () => {
@@ -149,4 +155,91 @@ test('the filter of the conversations stays while the user looks at something el
   await openProject('two')
   await click(/^對話/)
   expect((await box()).value).toBe('')
+})
+
+test('a chat is not drawn again when only files and tasks are read', async () => {
+  render(<App />)
+  await openProject('one')
+  await click('與 Codex 的新對話')
+  await composer()
+  backend.say(READY, { type: 'text', id: 'a', role: 'assistant', text: 'hello', delta: false }, IDLE)
+  await pass(1_000)
+  const drawn = vi.mocked(groupSteps)
+  drawn.mockClear()
+  await pass(10_000)
+  expect(drawn).not.toHaveBeenCalled()
+  // It still does what it did.
+  backend.say({ type: 'text', id: 'b', role: 'assistant', text: 'more', delta: false })
+  expect(drawn).toHaveBeenCalled()
+})
+
+test('what has happened last is only read for the overview', async () => {
+  render(<App />)
+  await pass(6_000)
+  const before = backend.sent('recent_activity').length
+  expect(before).toBeGreaterThanOrEqual(2)
+  await openProject('one')
+  await pass(11_000)
+  expect(backend.sent('recent_activity')).toHaveLength(before)
+  await userEvent.click(sidebar().getByRole('button', { name: '總覽' }))
+  await pass(50)
+  expect(backend.sent('recent_activity').length).toBe(before + 1)
+})
+
+test('the search does not read all conversations again within a few seconds', async () => {
+  render(<App />)
+  await openProject('one')
+  const search = async () => {
+    await userEvent.keyboard('{Control>}k{/Control}')
+    await pass(100)
+    act(() => document.querySelector('dialog')!.close())
+    await pass(100)
+  }
+  const reads = () => backend.sent('project_conversations').length
+  await search()
+  const before = reads()
+  expect(before).toBeGreaterThan(0)
+  await search()
+  expect(reads()).toBe(before)
+  await pass(16_000)
+  const later = reads()
+  await search()
+  expect(reads()).toBeGreaterThan(later)
+})
+
+const fillStorage = () =>
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new DOMException('full', 'QuotaExceededError')
+  })
+
+test('a full storage does not stop the window', async () => {
+  localStorage.setItem('tandra.settings', '{}')
+  render(<App />)
+  await openProject('one')
+  fillStorage()
+  await openProject('two')
+  await click('收合檔案清單')
+  expect(await screen.findByRole('button', { name: '展開檔案清單' })).toBeTruthy()
+  // Another setting does not bring the first one back.
+  await click('固定展開側欄')
+  act(() => void window.dispatchEvent(new Event('focus')))
+  expect(screen.getByRole('button', { name: '展開檔案清單' })).toBeTruthy()
+})
+
+test('with a full storage a schedule is not sent again and again, and the user hears of it', async () => {
+  const next = new Date(Date.now() + 20_000).toISOString()
+  const plan = { title: 'Nightly', prompt: 'check it', project: 1, tool: 'claude', on: true, next, last: null, missed: null }
+  const all = [{ ...plan, id: 'a', rule: { kind: 'hourly', every: 6 } }, { ...plan, id: 'b', title: 'Off', rule: { kind: 'hourly', every: 6 } }]
+  localStorage.setItem('tandra.schedules', JSON.stringify(all))
+  render(<App />)
+  await openProject('one')
+  fillStorage()
+  await click('排程')
+  await userEvent.click(screen.getByRole('checkbox', { name: /Off/ }))
+  await pass(90_000)
+  // It could run twice, because nothing keeps that it has run.
+  expect(backend.sent('chat_send')).toEqual([])
+  expect(screen.getByRole('alert').textContent).toMatch(/Nightly.*儲存空間/)
+  expect(backend.sent('notify').length).toBeLessThanOrEqual(1)
+  expect(screen.getByRole('checkbox', { name: /Off/ })).toHaveProperty('checked', false)
 })

@@ -2,14 +2,21 @@
 //! setup`, so that the window and the command line never write different things.
 //! MCP servers and skills are the work of the same program.
 
-use std::io::Write;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
 use crate::commands::{App, CommandError, Result, in_background, to_recycle_bin};
+
+/// How long the program may take with the files of this computer.
+const LIMIT: Duration = Duration::from_secs(60);
+/// It gives git three minutes to fetch a skill.
+const FETCH_LIMIT: Duration = Duration::from_secs(240);
 
 fn failed(e: impl ToString) -> CommandError {
     CommandError { code: "setup", detail: e.to_string() }
@@ -36,13 +43,58 @@ fn program() -> Result<Command> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    tandra_workspace::leave_appimage(&mut command);
     Ok(command)
+}
+
+/// Like `Command::output`, but with an input and an end.
+fn finish(mut command: Command, input: String, limit: Duration) -> io::Result<Output> {
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let (stdout, stderr) = (read(child.stdout.take()), read(child.stderr.take()));
+    if let Some(mut pipe) = child.stdin.take() {
+        // The input ends when the pipe is dropped. If the program does not want
+        // it, its own message says more than this error.
+        std::thread::spawn(move || pipe.write_all(input.as_bytes()));
+    }
+    let end = Instant::now() + limit;
+    let late = || io::Error::new(io::ErrorKind::TimedOut, "no answer in time");
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(late());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    // Something that it has started can keep these open.
+    let rest = |pipe: Receiver<Vec<u8>>| pipe.recv_timeout(Duration::from_secs(5));
+    match (rest(stdout), rest(stderr)) {
+        (Ok(stdout), Ok(stderr)) => Ok(Output { status, stdout, stderr }),
+        _ => Err(late()),
+    }
+}
+
+/// Reads aside, so that a full pipe cannot stop the program.
+fn read(pipe: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        let _ = tx.send(bytes);
+    });
+    rx
 }
 
 fn run(project: Option<&Path>, args: &[&str], language: &str) -> Result<Vec<u8>> {
     let mut command = program()?;
-    command.args(["--lang", language, "setup"]).args(project).args(args).stdin(Stdio::null());
-    let out = command.output().map_err(failed)?;
+    command.args(["--lang", language, "setup"]).args(project).args(args);
+    let out = finish(command, String::new(), LIMIT).map_err(failed)?;
     if !out.status.success() {
         return Err(failed(String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -70,13 +122,9 @@ fn extension_code(code: &str) -> &'static str {
 fn ask(request: &Value) -> Result<Value> {
     let failed = |detail: String| CommandError { code: "ext_io", detail };
     let mut command = program()?;
-    command.arg("extensions").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(|e| failed(e.to_string()))?;
-    // The input ends when it is dropped.
-    if let Some(mut input) = child.stdin.take() {
-        input.write_all(request.to_string().as_bytes()).map_err(|e| failed(e.to_string()))?;
-    }
-    let out = child.wait_with_output().map_err(|e| failed(e.to_string()))?;
+    command.arg("extensions");
+    let out =
+        finish(command, request.to_string(), FETCH_LIMIT).map_err(|e| failed(e.to_string()))?;
     if out.status.success() {
         return serde_json::from_slice(&out.stdout).map_err(|e| failed(e.to_string()));
     }
@@ -110,6 +158,10 @@ fn root(handle: &AppHandle, project_id: Option<i64>) -> Result<Option<PathBuf>> 
     project_id.map(|id| handle.state::<App>().root(id)).transpose()
 }
 
+pub fn plan(project: Option<&Path>, language: &str) -> Result<Value> {
+    serde_json::from_slice(&run(project, &["--json"], language)?).map_err(failed)
+}
+
 /// What would be written, and which agents are connected already.
 #[tauri::command]
 pub async fn setup_plan(
@@ -117,11 +169,7 @@ pub async fn setup_plan(
     project_id: Option<i64>,
     language: String,
 ) -> Result<Value> {
-    in_background(move || {
-        let plan = run(root(&handle, project_id)?.as_deref(), &["--json"], &language)?;
-        serde_json::from_slice(&plan).map_err(failed)
-    })
-    .await
+    in_background(move || plan(root(&handle, project_id)?.as_deref(), &language)).await
 }
 
 /// Writes the plan with this digest, and nothing if another one would be needed now.
@@ -141,6 +189,45 @@ pub async fn setup_apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    fn script(text: &str) -> Command {
+        let mut command = Command::new("cmd.exe");
+        command.args(["/D", "/C", text]);
+        command
+    }
+
+    #[cfg(unix)]
+    fn script(text: &str) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", text]);
+        command
+    }
+
+    #[test]
+    fn a_program_that_hangs_is_given_up() {
+        let start = std::time::Instant::now();
+        let hang = if cfg!(windows) { "ping -n 30 127.0.0.1" } else { "exec sleep 30" };
+        let limit = Duration::from_millis(500);
+        // Nobody reads this, and it is more than a pipe can hold.
+        let input = "x".repeat(1 << 20);
+        let ended = finish(script(hang), input, limit).map_err(|e| e.to_string());
+        assert_eq!(ended.unwrap_err(), "no answer in time");
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn everything_that_a_program_says_is_read() {
+        let text = if cfg!(windows) {
+            "echo bad>&2& (for /l %i in (1,1,9000) do @echo 0123456789)& exit 3"
+        } else {
+            "echo bad >&2; yes 012345678 | head -n 9000; exit 3"
+        };
+        let out = finish(script(text), String::new(), Duration::from_secs(60)).unwrap();
+        assert_eq!(out.status.code(), Some(3));
+        assert!(out.stdout.len() >= 90_000);
+        assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), "bad");
+    }
 
     #[test]
     fn the_program_needs_its_server_next_to_it() {

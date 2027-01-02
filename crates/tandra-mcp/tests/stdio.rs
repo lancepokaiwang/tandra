@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tandra_core::{Progress, Status, Store, TaskPatch};
+use tandra_core::{Agent, NewNote, Progress, Status, Store, TaskPatch};
 
 const PROJECT: &str = "/w/demo";
 
@@ -558,10 +558,7 @@ fn work_can_be_saved_paused_and_found_again() {
         "check_items",
         json!({ "project_path": p, "task_id": id, "items": [task["checklist"][0]["id"]] }),
     );
-    assert_eq!(
-        (&task["checklist"][0]["done"], &task["checklist"][1]["done"]),
-        (&json!(true), &json!(false))
-    );
+    assert_eq!(task["checked"], "1/2");
     s.ok(
         "save_progress",
         json!({ "project_path": p, "task_id": id, "from": "codex", "done": "表單好了", "next": "測試", "files": ["a.rs"] }),
@@ -582,6 +579,7 @@ fn work_can_be_saved_paused_and_found_again() {
     assert_eq!(context["tasks"][0]["paused"], "等設計");
     assert_eq!(context["progress"][0]["files"], json!(["a.rs"]));
     assert_eq!(context["notes"][0]["content"], "用 nextest");
+    assert_eq!(context["notes"][0]["from"], "codex");
     let found = s.ok("search_records", json!({ "project_path": p, "query": "測試" }));
     assert_eq!(found.as_array().unwrap().len(), 3);
     let changed = s.ok(
@@ -910,4 +908,89 @@ fn a_folder_of_no_project_may_be_a_worktree() {
     );
     let other = s.call("get_task", json!({ "project_path": PROJECT, "task_id": 9 }));
     assert!(!other.to_string().contains("worktree"), "{other}");
+}
+
+#[test]
+fn a_small_change_is_answered_without_the_text_of_the_task() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let p = PROJECT;
+    let task = s.ok(
+        "create_task",
+        json!({
+            "project_path": p, "title": "a", "description": "words", "assignee": "codex",
+            "checklist": ["one", "two"]
+        }),
+    );
+    let (one, two) = (&task["checklist"][0]["id"], &task["checklist"][1]["id"]);
+
+    // Who starts the task or changes its text has to see all of it.
+    let started =
+        s.ok("update_task", json!({ "project_path": p, "task_id": 1, "status": "in_progress" }));
+    assert_eq!(started["description"], "words");
+    let listed = s.ok(
+        "update_task",
+        json!({
+            "project_path": p, "task_id": 1, "checklist": ["one", "two", "three"],
+            "updated_at": started["updated_at"]
+        }),
+    );
+    assert_eq!(listed["checklist"].as_array().unwrap().len(), 3);
+    let three = &listed["checklist"][2]["id"];
+
+    let checked = s.ok("check_items", json!({ "project_path": p, "task_id": 1, "items": [one] }));
+    assert_eq!(
+        checked,
+        json!({
+            "id": 1, "title": "a", "status": "in_progress", "assignee": "codex", "checked": "1/3",
+            "open_items": [{ "id": two, "text": "two" }, { "id": three, "text": "three" }]
+        })
+    );
+    let paused = s.ok("pause_task", json!({ "project_path": p, "task_id": 1, "reason": "later" }));
+    assert_eq!(
+        (&paused["status"], &paused["paused"], &paused["paused_by_user"]),
+        (&json!("todo"), &json!("later"), &json!(false))
+    );
+    let resumed = s.ok("resume_task", json!({ "project_path": p, "task_id": 1 }));
+    let done = s.ok("update_task", json!({ "project_path": p, "task_id": 1, "status": "done" }));
+    assert_eq!(done["status"], "done");
+    for answer in [&checked, &paused, &resumed, &done] {
+        assert!(answer.get("description").is_none(), "{answer}");
+        assert!(answer.get("updated_at").is_none(), "{answer}");
+    }
+    assert!(resumed.get("paused").is_none() && done.get("paused").is_none());
+
+    // A task without a checklist says nothing about one.
+    s.ok("create_task", json!({ "project_path": p, "title": "b" }));
+    let plain = s.ok("update_task", json!({ "project_path": p, "task_id": 2, "title": "c" }));
+    assert_eq!(plain, json!({ "id": 2, "title": "c", "status": "todo", "assignee": null }));
+}
+
+#[test]
+fn a_note_says_who_saved_it_last() {
+    let dir = data_dir_with_project();
+    let store = Store::open(dir.path()).unwrap();
+    let project = store.resolve_project(PROJECT).unwrap();
+    let note =
+        |from| NewNote { id: None, title: "t".into(), content: "c".into(), from, seen: None };
+    store.save_note(project.id, note(None)).unwrap();
+    store.save_note(project.id, note(Some(Agent::ClaudeCode))).unwrap();
+    let mut s = Server::start(dir.path());
+    let context = s.ok("get_project_context", json!({ "project_path": PROJECT }));
+    let from: Vec<_> =
+        context["notes"].as_array().unwrap().iter().map(|n| n["from"].as_str().unwrap()).collect();
+    assert!(from.contains(&"user") && from.contains(&"claude-code"), "{from:?}");
+}
+
+#[test]
+fn says_what_a_record_proves_and_where_lasting_hints_belong() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let tools = s.request("tools/list", json!({}))["result"]["tools"].clone();
+    let tool = |name: &str| {
+        tools.as_array().unwrap().iter().find(|t| t["name"] == name).unwrap().to_string()
+    };
+    assert!(tool("resume_task").contains("A record that says so is not enough"));
+    assert!(tool("add_handoff").contains("belongs in save_note"));
+    assert!(tool("get_project_context").contains("who saved it last"));
 }

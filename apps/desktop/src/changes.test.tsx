@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, test } from 'vitest'
 import { App } from './App'
-import { button, click, fakeBackend, openProject } from './test-app'
+import { button, click, fakeBackend, openProject, openTabs } from './test-app'
 
 let backend: ReturnType<typeof fakeBackend>
 const change = (path: string, kind = 'modified') => ({ path, old_path: null, kind, repo: '' })
@@ -22,7 +22,7 @@ const open = async (name: RegExp) => {
   await click(/^變更/)
   await userEvent.click(await screen.findByRole('button', { name }))
 }
-const current = () => screen.getByRole('tab', { selected: true }).title
+const current = () => openTabs().find((tab) => tab.getAttribute('aria-selected') === 'true')!.title
 const isOff = async (name: string) => (await button(name)).hasAttribute('disabled')
 
 test('the words of a change are coloured', async () => {
@@ -78,7 +78,7 @@ test('the next and the previous changed file are one click away, also past pictu
   await click('上一個變更的檔案')
   await waitFor(() => expect(current()).toBe('sub/logo.png（變更）'))
   // Like a click in the list, it takes the place of the one before.
-  expect(screen.getAllByRole('tab')).toHaveLength(1)
+  expect(openTabs()).toHaveLength(1)
 })
 
 test('the only changed file has no next one', async () => {
@@ -92,8 +92,8 @@ test('the file of a change can be edited, unless it is gone', async () => {
   await click('編輯這個檔案')
   await waitFor(() => expect(current()).toBe('a.ts'))
   // The change stays open beside it.
-  expect(screen.getAllByRole('tab').map((tab) => tab.title)).toEqual(['a.ts（變更）', 'a.ts'])
-  await userEvent.click(screen.getAllByRole('tab')[0]!)
+  expect(openTabs().map((tab) => tab.title)).toEqual(['a.ts（變更）', 'a.ts'])
+  await userEvent.click(openTabs()[0]!)
   await click('下一個變更的檔案')
   await waitFor(() => expect(current()).toBe('b.ts（變更）'))
   const title = within((await screen.findByText('b.ts', { selector: 'h3 .name' })).closest('h3')!)
@@ -123,7 +123,7 @@ test('a page that is open already becomes its text to be edited', async () => {
   backend.answers.project_file = () => ({ kind: 'text', text: '# Title\n', truncated: false, editable: true })
   await open(/^README\.md/)
   const edit = async () => {
-    await userEvent.click(screen.getAllByRole('tab')[0]!)
+    await userEvent.click(openTabs()[0]!)
     await click('編輯這個檔案')
     await waitFor(() => expect(current()).toBe('README.md'))
   }

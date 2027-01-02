@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { App } from './App'
+import { button } from './test-app'
 
 type Args = Record<string, unknown>
 let calls: [string, Args][]
@@ -68,7 +69,6 @@ beforeEach(() => {
   })
 })
 
-const button = (name: string | RegExp) => screen.findByRole('button', { name })
 const click = async (name: string | RegExp) => userEvent.click(await button(name))
 const choose = async (name: string | RegExp) => userEvent.click(await screen.findByRole('menuitem', { name }))
 const rightClick = (target: HTMLElement) => userEvent.pointer({ keys: '[MouseRight]', target })
@@ -471,7 +471,7 @@ test('repositories below the project are listed one by one', async () => {
   answers.project_diff = () => ({ text: '@@ -1 +1 @@\n-x\n+y\n', truncated: false })
   render(<App />)
   await openProject('one')
-  await click(/^變更 ?2/)
+  await userEvent.click(await screen.findByRole('tab', { name: /^變更 ?2/ }))
   const web = within(await screen.findByRole('region', { name: 'web 的變更' }))
   await userEvent.click(web.getByRole('button', { name: /a\.rs/ }))
   await waitFor(() => expect(sent('project_diff')).toEqual([{ projectId: 1, repo: 'web', path: 'web/a.rs', oldPath: null }]))
@@ -652,7 +652,7 @@ test('a chat without a project has a place of its own', async () => {
   await openProject('one')
   await userEvent.click(sidebar().getByRole('button', { name: '聊天' }))
   expect(await screen.findByRole('heading', { name: '聊天' })).toBeTruthy()
-  expect(screen.queryAllByRole('button', { name: /^變更/ }).filter((one) => !one.closest('[hidden]'))).toEqual([])
+  expect(screen.queryAllByRole('tab', { name: /^變更/ }).filter((one) => !one.closest('[hidden]'))).toEqual([])
   // It is not one of the projects.
   expect(sidebar().queryByRole('button', { name: /^Tandra/ })).toBeNull()
 })

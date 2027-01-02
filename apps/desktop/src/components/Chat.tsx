@@ -12,7 +12,7 @@ import {
 } from 'react'
 import { type Answer, type Ask, type Plan, type Project, type Subscription, type Task } from '../api'
 import { split } from '../attachments'
-import { canPersist, type Chats, type From, type Helper, isPersistent, type Item, isWorking, type Offer, PERSISTENT, START, titleOf } from '../chats'
+import { canPersist, type Chats, type ChatState, type From, type Helper, isPersistent, type Item, isWorking, needsUser, type Offer, PERSISTENT, START, titleOf } from '../chats'
 import { describeError, useTexts } from '../i18n'
 import { fromPlan, useAllSchedules } from '../schedules'
 import { beginOf, groupSteps } from '../steps'
@@ -47,7 +47,8 @@ const endedByDispatch = (error: unknown) =>
 /** `before` is the last thing that stays, or `null` if nothing does. */
 export type Restart = { before: string | null; draft: string; files: string[]; hint?: string }
 
-export function ChatView(props: {
+/** The lists are read every second, and a long chat is not drawn again for that. */
+export const ChatView = memo(function ChatView(props: {
   project: Project
   chats: Chats
   /** Names the chat in `chats`. */
@@ -241,6 +242,8 @@ export function ChatView(props: {
         className="messages"
         ref={list}
         role="log"
+        // Word by word, it would never end. `ChatNews` says what counts.
+        aria-live="off"
         aria-label={t.chatWith(name)}
         tabIndex={0}
         onScroll={({ currentTarget: e }) => {
@@ -366,6 +369,7 @@ export function ChatView(props: {
           </button>
         </div>
       )}
+      <ChatNews chat={chat} name={name} />
       <Activity chat={chat} name={name} shown={helper?.id ?? null} onShow={show} />
       <GoalBar chats={chats} id={id} chat={chat} />
       <TimerBar chat={chat} name={name} />
@@ -456,6 +460,20 @@ export function ChatView(props: {
         />
       )}
     </div>
+  )
+})
+
+/** Says once that a turn is over or needs the user, for those who do not see it. */
+function ChatNews({ chat, name }: { chat: ChatState; name: string }) {
+  const t = useTexts()
+  const now = needsUser(chat) ? 'waiting' : isWorking(chat) ? 'busy' : chat.failure !== undefined ? 'failed' : 'done'
+  /** What was there from the start is no news. */
+  const [worked, setWorked] = useState(false)
+  if (now === 'busy' && !worked) setWorked(true)
+  return (
+    <p className="unseen" role="status" data-testid="chat-news">
+      {now === 'waiting' || (worked && now !== 'busy') ? t.noticeKinds[now as 'waiting' | 'done' | 'failed'](name) : ''}
+    </p>
   )
 }
 

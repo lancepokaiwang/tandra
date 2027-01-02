@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { applySetup, type Project, readSetup, type Subscription } from '../api'
 import { useLoaded } from '../hooks'
 import { describeError, useTexts } from '../i18n'
+import { Diagnosis } from './Diagnosis'
 import { Icon } from './Icon'
 
 const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
@@ -112,6 +113,7 @@ export function Records({ projects }: { projects: Project[] }) {
         </div>
       )}
       <p role="status">{written ? t.recordsWritten : value?.changes.length === 0 ? t.recordsNothing : ''}</p>
+      <Diagnosis />
     </div>
   )
 }

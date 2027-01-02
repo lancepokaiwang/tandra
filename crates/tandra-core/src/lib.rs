@@ -12,12 +12,14 @@ mod task;
 mod work;
 
 pub use activity::{Activity, ActivityKind};
-pub use db::{Error, Result, Store, default_data_dir};
+pub use db::{Error, Result, Store, check_database, default_data_dir};
 pub use dispatch::{
     Claimed, Dispatch, DispatchKind, DispatchStatus, NewDispatch, Progress, Review,
 };
 pub use link::{DispatchLink, LinkParent};
-pub use memory::{Checkpoint, ContextNote, Match, NewCheckpoint, NewNote, Note, RecordKind};
+pub use memory::{
+    Checkpoint, ContextNote, Match, NewCheckpoint, NewNote, Note, RecordKind, excerpt,
+};
 pub use path::normalize_path;
 pub use project::Project;
 pub use record::{

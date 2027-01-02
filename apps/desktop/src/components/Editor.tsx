@@ -4,6 +4,7 @@ import {
   type MouseEvent,
   type PointerEvent,
   type ReactNode,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -35,6 +36,7 @@ import { type MenuItem, useMenu, usePathItems } from './Menu'
 import { NewChatButton } from './NewChat'
 import { DiffView, FileView, type Step } from './Preview'
 import type { DispatchAct } from './Dispatch'
+import { closesTab, nextTab, tabIds } from './tablist'
 import { type ChatOfTask, TaskView } from './Tasks'
 
 type Props = {
@@ -74,6 +76,9 @@ type Props = {
 }
 
 export const TOOLS: Subscription[] = ['claude', 'codex', 'antigravity']
+
+/** The name of a side in the ids of its tabs and panels. */
+const listOf = (project: Project, group: { id: number | string }) => `editor-${project.id}-${group.id}`
 
 /** What was opened from the lists: tabs, on one or two sides. */
 export function Editor(props: Props) {
@@ -199,8 +204,8 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
   const dirty = ({ item }: Tab) => item.type === 'file' && unsaved.includes(item.path)
   /** The file whose tab the user wants to close without having saved it. */
   const [leaving, setLeaving] = useState<{ key: string; path: string }>()
-  const leave = (key: string) => {
-    props.onGoal('if lost')
+  const leave = (key: string, goal: Goal = 'if lost') => {
+    props.onGoal(goal)
     onChange((p) => panes.close(p, at, key))
   }
   /** The chats that the user wants to close while they do something, and what closes them. */
@@ -217,11 +222,11 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
     if (working.length > 0) setBusy({ items: working.map((tab) => tab.item), close })
     else close()
   }
-  const close = (key: string) => {
+  const close = (key: string, goal?: Goal) => {
     const tab = group.tabs.find((tab) => tab.key === key)
     // It can go on on the other side.
     if (tab?.item.type === 'file' && dirty(tab) && !isBeside(key)) setLeaving({ key, path: tab.item.path })
-    else if (tab) closeAll([tab], () => leave(key))
+    else if (tab) closeAll([tab], () => leave(key, goal))
   }
   /** Those that are not saved stay. */
   const closeOthers = (key: string) => {
@@ -231,14 +236,14 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
     )
   }
   const keys = (e: KeyboardEvent) => {
-    if ((e.target as Element).getAttribute('role') !== 'tab') return
-    if (e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return
     const { tabs } = group
-    const now = tabs.findIndex((tab) => tab.key === group.current)
-    const next = { ArrowLeft: now - 1, ArrowRight: now + 1, Home: 0, End: tabs.length - 1 }[e.key]
+    if (closesTab(e)) {
+      e.preventDefault()
+      return close(group.current, 'tab')
+    }
+    const next = nextTab(e, tabs.findIndex((tab) => tab.key === group.current), tabs.length)
     if (next === undefined) return
-    e.preventDefault()
-    const { key } = tabs[(next + tabs.length) % tabs.length]!
+    const { key } = tabs[next]!
     if (key === group.current) return
     props.onGoal('tab')
     onChange((p) => panes.show(p, at, key))
@@ -294,7 +299,11 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
             >
               <button
                 role="tab"
+                id={tabIds(listOf(props.project, group), key).tab}
                 aria-selected={current}
+                aria-controls={tabIds(listOf(props.project, group), key).panel}
+                aria-keyshortcuts="Delete"
+                tabIndex={current ? 0 : -1}
                 title={title}
                 onClick={() => onChange((p) => panes.show(p, at, key))}
                 onDoubleClick={() => onChange((p) => panes.keep(p, at, key))}
@@ -311,6 +320,7 @@ function Tabs(props: Props & { at: number; onGoal: (goal: Goal) => void }) {
               </button>
               <button
                 className="close"
+                tabIndex={-1}
                 aria-label={t.closeTerminal(name)}
                 onClick={() => close(key)}
               >
@@ -374,9 +384,24 @@ const Content = (props: Props & { at: number; tab: Tab; visible: boolean; onGoal
       const kept = panes.keep(p, p.focus, p.groups[p.focus]!.current)
       return panes.open(kept, { type: 'file', path, preview })
     })
+  // A chat is drawn again only for what it shows, so these stay the same.
+  const latest = useRef(props)
+  latest.current = props
   /** Next to this page, which then stays in sight. */
-  const openBeside = (path: string) =>
-    props.onChange((p) => panes.openBeside(p, props.tab.key, { type: 'file', path, preview: true }))
+  const openBeside = useCallback((path: string) => {
+    const { onChange, tab } = latest.current
+    onChange((p) => panes.openBeside(p, tab.key, { type: 'file', path, preview: true }))
+  }, [])
+  const [forChat] = useState(() => {
+    const now = () => latest.current
+    const key = () => now().tab.key
+    return {
+      onPassOn: (to: Subscription) => now().onPassOn(key(), toolOf(now().tab.item), to),
+      onChoose: (task?: Task) => now().onChoose(key(), task),
+      onUse: () => now().onChange((p) => panes.keep(p, p.focus, key())),
+      onRestart: (start: Restart) => now().onRestart(key(), toolOf(now().tab.item), start),
+    }
+  })
   const menu = (e: MouseEvent) => {
     const text = getSelection()?.toString() ?? ''
     const copy: MenuItem = { label: t.copy, icon: 'copy', disabled: !text, run: () => copyText(text) }
@@ -406,10 +431,7 @@ const Content = (props: Props & { at: number; tab: Tab; visible: boolean; onGoal
       from={more.from}
       mode={more.mode}
       onOpenFile={openBeside}
-      onPassOn={(to) => props.onPassOn(props.tab.key, tool, to)}
-      onChoose={(task) => props.onChoose(props.tab.key, task)}
-      onUse={() => props.onChange((p) => panes.keep(p, p.focus, props.tab.key))}
-      onRestart={(start) => props.onRestart(props.tab.key, tool, start)}
+      {...forChat}
     />
   )
   let view: ReactNode
@@ -492,10 +514,11 @@ const Content = (props: Props & { at: number; tab: Tab; visible: boolean; onGoal
     case 'chat':
       view = chat(item.tool, null, item)
   }
+  const ids = tabIds(listOf(project, props.panes.groups[props.at]!), props.tab.key)
   const taskId = item.type === 'chat' || item.type === 'conversation' ? props.taskOfChat(item) : undefined
   const job = tasks?.find((task) => task.id === taskId)
   return (
-    <div className="content" role="tabpanel" hidden={!visible} onContextMenu={menu}>
+    <div className="content" role="tabpanel" id={ids.panel} aria-labelledby={ids.tab} hidden={!visible} onContextMenu={menu}>
       {job && (
         <button className="to-task" onClick={() => props.onTask(job.id)}>
           <Icon name="back" size={13} />
@@ -510,6 +533,9 @@ const Content = (props: Props & { at: number; tab: Tab; visible: boolean; onGoal
     </div>
   )
 }
+
+/** The agent of a tab with a chat. */
+const toolOf = (item: Shown) => (item.type === 'conversation' ? item.conversation.tool : (item as Extract<Shown, { type: 'chat' }>).tool)
 
 /** What else can be done with the file behind a tab. */
 function itemsOf(project: Project, item: Shown, pathItems: ReturnType<typeof usePathItems>) {

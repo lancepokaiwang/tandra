@@ -16,9 +16,11 @@ mod pulls;
 mod schedules;
 mod terminal;
 mod usage;
+mod version;
 
 pub use account::{Account, account};
 pub use agents::{ClaudeSession, claude_sessions};
+pub use appimage::leave_std as leave_appimage;
 pub use chat::{Act, Answer, ChatEvent, Chats, Fork, GoalAction, PastHelper, Wish};
 pub use commits::{
     Commit, CommitDetails, CommitLog, commit_diff, commit_picture, git_commit, git_history,
@@ -44,6 +46,7 @@ pub use pulls::{Checks, GitHubAccount, Pull, Pulls, Review, github_account, open
 pub use schedules::{ToolSchedule, tool_schedules};
 pub use terminal::{CloudJob, Program, TerminalEvent, Terminals};
 pub use usage::{Limit, Reset, Window, usage};
+pub use version::{Installed, installed_tool};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -58,6 +61,8 @@ pub enum Error {
     Name,
     #[error("the picture cannot be used as an icon")]
     Icon,
+    #[error("the system could run this file instead of showing it")]
+    Runs,
     #[error("the folder exists and is not empty")]
     Exists,
     #[error("git: {0}")]
@@ -95,6 +100,7 @@ impl Error {
             Error::Changed => "changed",
             Error::Name => "name",
             Error::Icon => "icon",
+            Error::Runs => "runs",
             Error::Exists => "exists",
             Error::Git(_) => "git",
             Error::Terminal(_) => "terminal",

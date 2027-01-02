@@ -96,6 +96,7 @@ pub fn open_in(opener: Opener, root: &Path, rel: &str) -> Result<()> {
     let missing = "the program was not found";
     let mut command = match opener {
         Opener::Vscode => return open_in_vscode(root, rel),
+        Opener::DefaultApp if could_run(&path) => return Err(Error::Runs),
         Opener::DefaultApp => return start(system_open(&path), Error::Editor, missing),
         Opener::Terminal => terminal(if is_file { path.parent().unwrap_or(root) } else { &path }),
         _ => {
@@ -129,6 +130,33 @@ pub fn open_in(opener: Opener, root: &Path, rel: &str) -> Result<()> {
         }
     }
     start(command, Error::Editor, missing)
+}
+
+/// Whether the system could start this file instead of showing it.
+fn could_run(path: &Path) -> bool {
+    #[rustfmt::skip]
+    const PROGRAMS: &[&str] = &[
+        "app", "appimage", "appinstaller", "application", "appref-ms", "appx", "appxbundle", "bat",
+        "chm", "cmd", "com", "command", "cpl", "desktop", "dmg", "exe", "gadget", "hta", "jar",
+        "jnlp", "js", "jse", "lnk", "msc", "msi", "msix", "msixbundle", "msp", "pif", "pkg", "pl",
+        "ps1", "py", "pyw", "pyz", "rb", "reg", "scpt", "scr", "sct", "settingcontent-ms", "sh",
+        "url", "vbe", "vbs", "workflow", "wsc", "wsf", "wsh",
+    ];
+    // A link has the ending of its own name, and the file behind it has another.
+    let real = std::fs::canonicalize(path).ok();
+    let known = [Some(path), real.as_deref()].into_iter().flatten().any(|path| {
+        // Windows leaves out dots and spaces at the end.
+        let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        let ending = name.trim_end_matches(['.', ' ']).rsplit_once('.');
+        ending.is_some_and(|(_, ending)| PROGRAMS.contains(&ending))
+    });
+    #[cfg(unix)]
+    let known = known || {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|about| about.is_file() && about.permissions().mode() & 0o111 != 0)
+    };
+    known
 }
 
 /// Opens a file anywhere on this computer with the program of the system. An
@@ -227,10 +255,19 @@ fn has_app(_name: &str) -> bool {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn program(known: &Known) -> Option<Command> {
-    let path = std::env::var_os("PATH")?;
-    let folders: Vec<_> = std::env::split_paths(&path).collect();
-    let is_there = |name: &&&str| folders.iter().any(|folder| folder.join(name).is_file());
-    known.linux.iter().find(is_there).map(Command::new)
+    first_of(&std::env::var_os("PATH")?, known.linux).map(Command::new)
+}
+
+/// The first of these programs that is in one of the folders of `path`.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn first_of<'a>(path: &std::ffi::OsStr, names: &[&'a str]) -> Option<&'a str> {
+    use std::os::unix::fs::PermissionsExt;
+    let folders: Vec<_> = std::env::split_paths(path).collect();
+    let runs = |file: PathBuf| {
+        file.metadata()
+            .is_ok_and(|about| about.is_file() && about.permissions().mode() & 0o111 != 0)
+    };
+    names.iter().copied().find(|name| folders.iter().any(|folder| runs(folder.join(name))))
 }
 
 #[cfg(windows)]
@@ -258,9 +295,33 @@ fn terminal(folder: &Path) -> Command {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn terminal(folder: &Path) -> Command {
-    let mut command = Command::new("x-terminal-emulator");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let own = std::env::var("TERMINAL").unwrap_or_default();
+    let mut command = Command::new(terminal_name(&path, &own));
     command.current_dir(folder);
     command
+}
+
+/// What the user has chosen, or else the first one that is there.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn terminal_name<'a>(path: &std::ffi::OsStr, own: &'a str) -> &'a str {
+    const COMMON: &[&str] = &[
+        "x-terminal-emulator",
+        "gnome-terminal",
+        "kgx",
+        "ptyxis",
+        "konsole",
+        "xfce4-terminal",
+        "mate-terminal",
+        "tilix",
+        "kitty",
+        "alacritty",
+        "ghostty",
+        "foot",
+        "xterm",
+    ];
+    let own = (!own.is_empty() && first_of(path, &[own]).is_some()).then_some(own);
+    own.or_else(|| first_of(path, COMMON)).unwrap_or("x-terminal-emulator")
 }
 
 #[cfg(windows)]
@@ -380,7 +441,7 @@ fn command() -> Option<Command> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn command() -> Option<Command> {
-    Some(Command::new("code"))
+    first_of(&std::env::var_os("PATH")?, &["code"]).map(Command::new)
 }
 
 /// The first of `names` in the folders of `path`, which has the form of PATH.
@@ -413,6 +474,26 @@ mod tests {
         std::fs::write(&new, "").unwrap();
         assert_eq!(find_program(dir.path(), pattern), Some(new));
         assert_eq!(find_program(dir.path(), "JetBrains/GoLand*/bin/goland64.exe"), None);
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn only_programs_that_are_there_are_offered() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().as_os_str();
+        assert_eq!(first_of(path, &["code"]), None);
+        std::fs::write(dir.path().join("code"), "").unwrap();
+        assert_eq!(first_of(path, &["code"]), None, "it cannot run");
+        for name in ["code", "konsole", "mine"] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+            let rights = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(dir.path().join(name), rights).unwrap();
+        }
+        assert_eq!(first_of(path, &["code"]), Some("code"));
+        assert_eq!(terminal_name(path, ""), "konsole");
+        assert_eq!(terminal_name(path, "mine"), "mine");
+        assert_eq!(terminal_name(path, "gone"), "konsole");
     }
 
     #[test]

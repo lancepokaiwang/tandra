@@ -8,6 +8,33 @@ export function readAll(key: string): Record<string, unknown> {
   }
 }
 
+/** What there was no room for, and what was written down at that time. */
+const unwritten = new Map<string, { text: string; old: string | null }>()
+
+/** What `write` has kept under a key. */
+export function readText(key: string): string | null {
+  const now = localStorage.getItem(key)
+  const mine = unwritten.get(key)
+  // Another window may have written something newer.
+  return mine && mine.old === now ? mine.text : now
+}
+
+/**
+ * Writes one value down, and says whether there was room for it. Without, it
+ * only counts in this window and until Tandra is closed.
+ */
+export function write(key: string, value: unknown): boolean {
+  const text = JSON.stringify(value)
+  try {
+    localStorage.setItem(key, text)
+    unwritten.delete(key)
+    return true
+  } catch {
+    unwritten.set(key, { text, old: localStorage.getItem(key) })
+    return false
+  }
+}
+
 /**
  * Writes down only what has changed here, because another window may have changed
  * the others. `undefined` takes one away. Says whether there was room for it.

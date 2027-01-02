@@ -87,7 +87,16 @@ export function fakeBackend() {
   return { answers, calls, sent, sayIn, say: (...events: unknown[]) => sayIn(-1, ...events) }
 }
 
-export const button = (name: string | RegExp) => screen.findByRole('button', { name })
+/** The lists of a project are tabs. Those of the editor can have names that begin the same. */
+const isList = (name: string | RegExp) => /^(\/\^)?(檔案|變更|任務|對話|PR)(\$?\/)?$/.test(String(name))
+/** What is open in the editor. */
+export const openTabs = () =>
+  [...document.querySelectorAll<HTMLElement>('.editor-bar [role=tab]')].filter((tab) => !tab.closest('[hidden]'))
+/** What can be clicked. */
+export const button = async (name: string | RegExp) =>
+  isList(name)
+    ? within(await screen.findByRole('tablist', { name: /^(專案的列表|Lists of the project)$/ })).findByRole('tab', { name })
+    : screen.findByRole('button', { name })
 export const click = async (name: string | RegExp) => userEvent.click(await button(name))
 export const sidebar = () => within(screen.getByRole('navigation', { name: '專案' }))
 export const openProject = async (name: string) =>

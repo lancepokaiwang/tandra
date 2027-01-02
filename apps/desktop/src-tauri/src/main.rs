@@ -4,6 +4,7 @@
 mod audio;
 mod bundled;
 mod commands;
+mod diagnosis;
 mod dispatch;
 mod ime;
 mod page;
@@ -20,9 +21,10 @@ use update::Updates;
 
 fn main() {
     let data_dir = tandra_core::default_data_dir().ok();
-    if let (Some(source), Some(dir)) = (bundled::source(), &data_dir)
-        && let Err(e) = bundled::sync(&source, &dir.join("bin"))
-    {
+    let synced = bundled::source()
+        .zip(data_dir.as_deref())
+        .map(|(source, dir)| bundled::sync(&source, &dir.join("bin")).map_err(|e| e.to_string()));
+    if let Some(Err(e)) = &synced {
         eprintln!("tandra and tandra-mcp could not be updated: {e}");
     }
     let builder = tauri::Builder::default();
@@ -39,6 +41,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Updates::new(data_dir.as_deref()))
         .manage(tandra_workspace::Pages::default())
+        .manage(diagnosis::Synced(synced))
         .register_asynchronous_uri_scheme_protocol(page::SCHEME, page::answer)
         .manage(App::new(Store::open_default().map(|(store, _)| store)))
         .setup(|app| {
@@ -71,6 +74,8 @@ fn main() {
             commands::open_tasks,
             commands::project_tasks,
             commands::project_conversations,
+            commands::search_conversations,
+            commands::stop_search,
             commands::delete_conversation,
             commands::recent_activity,
             commands::work,
@@ -130,6 +135,7 @@ fn main() {
             commands::terminal_busy,
             commands::terminals_busy,
             commands::terminal_close,
+            diagnosis::diagnose_toolchain,
             setup::setup_plan,
             setup::setup_apply,
             setup::extensions,

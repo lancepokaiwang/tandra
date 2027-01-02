@@ -11,6 +11,7 @@ import { describeError, useTexts } from '../i18n'
 import { type Palette, useDark, useSettings } from '../settings'
 import { Icon } from './Icon'
 import { useMenu } from './Menu'
+import { closesTab, nextTab, tabIds } from './tablist'
 
 /** They are used in chats, but some things only work in a terminal. */
 const TOOLS: Program[] = ['claude', 'codex', 'antigravity']
@@ -68,7 +69,7 @@ export function Terminals(props: {
     const inside = (e.target as Element).closest('.screen') !== null
     if (!isWayOut(e.nativeEvent) || inside !== (e.key === 'ArrowUp')) return
     e.preventDefault()
-    if (inside) panel.current!.querySelector<HTMLElement>('[data-current] button')?.focus()
+    if (inside) panel.current!.querySelector<HTMLElement>('[data-current] [role=tab]')?.focus()
     else setEntered(entered + 1)
   }
 
@@ -85,19 +86,41 @@ export function Terminals(props: {
     closed.current = false
     if (document.activeElement !== document.body) return
     // Without the folder of the project, nothing can be started here.
-    const next = panel.current!.querySelector<HTMLElement>('[data-current] button, .launcher:enabled')
+    const next = panel.current!.querySelector<HTMLElement>('[data-current] [role=tab], .launcher:enabled')
     ;(next ?? panel.current!.querySelector<HTMLElement>('.launch'))?.focus()
   }, [tabs])
+  const list = `terminals-${projectId}`
+  /** Whether the next one that comes to the front leaves the focus on its tab. */
+  const onTab = useRef(false)
+  // Runs after the effects of the screens, which take the focus.
+  useEffect(() => {
+    if (!onTab.current) return
+    onTab.current = false
+    panel.current!.querySelector<HTMLElement>('[data-current] [role=tab]')?.focus()
+  }, [current])
+  const keys = (e: ReactKeyboardEvent) => {
+    const now = tabs.findIndex((tab) => tab.key === current)
+    if (closesTab(e) && tabs[now]) {
+      e.preventDefault()
+      ask(tabs[now], true)
+      return
+    }
+    const next = nextTab(e, now, tabs.length)
+    if (next === undefined || next === now) return
+    onTab.current = true
+    setCurrent(tabs[next]!.key)
+  }
   const programs = useRef(new Map<number, Terminal>())
   /** The one that the user wants to close although something runs in it. */
-  const [busy, setBusy] = useState<Tab>()
-  const ask = async (tab: Tab) => {
+  const [busy, setBusy] = useState<{ tab: Tab; stay: boolean }>()
+  /** With `stay`, the focus stays on the tabs. */
+  const ask = async (tab: Tab, stay = false) => {
     // One that does not answer has nothing to lose.
     const runs = !tab.ended && (await programs.current.get(tab.key)?.isBusy().catch(() => false))
-    if (runs) setBusy(tab)
-    else close(tab.key)
+    if (runs) setBusy({ tab, stay })
+    else close(tab.key, stay)
   }
-  const close = (key: number) => {
+  const close = (key: number, stay = false) => {
     programs.current.delete(key)
     // Another one can have been opened while this one was asked.
     const { tabs, current } = latest.current
@@ -105,7 +128,9 @@ export function Terminals(props: {
     const rest = tabs.filter((tab) => tab.key !== key)
     setTabs((all) => all.filter((tab) => tab.key !== key))
     closed.current = true
-    if (key === current) setCurrent((rest[index] ?? rest.at(-1))?.key ?? 0)
+    if (key !== current) return
+    onTab.current = stay
+    setCurrent((rest[index] ?? rest.at(-1))?.key ?? 0)
   }
   const end = (key: number) =>
     setTabs((all) => all.map((tab) => (tab.key === key ? { ...tab, ended: true } : tab)))
@@ -250,15 +275,21 @@ export function Terminals(props: {
       ) : (
         <div className="terminal-bar">
           {toggle}
-          <div className="tabs slide" ref={slider}>
+          <div className="tabs slide" ref={slider} role="tablist" aria-label={t.terminals} onKeyDown={keys}>
             {tabs.map((tab) => (
               <span
                 key={tab.key}
+                role="presentation"
                 className={`tab ${tab.program} ${tab.ended ? 'ended' : ''}`}
                 data-current={tab.key === current ? '' : undefined}
               >
                 <button
-                  aria-pressed={tab.key === current}
+                  role="tab"
+                  id={tabIds(list, tab.key).tab}
+                  aria-selected={tab.key === current}
+                  aria-controls={tabIds(list, tab.key).panel}
+                  aria-keyshortcuts="Delete"
+                  tabIndex={tab.key === current ? 0 : -1}
                   onClick={() => {
                     setCurrent(tab.key)
                     setEntered(entered + 1)
@@ -269,6 +300,7 @@ export function Terminals(props: {
                 </button>
                 <button
                   className="close"
+                  tabIndex={-1}
                   aria-label={t.closeTerminal(name(tab))}
                   onClick={() => ask(tab)}
                 >
@@ -289,6 +321,7 @@ export function Terminals(props: {
       {tabs.map((tab) => (
         <Screen
           key={tab.key}
+          ids={tabIds(list, tab.key)}
           start={(...rest) => {
             const terminal = tab.cloud
               ? openInCloud(projectId, tab.cloud, ...rest)
@@ -306,9 +339,9 @@ export function Terminals(props: {
       {busy && (
         <ConfirmDialog
           title={t.closeTerminalTitle}
-          texts={[t.closeTerminalText(name(busy))]}
+          texts={[t.closeTerminalText(name(busy.tab))]}
           act={t.stopAndClose}
-          onAct={() => close(busy.key)}
+          onAct={() => close(busy.tab.key, busy.stay)}
           onClose={() => setBusy(undefined)}
         />
       )}
@@ -354,6 +387,8 @@ function openInCloud(
 type Size = { cols: number; rows: number }
 
 export function Screen(props: {
+  /** Of its tab and of itself, if it has a tab. */
+  ids?: { tab: string; panel: string }
   /** Starts the program, once. */
   start: (size: Size, onOutput: (bytes: Uint8Array) => void, onExit: (code: number | null) => void) => Terminal
   visible: boolean
@@ -487,7 +522,11 @@ export function Screen(props: {
   }, [props.visible, props.entered])
 
   return (
-    <div className="screen" hidden={!props.visible}>
+    <div
+      className="screen"
+      hidden={!props.visible}
+      {...(props.ids && { role: 'tabpanel', id: props.ids.panel, 'aria-labelledby': props.ids.tab })}
+    >
       {error !== undefined && (
         <p role="alert" className="error">
           {describeError(error, t)}

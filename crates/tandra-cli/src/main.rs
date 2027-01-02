@@ -4,12 +4,16 @@ use std::process::ExitCode;
 
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use serde::Serialize;
 use tandra_cli::i18n::{Lang, Msg, detect_lang, t};
 use tandra_cli::servers::Places;
 use tandra_cli::setup::{
-    SetupError, apply, describe, digest, plan_missing, plan_setup, preview, reformats,
+    SetupError, apply, apply_each, describe, digest, plan_missing, plan_setup, reformats, steps,
 };
-use tandra_core::{Context, Error, Project, Status, Store, Task, TaskDetails, TaskPatch};
+use tandra_core::{
+    Agent, Context, Error, Match, Note, Project, RecordKind, Status, Store, Task, TaskDetails,
+    TaskPatch, excerpt,
+};
 
 #[derive(Parser)]
 #[command(name = "tandra", version)]
@@ -29,6 +33,12 @@ enum Command {
     },
     #[command(subcommand)]
     Task(TaskCommand),
+    Search {
+        #[arg(value_parser = words)]
+        query: String,
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u8).range(1..=50))]
+        limit: u8,
+    },
     Setup(SetupArgs),
     /// For the window: a request in JSON comes in, and the answer goes out.
     #[command(hide = true)]
@@ -55,6 +65,8 @@ enum TaskCommand {
     List {
         #[arg(long)]
         all: bool,
+        #[arg(long)]
+        json: bool,
     },
     Update(UpdateArgs),
     Show {
@@ -89,6 +101,10 @@ struct SetupArgs {
     server: Option<PathBuf>,
 }
 
+fn words(query: &str) -> Result<String, String> {
+    if query.trim().is_empty() { Err("no words".into()) } else { Ok(query.to_owned()) }
+}
+
 fn status_parser() -> impl TypedValueParser<Value = Status> {
     PossibleValuesParser::new(Status::ALL.iter().map(|s| s.as_str()))
         .try_map(|s| s.parse::<Status>())
@@ -112,6 +128,11 @@ fn localized_command(lang: Lang) -> clap::Command {
         .mut_subcommand("context", |c| {
             c.about(h(Msg::HelpContext)).mut_arg("path", |a| a.help(h(Msg::HelpContextPath)))
         })
+        .mut_subcommand("search", |c| {
+            c.about(h(Msg::HelpSearch))
+                .mut_arg("query", |a| a.help(h(Msg::HelpSearchQuery)))
+                .mut_arg("limit", |a| a.help(h(Msg::HelpSearchLimit)))
+        })
         .mut_subcommand("setup", |c| {
             c.about(h(Msg::HelpSetup)).mut_arg("project", |a| a.help(h(Msg::HelpSetupProject)))
         })
@@ -123,7 +144,9 @@ fn localized_command(lang: Lang) -> clap::Command {
                         .mut_arg("desc", |a| a.help(h(Msg::HelpTaskDesc)))
                 })
                 .mut_subcommand("list", |c| {
-                    c.about(h(Msg::HelpTaskList)).mut_arg("all", |a| a.help(h(Msg::HelpTaskAll)))
+                    c.about(h(Msg::HelpTaskList))
+                        .mut_arg("all", |a| a.help(h(Msg::HelpTaskAll)))
+                        .mut_arg("json", |a| a.help(h(Msg::HelpTaskJson)))
                 })
                 .mut_subcommand("show", |c| {
                     c.about(h(Msg::HelpTaskShow)).mut_arg("id", |a| a.help(h(Msg::HelpTaskId)))
@@ -218,13 +241,31 @@ fn run(command: Command, lang: Lang) -> Result<(), String> {
                 .map_err(failed)?;
             println!("{}", t(lang, Msg::TaskAdded(task.id)));
         }
-        Command::Task(TaskCommand::List { all }) => {
+        Command::Task(TaskCommand::List { all, json }) => {
             let tasks = here().and_then(|p| store.list_tasks(p.id, all)).map_err(failed)?;
+            if json {
+                return print_json(&tasks).map_err(|e| failed(e.into()));
+            }
             if tasks.is_empty() {
                 println!("{}", t(lang, Msg::NoTasks));
             }
             for task in &tasks {
                 println!("{}", task_line(task, lang));
+            }
+        }
+        Command::Search { query, limit } => {
+            let project = here().map_err(failed)?;
+            let found = store.search(project.id, &query, limit.into()).map_err(failed)?;
+            let titles = Titles {
+                tasks: store.list_tasks(project.id, true).map_err(failed)?,
+                notes: store.notes(project.id).map_err(failed)?,
+            };
+            println!("{}  {}", project.name, project.path);
+            if found.is_empty() {
+                println!("  {}", t(lang, Msg::NothingFound));
+            }
+            for one in &found {
+                print_match(one, &query, &titles, lang);
             }
         }
         Command::Task(TaskCommand::Show { id }) => {
@@ -322,7 +363,10 @@ fn setup(args: &SetupArgs, lang: Lang) -> Result<(), String> {
     }
     for c in &changes {
         println!("{}", t(lang, Msg::SetupChange { path: &c.path, is_new: c.before.is_none() }));
-        println!("{}", preview(c));
+        for step in steps(c).map_err(failed)? {
+            println!("  {}", indent_by(&t(lang, Msg::SetupStep(&step)), 2));
+        }
+        println!();
         if reformats(c) {
             println!("{}\n", t(lang, Msg::SetupReformat));
         }
@@ -354,8 +398,25 @@ fn setup(args: &SetupArgs, lang: Lang) -> Result<(), String> {
         println!("{}", t(lang, Msg::SetupCancelled));
         return Ok(());
     }
-    apply(&changes).map_err(failed)?;
-    println!("{}", t(lang, Msg::SetupDone));
+    let (outcomes, result) = apply_each(&changes);
+    match result {
+        Ok(()) => println!("{}", t(lang, Msg::SetupDone)),
+        // Then nothing was tried.
+        Err(e @ SetupError::ChangedSincePreview { .. }) => return Err(failed(e)),
+        Err(e) => {
+            for (c, outcome) in changes.iter().zip(&outcomes) {
+                eprintln!("{}", t(lang, Msg::SetupOutcome { path: &c.path, outcome }));
+            }
+            if outcomes.iter().any(|o| o.backup().is_some()) {
+                eprintln!("{}", t(lang, Msg::SetupCompare));
+            }
+            // The list above says what was written.
+            return Err(failed(match e {
+                SetupError::Partial { source, .. } => *source,
+                e => e,
+            }));
+        }
+    }
     Ok(())
 }
 
@@ -376,6 +437,75 @@ fn absolute(path: &Path) -> Result<PathBuf, Error> {
         }
     }
     Ok(out)
+}
+
+/// For scripts, so what is here stays as it is: a new version is needed to
+/// change or remove a field, but not to add one.
+#[derive(Serialize)]
+struct TaskList<'a> {
+    version: u32,
+    tasks: Vec<ListedTask<'a>>,
+}
+
+#[derive(Serialize)]
+struct ListedTask<'a> {
+    /// A text, because not every language keeps all digits of a big number.
+    id: String,
+    title: &'a str,
+    status: Status,
+    assignee: Option<Agent>,
+    paused: bool,
+}
+
+fn print_json(tasks: &[Task]) -> std::io::Result<()> {
+    let tasks = tasks.iter().map(|task| ListedTask {
+        id: task.id.to_string(),
+        title: &task.title,
+        status: task.status,
+        assignee: task.assignee,
+        paused: task.paused.is_some(),
+    });
+    let text = serde_json::to_string(&TaskList { version: 1, tasks: tasks.collect() })?;
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{text}")?;
+    out.flush()
+}
+
+struct Titles {
+    tasks: Vec<Task>,
+    notes: Vec<Note>,
+}
+
+/// So many characters of a result are shown.
+const SHOWN: usize = 200;
+
+fn print_match(one: &Match, query: &str, titles: &Titles, lang: Lang) {
+    let name = one.name();
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let task = one.task_id.and_then(|id| titles.tasks.iter().find(|task| task.id == id));
+    let note = titles.notes.iter().find(|n| one.kind == RecordKind::Note && n.id == one.id);
+    let title = match (task, note) {
+        (Some(task), _) if one.kind == RecordKind::Task => task.title.clone(),
+        (Some(task), _) => format!("#{} {}", task.id, task.title),
+        (None, Some(note)) => note.title.clone(),
+        (None, None) => String::new(),
+    };
+    println!("\n{name}  {}  {}", visible(&title, false), one.at);
+    // The text of a task and a note begins with the title.
+    let own_title = matches!(one.kind, RecordKind::Task | RecordKind::Note);
+    let text = one.text.strip_prefix(&title).filter(|_| own_title).unwrap_or(&one.text).trim();
+    let asked_for = words.contains(&name) && one.kind != RecordKind::Task;
+    let part = if asked_for { None } else { excerpt(text, &words, SHOWN) };
+    let is_cut = one.cut || part.is_some();
+    let shown = part.as_deref().unwrap_or(text);
+    if !shown.is_empty() {
+        println!("  {}", indent_by(shown, 2));
+    }
+    if one.kind == RecordKind::Task {
+        println!("  {}", t(lang, Msg::ReadAll(&format!("tandra task show {}", one.id))));
+    } else if is_cut {
+        println!("  {}", t(lang, Msg::ReadAll(&format!("tandra search {name}"))));
+    }
 }
 
 fn task_line(task: &Task, lang: Lang) -> String {

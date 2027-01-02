@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { readText, write } from './keeping'
 import { setWindowTheme, type Subscription } from './api'
 import type { Chosen } from './chats'
 import { fitAccent, isColor } from './colors'
@@ -207,7 +208,7 @@ function readWidgets(saved: unknown): Widget[] {
 export function readSettings(): Settings {
   let saved: Partial<Record<keyof Settings, unknown>> = {}
   try {
-    saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') ?? {}
+    saved = JSON.parse(readText(KEY) ?? '{}') ?? {}
   } catch {
     // Broken settings are the same as none.
   }
@@ -325,7 +326,7 @@ export function useSettingsStore(): [Settings, ChangeSettings] {
   const change: ChangeSettings = (part) => {
     const now = readSettings()
     const next = { ...now, ...(typeof part === 'function' ? part(now) : part) }
-    localStorage.setItem(KEY, JSON.stringify(next))
+    write(KEY, next)
     setSettings(withSizes(next))
   }
   return [settings, change]

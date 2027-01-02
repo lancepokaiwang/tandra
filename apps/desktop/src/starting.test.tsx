@@ -220,7 +220,7 @@ test('the settings show who has the shared records, and write only after a look'
   await userEvent.click(records.getByRole('button', { name: '寫入這些設定' }))
   await waitFor(async () => expect(await claude()).toContain('已連接'))
   expect(backend.sent('setup_apply')).toEqual([{ projectId: 2, digest: 'abc', language: 'zh-TW' }])
-  expect(records.getByRole('status').textContent).toMatch(/重新啟動/)
+  expect(records.getByText(/重新啟動/).getAttribute('role')).toBe('status')
 })
 
 test('a setup that fails says why', async () => {

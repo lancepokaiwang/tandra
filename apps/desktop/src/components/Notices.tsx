@@ -95,9 +95,23 @@ export function Notices(props: {
       const target = e.target as Element
       if (!element.current?.contains(target) && !target.closest('[data-notices]')) close.current()
     }
+    const press = (e: globalThis.KeyboardEvent) => {
+      // What lies above has the keys.
+      if (e.defaultPrevented || e.isComposing || document.querySelector('dialog[open], [role=menu]')) return
+      if (e.key === 'Escape') return close.current()
+      if (e.key !== 'Tab') return
+      const all = [...element.current!.querySelectorAll<HTMLElement>('button:enabled, input:enabled, select:enabled, a[href]')]
+      const now = all.indexOf(document.activeElement as HTMLElement)
+      const inside = element.current!.contains(document.activeElement)
+      if (inside && (e.shiftKey ? now > 0 : now < all.length - 1)) return
+      e.preventDefault()
+      all.at(e.shiftKey ? -1 : 0)?.focus()
+    }
     window.addEventListener('pointerdown', outside, true)
+    window.addEventListener('keydown', press)
     return () => {
       window.removeEventListener('pointerdown', outside, true)
+      window.removeEventListener('keydown', press)
       if (document.activeElement === document.body && back instanceof HTMLElement) back.focus()
     }
   }, [])
@@ -119,9 +133,9 @@ export function Notices(props: {
       ref={element}
       className="notices"
       role="dialog"
+      aria-modal="true"
       aria-label={t.notifications}
       tabIndex={-1}
-      onKeyDown={(e) => e.key === 'Escape' && props.onClose()}
     >
       <header>
         <h2>{t.notifications}</h2>

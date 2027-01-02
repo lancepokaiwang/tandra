@@ -40,7 +40,9 @@ import { isNew, useLoaded, useRefresh } from '../hooks'
 import { describeError, useTexts } from '../i18n'
 import { openerIcon, openerName, useOpeners } from '../openers'
 import { EMPTY, forget, keep, keyOf, open, openBehind, type Panes, show as front, type Shown } from '../panes'
+import { useShortcuts } from '../shortcuts'
 import type { TabId } from '../sidebar'
+import { tabIds } from './tablist'
 import { readTabs, saveTabs } from '../tabs'
 import { Broken } from './Broken'
 import { BrowseTabs, firstTab } from './BrowseTabs'
@@ -128,6 +130,8 @@ export function ProjectView(props: {
   onVisible: (id: number, visible: string) => void
   /** The user has done something with a dispatch here. */
   onTasks: () => void
+  /** A conversation is gone, also for the projects around this one. */
+  onDeleted: () => void
   /** The project as it has just been saved. */
   onProject: (project: Project) => void
   /** Looks again whether the folders of the projects are there. */
@@ -816,6 +820,7 @@ export function ProjectView(props: {
     try {
       await chats.close(keyOf(item))
       await deleteConversation(project.id, c)
+      props.onDeleted()
       chatDrafts.drop(`${c.tool} ${c.id}`)
       latest.current.schedules.removeFrom(c.id, null)
       props.onSettings(({ names, archived }) => ({ names: withName(names, c, ''), archived: withArchived(archived, c, false) }))
@@ -832,6 +837,12 @@ export function ProjectView(props: {
     }
   }
 
+  useShortcuts({ terminals: active ? () => setTerminalsOpen(!terminalsOpen) : undefined })
+  const list = `lists-${project.id}`
+  const panel = (id: TabId) => {
+    const ids = tabIds(list, id)
+    return { role: 'tabpanel', id: ids.panel, 'aria-labelledby': ids.tab }
+  }
   const toggle = browse ? t.collapseBrowse : t.expandBrowse
 
   return (
@@ -917,6 +928,7 @@ export function ProjectView(props: {
         >
           <BrowseTabs
             tab={tab}
+            list={list}
             general={!!project.general}
             counts={{
               changes: { count: changeCount },
@@ -942,7 +954,7 @@ export function ProjectView(props: {
               </span>
             </button>
           </BrowseTabs>
-          <div className="scroll" hidden={tab !== 'files' || !exists}>
+          <div className="scroll" {...panel('files')} hidden={tab !== 'files' || !exists}>
             <Broken>
               <FileSearch
                 project={project}
@@ -952,7 +964,7 @@ export function ProjectView(props: {
               />
             </Broken>
           </div>
-          <div className="scroll" hidden={tab !== 'changes' || !exists}>
+          <div className="scroll" {...panel('changes')} hidden={tab !== 'changes' || !exists}>
             <Broken>
               <Changes
                 project={project}
@@ -967,7 +979,7 @@ export function ProjectView(props: {
             </Broken>
           </div>
           {!exists && (tab === 'files' || tab === 'changes') && <p className="hint">{t.missingFolder}</p>}
-          <div className="scroll" hidden={tab !== 'tasks'}>
+          <div className="scroll" {...panel('tasks')} hidden={tab !== 'tasks'}>
             <Broken>
               <AutoDispatchSwitch project={project} saving={saving} onChange={switchDispatch} />
               <Tasks
@@ -982,13 +994,13 @@ export function ProjectView(props: {
               />
             </Broken>
           </div>
-          <div className="scroll" hidden={tab !== 'pulls'}>
+          <div className="scroll" {...panel('pulls')} hidden={tab !== 'pulls'}>
             <Broken>
               <PullList answer={pulls} />
             </Broken>
           </div>
           {tab === 'conversations' && (
-            <div className="scroll">
+            <div className="scroll" {...panel('conversations')}>
               <div className="chat-starters">
                 <NewChatButton disabled={!exists} onChat={(tool) => newChat(tool)}>
                   <Icon name="plus" size={14} />

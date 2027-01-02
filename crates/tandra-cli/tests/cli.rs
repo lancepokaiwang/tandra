@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
-use tandra_core::{Agent, NewCheckpoint, NewHandoff, NewTask, Status, Store, TaskPatch};
+use tandra_core::{Agent, NewCheckpoint, NewHandoff, NewNote, NewTask, Status, Store, TaskPatch};
 use tempfile::TempDir;
 
 struct Env {
@@ -29,6 +29,13 @@ impl Env {
         let o = self.run(self.work.path(), "en", args);
         assert!(o.status.success(), "{args:?}: {}", stderr(&o));
         stdout(&o)
+    }
+
+    /// The records of the project in the work folder.
+    fn project(&self) -> (Store, i64) {
+        let store = Store::open(self.data.path()).unwrap();
+        let id = store.resolve_project(self.work.path().to_str().unwrap()).unwrap().id;
+        (store, id)
     }
 }
 
@@ -401,4 +408,119 @@ mod old_records {
         assert!(stderr(&o).contains(p.old_dir().to_str().unwrap()), "{}", stderr(&o));
         assert!(!p.home.path().join(".tandra").join("tandra.db").exists());
     }
+}
+
+#[test]
+fn the_list_for_scripts_is_the_same_in_every_language() {
+    let e = Env::new();
+    e.ok(&["project", "add", "."]);
+    assert_eq!(e.ok(&["task", "list", "--json"]), "{\"version\":1,\"tasks\":[]}\n");
+    e.ok(&["task", "add", "驗收 \"A\"\n第二行"]);
+    e.ok(&["task", "add", "b"]);
+    e.ok(&["task", "update", "1", "--status", "waiting"]);
+    let (store, id) = e.project();
+    let patch = TaskPatch { assignee: Some(Agent::Codex), ..Default::default() };
+    store.update_task(id, 2, patch).unwrap();
+    store.pause_task(id, 2, "later", false).unwrap();
+    let [en, zh] = ["en", "zh-TW"].map(|lang| {
+        let o = e.run(e.work.path(), lang, &["task", "list", "--json"]);
+        assert!(o.status.success());
+        stdout(&o)
+    });
+    assert_eq!(en, zh);
+    let all: serde_json::Value = serde_json::from_str(&en).unwrap();
+    assert_eq!(
+        all,
+        serde_json::json!({ "version": 1, "tasks": [
+            { "id": "2", "title": "b", "status": "todo", "assignee": "codex", "paused": true },
+            {
+                "id": "1", "title": "驗收 \"A\"\n第二行", "status": "waiting",
+                "assignee": null, "paused": false
+            },
+        ] })
+    );
+    e.ok(&["task", "update", "1", "--status", "done"]);
+    assert!(!e.ok(&["task", "list", "--json"]).contains("\"1\""));
+    assert!(e.ok(&["task", "list", "--json", "--all"]).contains("\"status\":\"done\""));
+}
+
+#[test]
+fn what_fails_leaves_the_output_for_scripts_empty() {
+    let e = Env::new();
+    let o = e.run(e.work.path(), "en", &["task", "list", "--json"]);
+    assert_eq!((o.status.code(), stdout(&o).as_str()), (Some(1), ""));
+    assert!(stderr(&o).contains("tandra project add"));
+}
+
+fn save_note(store: &Store, project: i64, title: &str, content: &str) {
+    let (title, content) = (title.into(), content.into());
+    store.save_note(project, NewNote { id: None, title, content, from: None, seen: None }).unwrap();
+}
+
+#[test]
+fn search_finds_notes_handoffs_and_decisions() {
+    let e = Env::new();
+    e.ok(&["project", "add", ".", "--name", "demo"]);
+    let (store, id) = e.project();
+    save_note(&store, id, "測試環境", "使用測試站");
+    let task = store.create_task(id, "登入", "", None).unwrap();
+    let (done, next) = ("交接到測試站".into(), format!("{}結尾", "字".repeat(500)));
+    store
+        .add_handoff(
+            id,
+            NewHandoff {
+                task_id: task.id,
+                from: Agent::Codex,
+                to: None,
+                done,
+                next,
+                request: None,
+            },
+        )
+        .unwrap();
+    store.add_decision(id, "用測試站", "便宜").unwrap();
+
+    let found = e.ok(&["search", "測試站"]);
+    for shown in ["demo", "note:1", "測試環境", "handoff:1", "#1", "decision:1"] {
+        assert!(found.contains(shown), "{shown}: {found}");
+    }
+    // The long one is cut and says how to read the rest.
+    assert!(!found.contains("結尾") && found.contains("tandra search handoff:1"), "{found}");
+    let whole = e.ok(&["search", "handoff:1"]);
+    assert!(whole.contains("結尾") && !whole.contains("decision:1"), "{whole}");
+    assert_eq!(e.ok(&["search", "測試站", "--limit", "1"]).matches("測試站").count(), 1);
+    // Every word has to be in the record.
+    let both = e.ok(&["search", "測試站 便宜"]);
+    assert!(both.contains("decision:1") && !both.contains("note:1"), "{both}");
+    assert!(e.ok(&["search", "登入"]).contains("tandra task show 1"));
+}
+
+#[test]
+fn search_without_a_result_is_no_error_but_a_wrong_question_is() {
+    let e = Env::new();
+    e.ok(&["project", "add", "."]);
+    assert!(e.ok(&["search", "nothing"]).contains("Nothing found"));
+    for args in [
+        &["search", " "][..],
+        &["search"],
+        &["search", "a", "--limit", "0"],
+        &["search", "a", "--limit", "51"],
+    ] {
+        let o = e.run(e.work.path(), "en", args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {}", stderr(&o));
+    }
+}
+
+#[test]
+fn search_stays_in_the_project_and_cannot_control_the_terminal() {
+    let e = Env::new();
+    e.ok(&["project", "add", "."]);
+    let (store, id) = e.project();
+    let other = e.work.path().join("other-folder");
+    std::fs::create_dir(&other).unwrap();
+    let elsewhere = store.add_project("other", other.to_str().unwrap()).unwrap().id;
+    save_note(&store, elsewhere, "secret", "word");
+    save_note(&store, id, "a\u{1b}[2J", "word");
+    let found = e.ok(&["search", "word"]);
+    assert!(!found.contains("secret") && !found.contains('\u{1b}'), "{found}");
 }

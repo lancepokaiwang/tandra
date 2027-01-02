@@ -131,6 +131,13 @@ impl Ledger {
         Ok(Self(db))
     }
 
+    /// Whether the file is a database that can be read. It can be large, so not
+    /// all of it is looked at.
+    pub fn check(path: &Path) -> rusqlite::Result<()> {
+        let db = crate::open_database(path)?;
+        db.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
+    }
+
     /// Reads the files that have changed, and returns how many could not be.
     pub fn update(&mut self, homes: &Homes) -> rusqlite::Result<usize> {
         let mut sources = claude_files(&homes.claude);

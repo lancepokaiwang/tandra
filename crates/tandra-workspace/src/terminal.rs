@@ -292,7 +292,7 @@ fn follow(
             Err(RecvTimeoutError::Disconnected) => thread::sleep(POLL),
         }
         if closing.try_recv().is_ok() {
-            let _ = child.kill();
+            end_all(&mut *child);
         }
         match child.try_wait() {
             Ok(None) => {}
@@ -300,6 +300,33 @@ fn follow(
             Err(_) => return None,
         }
     }
+}
+
+/// On Windows, all that runs in the terminal ends together with it. A program
+/// with a window of its own, like an editor, stays open.
+#[cfg(windows)]
+fn end_all(child: &mut (dyn Child + Send + Sync)) {
+    let _ = child.kill();
+}
+
+/// Also ends what the program has started itself. The jobs of a shell have
+/// groups of their own, and hear of the end from the shell and the system.
+#[cfg(unix)]
+fn end_all(child: &mut (dyn Child + Send + Sync)) {
+    let group = child.process_id().and_then(|id| i32::try_from(id).ok()).filter(|id| *id > 1);
+    // SAFETY: it only sends a signal. The program leads the group, whose number
+    // is not given to another one as long as somebody is left in it.
+    let signal = |signal| group.is_some_and(|id| unsafe { libc::killpg(id, signal) } == 0);
+    signal(libc::SIGHUP);
+    let _ = child.kill();
+    for _ in 0..10 {
+        // Those that are left get a moment to finish.
+        if !signal(0) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    signal(libc::SIGKILL);
 }
 
 /// Passes on what is left. A job that outlives the program may keep printing,
@@ -445,43 +472,82 @@ pub(crate) fn std_command(file: &Path) -> std::process::Command {
 /// Dock or a menu.
 #[cfg(unix)]
 fn command(program: Program, args: &[&str], root: &Path) -> Result<CommandBuilder> {
-    let line = cli_name(program).map(|name| [&["exec", name], args].concat().join(" "));
-    login_shell(line, root)
+    match cli_name(program) {
+        Some(name) => cli(name, args, root),
+        None => {
+            let shell = user_shell();
+            // This is the only argument that csh takes beside it.
+            let args: &[&str] = if is_csh(&shell) { &["-l"] } else { &["-l", "-i"] };
+            Ok(login_shell(shell, args))
+        }
+    }
 }
 
 #[cfg(unix)]
-fn cli(name: &str, args: &[&str], root: &Path) -> Result<CommandBuilder> {
-    login_shell(Some([&["exec", name], args].concat().join(" ")), root)
-}
-
-/// The arguments go around the shell, which would read them as commands.
-#[cfg(unix)]
-fn cloud_command(args: &[&str], root: &Path) -> Result<CommandBuilder> {
-    let names: Vec<String> = (0..args.len()).map(|i| format!("TANDRA_ARG_{i}")).collect();
-    let line =
-        names.iter().fold("exec claude".to_owned(), |line, name| line + " \"$" + name + "\"");
-    let mut command = login_shell(Some(line), root)?;
-    for (name, arg) in names.iter().zip(args) {
-        command.env(name, arg);
+fn cli(name: &str, args: &[&str], _root: &Path) -> Result<CommandBuilder> {
+    let (line, vars) = shell_line(name, args);
+    let mut command = login_shell(line_shell(), &["-l", "-i", "-c", &line]);
+    for (name, value) in vars {
+        command.env(name, value);
     }
     Ok(command)
 }
 
 #[cfg(unix)]
-fn login_shell(line: Option<String>, _root: &Path) -> Result<CommandBuilder> {
-    let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
+fn cloud_command(args: &[&str], root: &Path) -> Result<CommandBuilder> {
+    cli("claude", args, root)
+}
+
+/// A line that starts a program, and the variables that it needs. The arguments
+/// go around the shell, which would read them as commands.
+#[cfg(unix)]
+pub(crate) fn shell_line(name: &str, args: &[&str]) -> (String, Vec<(String, String)>) {
+    let mut line = format!("exec {name}");
+    let mut vars = Vec::new();
+    for (i, arg) in args.iter().enumerate() {
+        let var = format!("TANDRA_ARG_{i}");
+        line += &format!(" \"${var}\"");
+        vars.push((var, (*arg).to_owned()));
+    }
+    (line, vars)
+}
+
+#[cfg(unix)]
+fn user_shell() -> std::ffi::OsString {
+    std::env::var_os("SHELL").filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/sh".into())
+}
+
+#[cfg(unix)]
+fn is_csh(shell: &std::ffi::OsStr) -> bool {
+    Path::new(shell).file_name().is_some_and(|name| name == "csh" || name == "tcsh")
+}
+
+/// The shell of the user if it understands [`shell_line`]. Nushell, csh and
+/// others do not.
+#[cfg(unix)]
+pub(crate) fn line_shell() -> std::ffi::OsString {
+    let shell = user_shell();
+    if understands_lines(&shell) { shell } else { "/bin/sh".into() }
+}
+
+#[cfg(unix)]
+fn understands_lines(shell: &std::ffi::OsStr) -> bool {
+    const KNOWN: &[&str] = &["sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "yash", "fish"];
+    let name = Path::new(shell).file_name().unwrap_or_default().to_string_lossy();
+    KNOWN.contains(&&*name)
+}
+
+#[cfg(unix)]
+fn login_shell(shell: std::ffi::OsString, args: &[&str]) -> CommandBuilder {
     let mut command = CommandBuilder::new(shell);
     crate::appimage::leave(|name, value| match value {
         Some(value) => command.env(name, value),
         None => command.env_remove(name),
     });
-    command.args(["-l", "-i"]);
-    if let Some(line) = line {
-        command.args(["-c", &line]);
-    }
+    command.args(args);
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
-    Ok(command)
+    command
 }
 
 /// The id reaches a shell, so it may only hold harmless characters.
@@ -599,6 +665,30 @@ mod tests {
         let line = command.get_argv().last().unwrap().to_str().unwrap();
         assert_eq!(line, r#"exec claude "$TANDRA_ARG_0" "$TANDRA_ARG_1""#);
         assert_eq!(command.get_env("TANDRA_ARG_1").unwrap(), "a; $(b)");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_shell_that_understands_the_line_gets_it() {
+        for (shell, fine) in [
+            ("/bin/zsh", true),
+            ("/opt/homebrew/bin/fish", true),
+            ("/usr/bin/nu", false),
+            ("/bin/tcsh", false),
+            ("", false),
+        ] {
+            assert_eq!(understands_lines(shell.as_ref()), fine, "{shell}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_passes_every_argument_on_as_it_is() {
+        let args = ["%s|", "a b", "", "$(x) `y` \"'", "-l"];
+        let (line, vars) = shell_line("printf", &args);
+        let mut command = std::process::Command::new("/bin/sh");
+        let out = command.args(["-c", &line]).envs(vars).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "a b||$(x) `y` \"'|-l|");
     }
 
     #[test]

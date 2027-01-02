@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use base64::Engine;
@@ -102,7 +102,7 @@ pub fn preview(root: &Path, rel: &str) -> Result<Preview> {
 
 /// Saves a text file. `before` is the text that the user has begun with: if the
 /// file has another one by now, an agent has changed it, and nothing is
-/// written.
+/// written. The file never holds only a part of the new text.
 pub fn write_file(root: &Path, rel: &str, text: &str, before: &str) -> Result<()> {
     let path = resolve(root, rel)?;
     if !fs::metadata(&path)?.is_file() {
@@ -111,7 +111,105 @@ pub fn write_file(root: &Path, rel: &str, text: &str, before: &str) -> Result<()
     if fs::read(&path)? != before.as_bytes() {
         return Err(Error::Changed);
     }
+    replace(&path, text, before)
+}
+
+/// Writes the text beside the file and then puts it in its place.
+fn replace(path: &Path, text: &str, before: &str) -> Result<()> {
+    // The new file could take the place of one that nobody may write to.
+    let old = fs::File::options().write(true).open(path)?;
+    let folder = path.parent().ok_or(Error::NotFound)?;
+    let fresh = match tempfile::Builder::new().prefix(".tandra-").tempfile_in(folder) {
+        Ok(fresh) if can_stand_for(fresh.as_file(), &old)? => fresh,
+        // The file may be written to, but its folder may not.
+        _ => return Ok(fs::write(path, text)?),
+    };
+    drop(old);
+    fresh.as_file().write_all(text.as_bytes())?;
+    fresh.as_file().sync_all()?;
+    // Closed, because Windows needs it for itself.
+    let fresh = fresh.into_temp_path();
+    for attempt in 0..TRIES {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // An agent can have written the file in the meantime.
+        match is_still(path, before) {
+            Err(Error::Changed) => return Err(Error::Changed),
+            Ok(()) if swap(&fresh, path).is_ok() => {
+                // Its name belongs to the file by now.
+                let _ = fresh.keep();
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+    // A program can keep the file open so that it can only be written.
+    is_still(path, before)?;
     Ok(fs::write(path, text)?)
+}
+
+/// On Windows, a virus scanner looks at new files for a moment.
+const TRIES: usize = if cfg!(windows) { 10 } else { 1 };
+
+/// A file that is gone is no reason to lose the text of the user.
+fn is_still(path: &Path, before: &str) -> Result<()> {
+    match fs::read(path) {
+        Ok(now) if now != before.as_bytes() => Err(Error::Changed),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Gives the new file the owner, the group and the rights of the old one.
+/// Without them, or if the old one has more names, it cannot take its place.
+#[cfg(unix)]
+fn can_stand_for(fresh: &fs::File, old: &fs::File) -> io::Result<bool> {
+    use std::os::unix::fs::{MetadataExt, fchown};
+    let (new, about) = (fresh.metadata()?, old.metadata()?);
+    if about.nlink() > 1 || about.uid() != new.uid() {
+        return Ok(false);
+    }
+    if about.gid() != new.gid() && fchown(fresh, None, Some(about.gid())).is_err() {
+        return Ok(false);
+    }
+    fresh.set_permissions(about.permissions())?;
+    Ok(true)
+}
+
+/// Windows takes over the rights by itself, but the other names of the old file
+/// would keep the old text.
+#[cfg(windows)]
+fn can_stand_for(_fresh: &fs::File, old: &fs::File) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut about = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the file is open, and `about` lives until the call is over.
+    let known = unsafe { GetFileInformationByHandle(old.as_raw_handle(), &raw mut about) } != 0;
+    // Some network folders cannot tell.
+    Ok(!known || about.nNumberOfLinks <= 1)
+}
+
+#[cfg(unix)]
+fn swap(fresh: &Path, path: &Path) -> io::Result<()> {
+    fs::rename(fresh, path)
+}
+
+/// Keeps the rights and the other properties of the file.
+#[cfg(windows)]
+fn swap(fresh: &Path, path: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+    let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let (fresh, path) = (wide(fresh), wide(path));
+    // SAFETY: both names end with a zero and live until the call is over.
+    let done = unsafe {
+        let none = std::ptr::null();
+        ReplaceFileW(path.as_ptr(), fresh.as_ptr(), none, 0, none.cast(), none.cast())
+    };
+    if done != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 /// The files of a project by their path, to choose from. Leaves out what git

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use tandra_core::{Error, Status};
 
-use crate::setup::{SetupError, list};
+use crate::setup::{Outcome, SetupError, Step, list};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
@@ -47,6 +47,10 @@ pub enum Msg<'a> {
     HelpTaskTitle,
     HelpTaskDesc,
     HelpTaskAll,
+    HelpTaskJson,
+    HelpSearch,
+    HelpSearchQuery,
+    HelpSearchLimit,
     HelpTaskId,
     HelpTaskStatus,
     ProjectAdded { name: &'a str, path: &'a str },
@@ -56,6 +60,8 @@ pub enum Msg<'a> {
     TaskAdded(i64),
     TaskUpdated(i64),
     NoTasks,
+    NothingFound,
+    ReadAll(&'a str),
     StatusName(Status),
     PausedMark { by_user: bool },
     HeadingTasks,
@@ -77,6 +83,9 @@ pub enum Msg<'a> {
     HelpSetup,
     HelpSetupProject,
     SetupChange { path: &'a Path, is_new: bool },
+    SetupStep(&'a Step),
+    SetupOutcome { path: &'a Path, outcome: &'a Outcome },
+    SetupCompare,
     SetupReformat,
     SetupUnregistered(&'a Path),
     SetupProject(&'a str),
@@ -118,6 +127,12 @@ fn en(msg: Msg) -> String {
         Msg::HelpTaskTitle => "Task title".into(),
         Msg::HelpTaskDesc => "Task description".into(),
         Msg::HelpTaskAll => "Include finished tasks".into(),
+        Msg::HelpTaskJson => "Print JSON for scripts".into(),
+        Msg::HelpSearch => "Find tasks, handoffs, progress, decisions and notes".into(),
+        Msg::HelpSearchQuery => {
+            "Words that all have to be in it, or for example note:1 for all of one".into()
+        }
+        Msg::HelpSearchLimit => "How many to show, newest first".into(),
         Msg::HelpTaskId => "Task number".into(),
         Msg::HelpTaskStatus => "Task status".into(),
         Msg::ProjectAdded { name, path } => format!("Added project {name} ({path})"),
@@ -127,6 +142,8 @@ fn en(msg: Msg) -> String {
         Msg::TaskAdded(id) => format!("Added task #{id}"),
         Msg::TaskUpdated(id) => format!("Updated task #{id}"),
         Msg::NoTasks => "No tasks to show.".into(),
+        Msg::NothingFound => "Nothing found.".into(),
+        Msg::ReadAll(command) => format!("All of it: {command}"),
         Msg::StatusName(status) => match status {
             Status::Todo => "to do".into(),
             Status::InProgress => "in progress".into(),
@@ -162,6 +179,55 @@ fn en(msg: Msg) -> String {
         Msg::SetupChange { path, is_new: true } => format!("New file: {}", path.display()),
         Msg::SetupChange { path, is_new: false } => {
             format!("Change: {} (backup: *.tandra-bak)", path.display())
+        }
+        Msg::SetupStep(step) => match step {
+            Step::Command { new, hides_old: false } => format!("Starts Tandra with {new}"),
+            Step::Command { new, hides_old: true } => {
+                format!("Starts Tandra with {new} (the old one is hidden)")
+            }
+            Step::NoArgs { old: 0 } => "Sets an empty list of arguments".into(),
+            Step::NoArgs { old: 1 } => "Removes the old argument (hidden)".into(),
+            Step::NoArgs { old } => format!("Removes the {old} old arguments (hidden)"),
+            Step::Setting(line) => format!("Adds {line}"),
+            Step::Rule(rule) => format!("Allows {rule}"),
+            Step::Comment => "Removes a comment next to these settings (hidden)".into(),
+            Step::Instructions { text, replace: true } => {
+                format!(
+                    "Replaces the instructions of Tandra (the old ones are hidden) with:\n{text}"
+                )
+            }
+            Step::Instructions { text, replace: false } => {
+                format!("Adds the instructions of Tandra at the end:\n{text}")
+            }
+            Step::End => "Removes the spaces and empty lines at the end of the old text".into(),
+        },
+        Msg::SetupOutcome { path, outcome } => {
+            let path = path.display();
+            match outcome {
+                Outcome::Written { backup: Some(backup) } => {
+                    format!("Changed     {path}\n            backup: {}", backup.display())
+                }
+                Outcome::Written { backup: None } => {
+                    format!("Created     {path}\n            there was no file before")
+                }
+                Outcome::NoBackup => {
+                    format!("Failed      {path}\n            no backup could be made; not changed")
+                }
+                Outcome::NotReplaced { backup } => format!(
+                    "Failed      {path}\n            not changed; backup: {}",
+                    backup.display()
+                ),
+                Outcome::NotCreated { left: false } => {
+                    format!("Failed      {path}\n            there is no file")
+                }
+                Outcome::NotCreated { left: true } => format!(
+                    "Failed      {path}\n            there was no file before; only a part may be written"
+                ),
+                Outcome::NotTried => format!("Not tried   {path}"),
+            }
+        }
+        Msg::SetupCompare => {
+            "Compare the files with their backups before you decide what to restore.".into()
         }
         Msg::SetupReformat => {
             "The rest of this file keeps its content but gets a new layout.".into()
@@ -215,6 +281,10 @@ fn zh_tw(msg: Msg) -> String {
         Msg::HelpTaskTitle => "任務標題".into(),
         Msg::HelpTaskDesc => "任務說明".into(),
         Msg::HelpTaskAll => "包含已完成的任務".into(),
+        Msg::HelpTaskJson => "輸出給腳本用的 JSON".into(),
+        Msg::HelpSearch => "搜尋任務、交接、進度、決定與記事".into(),
+        Msg::HelpSearchQuery => "要同時包含的文字；用 note:1 這種寫法可看一筆的全文".into(),
+        Msg::HelpSearchLimit => "最多顯示幾筆，由新到舊".into(),
         Msg::HelpTaskId => "任務編號".into(),
         Msg::HelpTaskStatus => "任務狀態".into(),
         Msg::ProjectAdded { name, path } => format!("已新增專案 {name}（{path}）"),
@@ -224,6 +294,8 @@ fn zh_tw(msg: Msg) -> String {
         Msg::TaskAdded(id) => format!("已新增任務 #{id}"),
         Msg::TaskUpdated(id) => format!("已更新任務 #{id}"),
         Msg::NoTasks => "沒有可顯示的任務。".into(),
+        Msg::NothingFound => "沒有找到。".into(),
+        Msg::ReadAll(command) => format!("查看全文：{command}"),
         Msg::StatusName(status) => match status {
             Status::Todo => "待辦".into(),
             Status::InProgress => "進行中".into(),
@@ -274,6 +346,50 @@ fn zh_tw(msg: Msg) -> String {
         Msg::SetupChange { path, is_new: false } => {
             format!("修改：{}（備份為 *.tandra-bak）", path.display())
         }
+        Msg::SetupStep(step) => match step {
+            Step::Command { new, hides_old: false } => format!("用 {new} 啟動 Tandra"),
+            Step::Command { new, hides_old: true } => {
+                format!("改用 {new} 啟動 Tandra（原值已隱藏）")
+            }
+            Step::NoArgs { old: 0 } => "設定空的參數清單".into(),
+            Step::NoArgs { old } => format!("清空原有的 {old} 個參數（內容已隱藏）"),
+            Step::Setting(line) => format!("新增 {line}"),
+            Step::Rule(rule) => format!("允許 {rule}"),
+            Step::Comment => "移除這些設定旁的註解（內容已隱藏）".into(),
+            Step::Instructions { text, replace: true } => {
+                format!("取代 Tandra 的指示（舊內容已隱藏），新內容：\n{text}")
+            }
+            Step::Instructions { text, replace: false } => {
+                format!("在檔案結尾加上 Tandra 的指示：\n{text}")
+            }
+            Step::End => "移除原內容結尾的空白與空行".into(),
+        },
+        Msg::SetupOutcome { path, outcome } => {
+            let path = path.display();
+            match outcome {
+                Outcome::Written { backup: Some(backup) } => {
+                    format!("已更新    {path}\n          本次備份：{}", backup.display())
+                }
+                Outcome::Written { backup: None } => {
+                    format!("已建立    {path}\n          原先沒有這個檔案")
+                }
+                Outcome::NoBackup => format!("失敗      {path}\n          無法備份，檔案沒有改動"),
+                Outcome::NotReplaced { backup } => {
+                    format!(
+                        "失敗      {path}\n          檔案沒有改動；本次備份：{}",
+                        backup.display()
+                    )
+                }
+                Outcome::NotCreated { left: false } => {
+                    format!("失敗      {path}\n          沒有建立檔案")
+                }
+                Outcome::NotCreated { left: true } => {
+                    format!("失敗      {path}\n          原先沒有這個檔案，可能只寫了一部分")
+                }
+                Outcome::NotTried => format!("未嘗試    {path}"),
+            }
+        }
+        Msg::SetupCompare => "請先比對檔案與備份，再決定要還原哪些內容。".into(),
         Msg::SetupReformat => "這個檔案的其他內容不變，但會重新排版。".into(),
         Msg::SetupUnregistered(path) => format!(
             "警告：{0} 還不是 Tandra 專案，agent 無法使用。請執行 `tandra project add \"{0}\"`。",
@@ -297,6 +413,9 @@ fn zh_tw(msg: Msg) -> String {
         Msg::SetupFailed(e) => match e {
             SetupError::Malformed { path, detail } => {
                 format!("錯誤：無法解析 {}（{detail}）", path.display())
+            }
+            SetupError::Unclear { path } => {
+                format!("錯誤：無法說明 {} 會怎麼改，所以沒有寫入", path.display())
             }
             SetupError::Io { path, source } => {
                 format!("錯誤：無法存取 {}（{source}）", path.display())

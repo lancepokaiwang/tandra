@@ -3,7 +3,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { App } from './App'
-import { button, click, composer, fakeBackend, IDLE, openProject, PROJECTS, READY, sidebar, wait } from './test-app'
+import { button, click, composer, fakeBackend, IDLE, openProject, openTabs, PROJECTS, READY, sidebar, wait } from './test-app'
 
 let backend: ReturnType<typeof fakeBackend>
 beforeEach(() => {
@@ -35,7 +35,7 @@ test('a chat that works goes on in the background if the user wants that', async
   await closeTab()
   const dialog = await screen.findByRole('dialog', { name: '這個對話還在進行' })
   await userEvent.click(within(dialog).getByRole('button', { name: '在背景繼續' }))
-  expect(screen.queryByRole('tab')).toBeNull()
+  expect(openTabs()).toEqual([])
   await wait(20)
   expect(closed()).toBe(0)
   // It is still among the agents, and comes back from there.
@@ -51,12 +51,12 @@ test('a chat that works ends with its tab only if the user says so', async () =>
   await working()
   await closeTab()
   await click('取消')
-  expect(screen.getAllByRole('tab')).toHaveLength(1)
+  expect(openTabs()).toHaveLength(1)
   expect(closed()).toBe(0)
   await closeTab()
   await click('停止並關閉')
   await waitFor(() => expect(closed()).toBe(1))
-  expect(screen.queryByRole('tab')).toBeNull()
+  expect(openTabs()).toEqual([])
 })
 
 test('a chat in the background ends some time after its work', async () => {
@@ -103,7 +103,7 @@ test('what was not sent is there again after the tab was closed', async () => {
   await newChat()
   await userEvent.type(await composer(), 'half a thought')
   await closeTab()
-  await waitFor(() => expect(screen.queryByRole('tab')).toBeNull())
+  await waitFor(() => expect(openTabs()).toEqual([]))
   await newChat()
   expect((await composer()).value).toBe('half a thought')
 })
@@ -156,9 +156,9 @@ test('closing others asks once for all chats that work', async () => {
   await userEvent.pointer({ keys: '[MouseRight]', target: tab })
   await userEvent.click(await screen.findByRole('menuitem', { name: '關閉其他' }))
   await screen.findByRole('dialog', { name: '這個對話還在進行' })
-  expect(screen.getAllByRole('tab')).toHaveLength(2)
+  expect(openTabs()).toHaveLength(2)
   await click('停止並關閉')
-  await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(1))
+  await waitFor(() => expect(openTabs()).toHaveLength(1))
   expect(closed()).toBe(1)
 })
 

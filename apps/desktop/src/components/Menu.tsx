@@ -3,6 +3,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -25,7 +26,8 @@ export const useMenu = () => useContext(MenuContext)
 export function MenuProvider(props: { onError: (error: unknown) => void; children: ReactNode }) {
   const [menu, setMenu] = useState<Opened>()
   const openers = useFoundOpeners()
-  const open: OpenMenu = (event, items) => {
+  // Always the same, because every chat uses it.
+  const open = useCallback<OpenMenu>((event, items) => {
     event.preventDefault()
     event.stopPropagation()
     let [x, y] = [event.clientX, event.clientY]
@@ -35,7 +37,7 @@ export function MenuProvider(props: { onError: (error: unknown) => void; childre
       ;[x, y] = [box.left + 12, box.bottom]
     }
     setMenu({ x, y, items, back: document.activeElement })
-  }
+  }, [])
   const close = () => {
     if (menu?.back instanceof HTMLElement) menu.back.focus()
     setMenu(undefined)

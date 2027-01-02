@@ -2,7 +2,7 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { App } from './App'
-import { button, click, composer, fakeBackend, openProject, PROJECTS, READY } from './test-app'
+import { button, click, composer, fakeBackend, openProject, openTabs, PROJECTS, READY } from './test-app'
 
 let backend: ReturnType<typeof fakeBackend>
 beforeEach(() => {
@@ -66,7 +66,7 @@ test('a schedule that is due starts behind the tab that is in front', async () =
   act(look)
   await waitFor(() => expect(backend.sent('chat_send').map(({ text }) => text)).toEqual(['check it']))
   expect(screen.getByRole('tab', { name: 'notes.txt' }).getAttribute('aria-selected')).toBe('true')
-  expect(screen.getAllByRole('tab')).toHaveLength(2)
+  expect(openTabs()).toHaveLength(2)
 })
 
 test('a schedule whose folder is missing has not run, and says so once', async () => {

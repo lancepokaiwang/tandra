@@ -389,6 +389,47 @@ test('Ctrl+K lists the chats at work once, with the names of their tasks', async
   expect(await composer()).toBeTruthy()
 })
 
+test('a chat that was deleted is not in Ctrl+K any more', async () => {
+  const chats = ['Old one', 'Other one'].map((title, i) => ({ tool: 'codex', id: `id-${i}`, title, at: 1, model: null, origin: 'terminal', resumable: true }))
+  backend.answers.project_conversations = ({ projectId }) => (projectId === 1 ? [{ tool: 'codex', conversations: chats, error: null }] : [])
+  backend.answers.delete_conversation = () => null
+  render(<App />)
+  await openProject('one')
+  expect((await quickOpen()).groups['最近的對話']).toEqual(['Old one', 'Other one'])
+  act(() => document.querySelector('dialog')!.close())
+  await click('對話')
+  await userEvent.pointer({ keys: '[MouseRight]', target: await screen.findByRole('button', { name: /Old one/ }) })
+  await userEvent.click(await screen.findByRole('menuitem', { name: '刪除…' }))
+  chats.shift()
+  await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '刪除' }))
+  await waitFor(() => expect(screen.queryByText('Old one')).toBeNull())
+  expect((await quickOpen()).groups['最近的對話']).toEqual(['Other one'])
+})
+
+test('a list that was read before a deletion does not bring the chat back', async () => {
+  const chats = ['Old one', 'Other one'].map((title, i) => ({ tool: 'codex', id: `id-${i}`, title, at: 1, model: null, origin: 'terminal', resumable: true }))
+  const all = [{ tool: 'codex', conversations: [...chats], error: null }]
+  let answer = (_: unknown) => {}
+  backend.answers.project_conversations = ({ projectId }) => (projectId === 1 ? all : [])
+  backend.answers.delete_conversation = () => null
+  render(<App />)
+  await openProject('one')
+  await click('對話')
+  await screen.findByRole('button', { name: /Old one/ })
+  backend.answers.project_conversations = ({ projectId }) => (projectId === 1 ? new Promise((done) => (answer = done)) : [])
+  await userEvent.keyboard('{Control>}k{/Control}')
+  await screen.findByRole('listbox', { name: '搜尋' })
+  const late = answer
+  act(() => document.querySelector('dialog')!.close())
+  await userEvent.pointer({ keys: '[MouseRight]', target: await screen.findByRole('button', { name: /Old one/ }) })
+  await userEvent.click(await screen.findByRole('menuitem', { name: '刪除…' }))
+  await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '刪除' }))
+  await waitFor(() => expect(screen.queryByText('Old one')).toBeNull())
+  await act(async () => late(all))
+  backend.answers.project_conversations = ({ projectId }) => (projectId === 1 ? [{ ...all[0], conversations: [chats[1]] }] : [])
+  expect((await quickOpen()).groups['最近的對話']).toEqual(['Other one'])
+})
+
 test('a dispatch that asks is in Ctrl+K once', async () => {
   taskWith({ status: 'waiting', latest_dispatch: { ...DISPATCH, status: 'waiting', attempts: 1 } })
   await dispatches({ status: 'finished' }, run())

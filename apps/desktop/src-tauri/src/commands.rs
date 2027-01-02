@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -12,7 +13,8 @@ use tandra_core::{
     Status, Store, TaskHistory, TaskPatch, TaskWithHandoff, Work, default_data_dir,
 };
 use tandra_history::{
-    Conversation, History, Homes, Ledger, Running, Session, Spent, State as Doing, Tool, Watch,
+    Conversation, Found, History, Homes, Ledger, Running, Session, Spent, State as Doing, Tool,
+    Watch,
 };
 use tandra_workspace::{
     Account, Act, Answer, Brief, ChatEvent, Chats, ClaudeSession, CloudJob, CommitDetails,
@@ -104,6 +106,8 @@ pub struct App {
     pub terminals: Terminals,
     pub chats: Chats,
     history: History,
+    /// The number of the last search. Older ones stop.
+    search: AtomicU64,
     /// Only one at a time can bring it up to date.
     ledger: Mutex<()>,
     agents: Mutex<Agents>,
@@ -162,6 +166,7 @@ impl App {
             terminals: Terminals::default(),
             chats: Chats::default(),
             history: History::new(Homes::of_user()),
+            search: AtomicU64::default(),
             ledger: Mutex::default(),
             agents: Mutex::default(),
             runner: runner_name(),
@@ -360,6 +365,31 @@ pub async fn project_conversations(
     .await
 }
 
+/// Looks for `words` in what was said. `on_step` hears how many conversations
+/// are done, of how many. `None` once a higher number than `run` has come.
+#[tauri::command]
+pub async fn search_conversations(
+    handle: AppHandle,
+    project_id: i64,
+    words: String,
+    run: u64,
+    on_step: Channel<(usize, usize)>,
+) -> Result<Option<Found>> {
+    with_app(handle, move |app| {
+        let root = app.root(project_id)?;
+        app.search.fetch_max(run, Ordering::Relaxed);
+        let go_on = || app.search.load(Ordering::Relaxed) == run;
+        let step = |done, all| drop(on_step.send((done, all)));
+        Ok(app.history.search(&root, &words, &go_on, &step))
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn stop_search(app: State<App>, run: u64) {
+    app.search.fetch_max(run + 1, Ordering::Relaxed);
+}
+
 /// Codex and Antigravity delete it themselves, for good. Claude Code has no
 /// command for one conversation, so its files go to the recycle bin.
 #[tauri::command]
@@ -514,7 +544,7 @@ async fn with_app<T: Send + 'static>(
 }
 
 /// A folder of our own for temporary things.
-fn cache(handle: &AppHandle, name: &str, code: &'static str) -> Result<PathBuf> {
+pub fn cache(handle: &AppHandle, name: &str, code: &'static str) -> Result<PathBuf> {
     let failed = |e: String| CommandError { code, detail: e };
     let folder = handle.path().app_cache_dir().map_err(|e| failed(e.to_string()))?.join(name);
     std::fs::create_dir_all(&folder).map_err(|e| failed(e.to_string()))?;

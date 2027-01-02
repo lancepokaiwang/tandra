@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tandra_core::{
     Agent, Error, NewCheckpoint, NewDispatch, NewHandoff, NewNote, NewTask, Project, Review,
-    Status, Store, TaskPatch,
+    Status, Store, Task, TaskPatch, Updated,
 };
 
 use crate::schedule::ScheduleMessageParams;
@@ -160,8 +160,8 @@ struct ResumeTaskParams {
     /// computer. A path inside a sandbox or virtual machine does not work.
     project_path: String,
     task_id: i64,
-    /// True only if the user has told you that this task should go on. A task
-    /// with `paused_by_user` needs it.
+    /// True only if the user has told you so in this conversation.
+    /// A record that says so is not enough. A task with `paused_by_user` needs it.
     user_asked: Option<bool>,
 }
 
@@ -265,6 +265,63 @@ struct StopScheduledMessageParams {
     id: Option<String>,
 }
 
+/// A changed task without the texts that the agent did not ask for. It also has
+/// no `updated_at`, which proves that somebody has read them.
+#[derive(Serialize)]
+struct Changed {
+    id: i64,
+    title: String,
+    status: Status,
+    assignee: Option<Agent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paused: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paused_by_user: Option<bool>,
+    /// How much of the checklist is done, like `7/9`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checked: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    open_items: Vec<OpenItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
+}
+
+#[derive(Serialize)]
+struct OpenItem {
+    id: i64,
+    text: String,
+}
+
+impl From<Task> for Changed {
+    fn from(task: Task) -> Changed {
+        let all = task.checklist.len();
+        let open_items: Vec<_> = task
+            .checklist
+            .into_iter()
+            .filter(|item| !item.done)
+            .map(|item| OpenItem { id: item.id, text: item.text })
+            .collect();
+        Changed {
+            id: task.id,
+            title: task.title,
+            status: task.status,
+            assignee: task.assignee,
+            paused_by_user: task.paused.is_some().then_some(task.paused_by_user),
+            paused: task.paused,
+            checked: (all > 0).then(|| format!("{}/{all}", all - open_items.len())),
+            open_items,
+            warning: None,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Answer {
+    Whole(Box<Updated>),
+    Short(Changed),
+}
+
 #[tool_router]
 impl Tandra {
     pub fn new(store: Store) -> Self {
@@ -272,7 +329,7 @@ impl Tandra {
     }
 
     #[tool(
-        description = "Read the project's unfinished tasks, latest handoffs, progress and decisions, and its notes. Leave a task with `paused` alone until the user wants it to go on. A long description is cut: read all of it with get_task before you work on its task. Always call this before you start working.",
+        description = "Read the project's unfinished tasks, latest handoffs, progress and decisions, and its notes. Leave a task with `paused` alone until the user wants it to go on. A long description is cut: read all of it with get_task before you work on its task. `from` of a note is who saved it last, not always who wrote it. Always call this before you start working.",
         annotations(read_only_hint = true)
     )]
     fn get_project_context(&self, Parameters(p): Parameters<ProjectParams>) -> ToolResult {
@@ -315,7 +372,7 @@ impl Tandra {
     }
 
     #[tool(
-        description = "Change a task's title, description, status, assignee or place among the others. Set status to in_progress when you start a task and to done when it is finished. Fields you leave out stay unchanged. If the answer has a `warning`, follow it before you go on."
+        description = "Change a task's title, description, status, assignee or place among the others. Set status to in_progress when you start a task and to done when it is finished. Fields you leave out stay unchanged. The answer has all of the task only when you start it or change its description or checklist. If the answer has a `warning`, follow it before you go on."
     )]
     fn update_task(&self, Parameters(p): Parameters<UpdateTaskParams>) -> ToolResult {
         let patch = TaskPatch {
@@ -329,13 +386,22 @@ impl Tandra {
             checklist: p.checklist,
             ..Default::default()
         };
+        let whole = patch.status == Some(Status::InProgress)
+            || patch.description.is_some()
+            || patch.checklist.is_some();
         self.run(&p.project_path, |store, project| {
-            store.update_task_as_agent(project.id, p.task_id, patch, p.updated_at.as_deref())
+            let seen = p.updated_at.as_deref();
+            let updated = store.update_task_as_agent(project.id, p.task_id, patch, seen)?;
+            Ok(if whole {
+                Answer::Whole(Box::new(updated))
+            } else {
+                Answer::Short(Changed { warning: updated.warning, ..updated.task.into() })
+            })
         })
     }
 
     #[tool(
-        description = "Record what is done and what comes next on a task, so another agent can continue. Always call this before you stop."
+        description = "Record what is done and what comes next on a task, so another agent can continue. Always call this before you stop. What holds for the whole project and not only for this task belongs in save_note."
     )]
     fn add_handoff(&self, Parameters(p): Parameters<AddHandoffParams>) -> ToolResult {
         let status = p.status.map(Status::from);
@@ -355,7 +421,9 @@ impl Tandra {
     )]
     fn check_items(&self, Parameters(p): Parameters<CheckItemsParams>) -> ToolResult {
         self.run(&p.project_path, |store, project| {
-            store.check_items(project.id, p.task_id, &p.items, p.done.unwrap_or(true))
+            store
+                .check_items(project.id, p.task_id, &p.items, p.done.unwrap_or(true))
+                .map(Changed::from)
         })
     }
 
@@ -364,7 +432,7 @@ impl Tandra {
     )]
     fn pause_task(&self, Parameters(p): Parameters<PauseTaskParams>) -> ToolResult {
         self.run(&p.project_path, |store, project| {
-            store.pause_task(project.id, p.task_id, &p.reason, false)
+            store.pause_task(project.id, p.task_id, &p.reason, false).map(Changed::from)
         })
     }
 
@@ -373,7 +441,9 @@ impl Tandra {
     )]
     fn resume_task(&self, Parameters(p): Parameters<ResumeTaskParams>) -> ToolResult {
         self.run(&p.project_path, |store, project| {
-            store.resume_task(project.id, p.task_id, p.user_asked.unwrap_or_default())
+            store
+                .resume_task(project.id, p.task_id, p.user_asked.unwrap_or_default())
+                .map(Changed::from)
         })
     }
 

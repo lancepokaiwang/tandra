@@ -13,6 +13,7 @@ import { Filter } from './Filter'
 import { Empty } from './Empty'
 import { Icon } from './Icon'
 import { useMenu } from './Menu'
+import { SpokenWords, useWordSearch } from './WordSearch'
 
 const ORDERS: ConversationOrder[] = ['time', 'tool']
 
@@ -122,6 +123,7 @@ export function Conversations(props: {
     () => Promise.all([listConversations(props.projectId), listDispatchLinks(props.projectId).catch(() => [])]),
   )
   const { text: wanted, onlyOpen } = props.filter
+  const spoken = useWordSearch(props.projectId, wanted)
   /** The one that was asked for last. A new object for each request. */
   const [asked, setAsked] = useState<{ key: string }>()
   const lit = asked?.key
@@ -219,6 +221,12 @@ export function Conversations(props: {
       (!onlyOpen || leftOf(node)) && `${nameOf(node)} ${node.conversation.title ?? ''}`.toLowerCase().includes(query),
   )
   const away = lit && props.agents.find((a) => `${a.tool} ${a.id}` === lit && a.state !== 'idle' && !a.chat)
+  const open = (c: Conversation) => {
+    setAsked(undefined)
+    props.onOpen(c)
+  }
+  /** As it stands in the list, where a dispatch gives it another name. */
+  const nodeIn = (c: Conversation) => tree.flatMap(within).find((node) => node.key === `${c.tool} ${c.id}`) ?? nodeOf(c)
   const row = (node: Node, depth = 0) => {
     const open = props.unfolded.includes(node.key)
     /** What is folded away must not be missed. */
@@ -272,10 +280,7 @@ export function Conversations(props: {
         title={titleOf(c) ?? t.untitled}
         aria-current={current ? 'true' : undefined}
         disabled={!canOpen(c)}
-        onClick={() => {
-          setAsked(undefined)
-          props.onOpen(c)
-        }}
+        onClick={() => open(c)}
       >
         <span className={`by ${c.tool}`} role="img" aria-label={t.programs[c.tool]}>
           <Icon name={c.tool} size={13} />
@@ -290,7 +295,24 @@ export function Conversations(props: {
   }
   return (
     <div className="conversations" ref={list}>
-      {tree.length + stored.length > 0 && <Filter label={t.filterConversations} value={wanted} onChange={(text) => props.onFilter({ text })} />}
+      {tree.length + stored.length > 0 && (
+        <Filter label={t.filterConversations} value={wanted} onChange={(text) => props.onFilter({ text })} onEnter={spoken.start}>
+          <button disabled={!spoken.canStart} title={t.searchSpokenHint} onClick={spoken.start}>
+            {t.searchSpoken}
+          </button>
+        </Filter>
+      )}
+      {spoken.search && (
+        <SpokenWords
+          search={spoken.search}
+          onStop={spoken.stop}
+          isGone={(c) => props.gone.includes(keyOf({ type: 'conversation', conversation: c }))}
+          row={(c) => (
+            <div onContextMenu={(e) => menu(e, nodeIn(c))}>{conversation(nodeIn(c), false)}</div>
+          )}
+          onOpen={(c) => canOpen(c) && open(c)}
+        />
+      )}
       {away && (
         <p role="status" className="hint">
           {t.answerThere(t.programs[away.tool])}

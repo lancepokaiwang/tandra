@@ -1,10 +1,11 @@
-import type { ReactNode } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 import { useSlider } from '../hooks'
 import { useTexts, type Texts } from '../i18n'
 import { useSettings } from '../settings'
 import { moveShown, type TabId, type TabSetting } from '../sidebar'
 import { Icon, type IconName } from './Icon'
 import { type MenuItem, useMenu } from './Menu'
+import { nextTab, tabIds } from './tablist'
 import { useDrag } from './useDrag'
 
 export const TAB_ICONS: Record<TabId, IconName> = {
@@ -31,6 +32,8 @@ export const firstTab = (tabs: TabSetting[], general: boolean): TabId =>
 /** The lists of a project, in the order of the user. */
 export function BrowseTabs(props: {
   tab: TabId
+  /** Names the list in the ids of its tabs and panels. */
+  list: string
   general: boolean
   counts: Partial<Record<TabId, { count: number; needs?: string }>>
   onTab: (tab: TabId) => void
@@ -70,30 +73,49 @@ export function BrowseTabs(props: {
       ...all.filter((tab) => tab.hidden).map((tab): MenuItem => ({ label: t.showPlace(names[tab.id]), icon: 'plus', run: () => hide(tab.id, false) })),
     ]
   }
+  const keys = (e: KeyboardEvent) => {
+    const next = nextTab(e, shown.findIndex(({ id }) => id === current), shown.length)
+    if (next === undefined) return
+    const { id } = shown[next]!
+    props.onTab(id)
+    document.getElementById(tabIds(props.list, id).tab)?.focus()
+  }
   return (
-    <div className={drag.dragging ? 'tabs slide dragging' : 'tabs slide'} ref={slider}>
-      {shown.map(({ id }) => {
-        const { count = 0, needs } = props.counts[id] ?? {}
-        return (
-          <button
-            key={id}
-            {...drag.item(`tab ${id}`)}
-            title={named || id === current ? undefined : names[id]}
-            aria-pressed={id === current}
-            data-current={id === current ? '' : undefined}
-            onClick={() => props.onTab(id)}
-            onContextMenu={(e) => openMenu(e, items(id))}
-          >
-            <Icon name={TAB_ICONS[id]} />
-            <span className={named || id === current ? 'tab-name' : 'tab-name unseen'}>{names[id]}</span>
-            {count > 0 && (
-              <span className={needs ? 'count needs' : 'count'} title={needs} key={count}>
-                {count}
-              </span>
-            )}
-          </button>
-        )
-      })}
+    <div className="lists">
+      <div
+        className={drag.dragging ? 'tabs slide dragging' : 'tabs slide'}
+        ref={slider}
+        role="tablist"
+        aria-label={t.projectLists}
+        onKeyDown={keys}
+      >
+        {shown.map(({ id }) => {
+          const { count = 0, needs } = props.counts[id] ?? {}
+          return (
+            <button
+              key={id}
+              {...drag.item(`tab ${id}`)}
+              title={named || id === current ? undefined : names[id]}
+              role="tab"
+              id={tabIds(props.list, id).tab}
+              aria-selected={id === current}
+              aria-controls={id === current ? tabIds(props.list, id).panel : undefined}
+              tabIndex={id === current ? 0 : -1}
+              data-current={id === current ? '' : undefined}
+              onClick={() => props.onTab(id)}
+              onContextMenu={(e) => openMenu(e, items(id))}
+            >
+              <Icon name={TAB_ICONS[id]} />
+              <span className={named || id === current ? 'tab-name' : 'tab-name unseen'}>{names[id]}</span>
+              {count > 0 && (
+                <span className={needs ? 'count needs' : 'count'} title={needs} key={count}>
+                  {count}
+                </span>
+              )}
+            </button>
+          )
+        })}
+      </div>
       {props.children}
     </div>
   )

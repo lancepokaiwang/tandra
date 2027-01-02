@@ -1318,7 +1318,11 @@ header h2 {
   border-color: transparent;
   color: var(--text);
 }
-.tabs button[aria-pressed='true'] {
+/* The button in the corner is no tab, but it looks like one. */
+.lists {
+  position: relative;
+}
+.tabs button[aria-selected='true'] {
   color: var(--text);
   font-weight: 600;
 }
@@ -1362,11 +1366,17 @@ header h2 {
 .tabs [data-spot='after']::after {
   right: -2px;
 }
-.browse .tabs .refresh {
+.lists > .refresh {
   position: absolute;
   top: 6px;
   right: 6px;
   padding: calc(6 * var(--u));
+  background: none;
+  border-color: transparent;
+  color: var(--muted);
+}
+.lists > .refresh:hover:enabled {
+  color: var(--text);
 }
 .refresh span {
   display: grid;
@@ -3195,6 +3205,40 @@ ol.steps-to {
 .conversations .below.deep {
   margin-left: 0;
   padding-left: 0;
+}
+.spoken {
+  margin-bottom: calc(10 * var(--u));
+  padding-bottom: calc(8 * var(--u));
+  border-bottom: 1px solid var(--line);
+}
+.spoken > p {
+  margin: calc(4 * var(--u)) calc(6 * var(--u));
+  color: var(--muted);
+  font-size: calc(12 * var(--f));
+}
+.spoken > p:empty {
+  display: none;
+}
+.spoken .reading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(8 * var(--u));
+}
+.excerpts {
+  padding: 0 calc(8 * var(--u)) calc(6 * var(--u)) calc(27 * var(--u));
+  color: var(--muted);
+  font-size: calc(12 * var(--f));
+  cursor: pointer;
+}
+.excerpts p {
+  margin: 0 0 calc(3 * var(--u));
+  overflow-wrap: anywhere;
+}
+.excerpts mark {
+  color: var(--text);
+  background: var(--amber-soft);
+  border-radius: 2px;
 }
 .job {
   flex: none;
@@ -5743,6 +5787,52 @@ progress::-webkit-progress-value {
 .records > :is(ul, .setting, .setup-plan, p) {
   width: 100%;
   margin: 0;
+}
+.diagnosis {
+  display: grid;
+  gap: calc(8 * var(--u));
+  justify-items: start;
+  width: 100%;
+  padding-top: calc(10 * var(--u));
+  border-top: 1px solid var(--line);
+}
+.diagnosis p {
+  margin: 0;
+}
+.diagnosis section {
+  width: 100%;
+}
+.diagnosis ul {
+  display: grid;
+  gap: calc(8 * var(--u));
+  margin: 0 0 calc(10 * var(--u));
+  padding: 0;
+  list-style: none;
+}
+.diagnosis li {
+  display: flex;
+  gap: calc(8 * var(--u));
+}
+.diagnosis li > svg {
+  flex: none;
+  margin-top: calc(3 * var(--u));
+  color: var(--muted);
+}
+.diagnosis .good > svg {
+  color: var(--green);
+}
+.diagnosis .bad > svg {
+  color: var(--amber);
+}
+.diagnosis small {
+  display: block;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.diagnosis footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(8 * var(--u));
 }
 .records .who small {
   display: block;

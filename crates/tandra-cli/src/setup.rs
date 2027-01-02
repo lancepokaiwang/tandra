@@ -35,6 +35,8 @@ pub enum SetupError {
     Malformed { path: PathBuf, detail: String },
     #[error("cannot access {}: {source}", path.display())]
     Io { path: PathBuf, source: io::Error },
+    #[error("cannot tell what would change in {}, so nothing was written", path.display())]
+    Unclear { path: PathBuf },
     #[error("{} changed after the preview", path.display())]
     ChangedSincePreview { path: PathBuf },
     #[error("{source}; already written: {}", list(written))]
@@ -70,15 +72,20 @@ pub fn describe(home: &Path, server: &Path, changes: &[Change]) -> Value {
         })
     });
     // A file can still lack something that only makes it easier.
-    let connected = server_files(home).map(|(agent, file)| {
+    let commands = server_files(home).map(|(agent, file)| {
         let text = read(&file).ok().flatten().unwrap_or_default();
-        let command = command_in(&file, &text);
+        (agent.to_owned(), command_in(&file, &text))
+    });
+    let connected = commands.clone().map(|(agent, command)| {
         let works = command.is_some_and(|c| Path::new(&c) == server || is_server(&c));
-        (agent.to_owned(), works.into())
+        (agent, works.into())
     });
     json!({
         "changes": shown.collect::<Vec<_>>(),
         "connected": Map::from_iter(connected),
+        // Which program each agent starts, and which one it should be.
+        "servers": Map::from_iter(commands.map(|(agent, command)| (agent, command.into()))),
+        "server": server,
         "digest": digest(changes),
     })
 }
@@ -195,37 +202,274 @@ fn claude_folders(parent: &Path) -> impl Iterator<Item = PathBuf> + use<> {
     })
 }
 
+/// What has become of one file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    NotTried,
+    /// Without a backup, the file is new.
+    Written {
+        backup: Option<PathBuf>,
+    },
+    NoBackup,
+    NotReplaced {
+        backup: PathBuf,
+    },
+    /// A new file. `left` is whether there is one now, maybe only a part.
+    NotCreated {
+        left: bool,
+    },
+}
+
+impl Outcome {
+    pub fn backup(&self) -> Option<&Path> {
+        match self {
+            Outcome::Written { backup } => backup.as_deref(),
+            Outcome::NotReplaced { backup } => Some(backup),
+            _ => None,
+        }
+    }
+}
+
 /// Writes the changes, backing up each existing file first. Writes nothing if
 /// any file is no longer what the preview showed.
 pub fn apply(changes: &[Change]) -> Result<()> {
+    apply_each(changes).1
+}
+
+/// Like [`apply`], and tells of each file what has become of it.
+pub fn apply_each(changes: &[Change]) -> (Vec<Outcome>, Result<()>) {
+    let mut outcomes = vec![Outcome::NotTried; changes.len()];
     for c in changes {
-        if read(&c.path)? != c.before {
-            return Err(SetupError::ChangedSincePreview { path: c.path.clone() });
+        match read(&c.path) {
+            Ok(now) if now == c.before => {}
+            Ok(_) => {
+                let changed = SetupError::ChangedSincePreview { path: c.path.clone() };
+                return (outcomes, Err(changed));
+            }
+            Err(e) => return (outcomes, Err(e)),
         }
     }
     for (i, c) in changes.iter().enumerate() {
-        write(c).map_err(|source| {
-            let failed = SetupError::Io { path: c.path.clone(), source };
-            if i == 0 {
-                return failed;
-            }
-            let written = changes[..i].iter().map(|c| c.path.clone()).collect();
-            SetupError::Partial { written, source: Box::new(failed) }
-        })?;
+        let (outcome, result) = write(c);
+        outcomes[i] = outcome;
+        let Err(source) = result else { continue };
+        let failed = SetupError::Io { path: c.path.clone(), source };
+        if i == 0 {
+            return (outcomes, Err(failed));
+        }
+        let written = changes[..i].iter().map(|c| c.path.clone()).collect();
+        return (outcomes, Err(SetupError::Partial { written, source: Box::new(failed) }));
     }
-    Ok(())
+    (outcomes, Ok(()))
 }
 
-fn write(change: &Change) -> io::Result<()> {
+fn write(change: &Change) -> (Outcome, io::Result<()>) {
     let path = &change.path;
     if change.before.is_some() {
-        fs::copy(path, backup_path(path))?;
-        return replace(path, &change.after);
+        let backup = backup_path(path);
+        if let Err(e) = fs::copy(path, &backup) {
+            return (Outcome::NoBackup, Err(e));
+        }
+        return match replace(path, &change.after) {
+            Ok(()) => (Outcome::Written { backup: Some(backup) }, Ok(())),
+            Err(e) => (Outcome::NotReplaced { backup }, Err(e)),
+        };
     }
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+    let folder = path.parent().map_or(Ok(()), fs::create_dir_all);
+    match folder.and_then(|()| fs::write(path, &change.after)) {
+        Ok(()) => (Outcome::Written { backup: None }, Ok(())),
+        Err(e) => (Outcome::NotCreated { left: path.exists() }, Err(e)),
     }
-    fs::write(path, &change.after)
+}
+
+/// One part of a change. It names what is new, but never what was there: that
+/// can hold secrets, and others may see the screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// The program that the agent starts.
+    Command {
+        new: String,
+        hides_old: bool,
+    },
+    /// How many arguments there were.
+    NoArgs {
+        old: usize,
+    },
+    /// A new line in a TOML file.
+    Setting(String),
+    /// A rule that lets the agent use the tools without asking.
+    Rule(String),
+    /// A comment goes with the value that it is next to.
+    Comment,
+    Instructions {
+        text: String,
+        replace: bool,
+    },
+    /// Blank space at the end of the old text goes.
+    End,
+}
+
+/// What a change does, for the screen. Fails if that is not all of it.
+pub fn steps(change: &Change) -> Result<Vec<Step>> {
+    let before = change.before.as_deref().unwrap_or_default();
+    let found = match change.path.extension().and_then(|e| e.to_str()) {
+        Some("json") => json_steps(before, &change.after),
+        Some("toml") => toml_steps(before, &change.after),
+        _ => text_steps(before, &change.after),
+    };
+    found
+        .filter(|steps| !steps.is_empty())
+        .ok_or_else(|| SetupError::Unclear { path: change.path.clone() })
+}
+
+/// The steps for the entry of Tandra. Each pair is the old and the new value.
+fn entry_steps(
+    (old, new): (Option<String>, String),
+    had_command: bool,
+    args: (Option<usize>, Option<usize>),
+) -> Vec<Step> {
+    let mut steps = Vec::new();
+    if old.as_ref() != Some(&new) {
+        steps.push(Step::Command { new, hides_old: had_command });
+    }
+    match args {
+        // A new entry has no arguments anyway.
+        (None, Some(0)) if !steps.is_empty() => {}
+        (old, Some(0)) if old != Some(0) => steps.push(Step::NoArgs { old: old.unwrap_or(0) }),
+        _ => {}
+    }
+    steps
+}
+
+fn json_steps(before: &str, after: &str) -> Option<Vec<Step>> {
+    let parse = |text: &str| -> Option<Value> {
+        let text = text.trim_start_matches('\u{feff}');
+        if text.trim().is_empty() { Some(json!({})) } else { serde_json::from_str(text).ok() }
+    };
+    let (mut old, new) = (parse(before)?, parse(after)?);
+    const ENTRY: &str = "/mcpServers/tandra";
+    const RULES: &str = "/permissions/allow";
+    let entry = new.pointer(ENTRY).filter(|entry| old.pointer(ENTRY) != Some(entry));
+    let steps = if let Some(entry) = entry {
+        let command = entry.get("command")?;
+        let had = old.pointer(ENTRY).cloned().unwrap_or_default();
+        let count = |v: &Value| match v {
+            Value::Null => None,
+            other => Some(other.as_array().map_or(1, Vec::len)),
+        };
+        let steps = entry_steps(
+            (had["command"].as_str().map(Into::into), command.as_str()?.into()),
+            !had["command"].is_null(),
+            (count(&had["args"]), count(&entry["args"])),
+        );
+        let root = old.as_object_mut()?;
+        let changed = object_entry(object_entry(root, "mcpServers").ok()?, "tandra").ok()?;
+        changed.insert("command".into(), command.clone());
+        changed.insert("args".into(), json!([]));
+        steps
+    } else {
+        let rule = new.pointer(RULES)?.as_array()?.last()?.clone();
+        let root = old.as_object_mut()?;
+        let allowed = object_entry(root, "permissions").ok()?.entry("allow").or_insert(json!([]));
+        allowed.as_array_mut()?.push(rule.clone());
+        vec![Step::Rule(rule.as_str()?.into())]
+    };
+    (old == new).then_some(steps)
+}
+
+fn toml_steps(before: &str, after: &str) -> Option<Vec<Step>> {
+    const MODE: &str = "default_tools_approval_mode";
+    let plain = |text: &str| text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let (before, after) = (plain(before), plain(after));
+    let mut old: DocumentMut = before.parse().ok()?;
+    let mut new: DocumentMut = after.parse().ok()?;
+    /// Takes out what setup may change, and leaves the rest.
+    fn take(doc: &mut DocumentMut) -> [Option<Item>; 3] {
+        let entry = doc.get_mut("mcp_servers").and_then(|s| s.get_mut("tandra"));
+        let Some(entry) = entry.and_then(Item::as_table_like_mut) else {
+            return [None, None, None];
+        };
+        ["command", "args", MODE].map(|key| entry.remove(key))
+    }
+    let (had, has) = (take(&mut old), take(&mut new));
+    let text = |item: &Option<Item>| Some(item.as_ref()?.as_str()?.to_owned());
+    let count =
+        |item: &Option<Item>| item.as_ref().map(|item| item.as_array().map_or(1, Array::len));
+    let mut steps = entry_steps(
+        (text(&had[0]), text(&has[0])?),
+        had[0].is_some(),
+        (count(&had[1]), count(&has[1])),
+    );
+    match (&had[2], &has[2]) {
+        (None, Some(mode)) => {
+            steps.push(Step::Setting(format!("{MODE} = {}", mode.to_string().trim())));
+        }
+        (old, new) if text(old) != text(new) => return None,
+        _ => {}
+    }
+    // Comments have no place of their own in the document, so they are counted.
+    let marks = |all: &str, taken: &[Option<Item>; 3]| {
+        let inside: usize =
+            taken.iter().flatten().flat_map(strings).map(|text| text.matches('#').count()).sum();
+        all.matches('#').count().saturating_sub(inside)
+    };
+    if marks(&before, &had) > marks(&after, &has) {
+        steps.push(Step::Comment);
+    }
+    (rest(&old) == rest(&new)).then_some(steps)
+}
+
+/// Every string in a value.
+fn strings(item: &Item) -> Vec<String> {
+    fn collect(value: &toml_edit::Value, found: &mut Vec<String>) {
+        match value {
+            toml_edit::Value::String(s) => found.push(s.value().clone()),
+            toml_edit::Value::Array(a) => a.iter().for_each(|v| collect(v, found)),
+            toml_edit::Value::InlineTable(t) => t.iter().for_each(|(_, v)| collect(v, found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    if let Some(value) = item.as_value() {
+        collect(value, &mut found);
+    }
+    found
+}
+
+/// Every value of a document with its place, without the layout.
+fn rest(doc: &DocumentMut) -> Vec<(String, String)> {
+    fn walk(at: &str, item: &Item, found: &mut Vec<(String, String)>) {
+        if let Some(table) = item.as_table_like() {
+            for (key, item) in table.iter() {
+                walk(&format!("{at}/{key}"), item, found);
+            }
+        } else if let Some(tables) = item.as_array_of_tables() {
+            for (i, table) in tables.iter().enumerate() {
+                walk(&format!("{at}/{i}"), &Item::Table(table.clone()), found);
+            }
+        } else if let Some(value) = item.as_value() {
+            let mut value = value.clone();
+            value.decor_mut().clear();
+            found.push((at.to_owned(), value.to_string()));
+        }
+    }
+    let mut found = Vec::new();
+    walk("", doc.as_item(), &mut found);
+    found.sort();
+    found
+}
+
+fn text_steps(before: &str, after: &str) -> Option<Vec<Step>> {
+    if edit_text(before, &edit_instructions).ok()? != after {
+        return None;
+    }
+    let replace = before.contains(BLOCK_START);
+    let mut steps = vec![Step::Instructions { text: BLOCK.to_owned(), replace }];
+    let end = &before[before.trim_end().len()..];
+    if !replace && !matches!(end, "" | "\n" | "\r\n") {
+        steps.push(Step::End);
+    }
+    Some(steps)
 }
 
 /// The changed lines only, because these files can hold tokens. When a changed

@@ -4,7 +4,7 @@
 
 use std::env::consts::EXE_SUFFIX;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{fs, io};
 
 const PROGRAMS: [&str; 2] = ["tandra", "tandra-mcp"];
@@ -22,6 +22,7 @@ pub fn source() -> Option<PathBuf> {
 /// Brings the programs in `bin` to the version of the installer.
 pub fn sync(source: &Path, bin: &Path) -> io::Result<()> {
     fs::create_dir_all(bin)?;
+    let _lock = lock(&bin.join("sync.lock"))?;
     for entry in fs::read_dir(bin)?.flatten() {
         if PROGRAMS.iter().any(|name| is_old(&entry.file_name().to_string_lossy(), name)) {
             // One that still runs cannot be deleted on Windows. The next start tries again.
@@ -35,7 +36,8 @@ pub fn sync(source: &Path, bin: &Path) -> io::Result<()> {
         if fs::read(&file).is_ok_and(|current| current == new) {
             continue;
         }
-        let fresh = bin.join(format!("{name}.new"));
+        // An older version has no lock, so the name is of this process alone.
+        let fresh = bin.join(format!("{name}.new-{}", std::process::id()));
         fs::write(&fresh, new)?;
         #[cfg(unix)]
         {
@@ -48,7 +50,33 @@ pub fn sync(source: &Path, bin: &Path) -> io::Result<()> {
 }
 
 fn is_old(file: &str, name: &str) -> bool {
-    file.strip_prefix(name).is_some_and(|rest| rest.starts_with(".old-"))
+    file.strip_prefix(name)
+        .is_some_and(|rest| rest.starts_with(".old-") || rest.starts_with(".new"))
+}
+
+/// Two windows can start at once, and only one may change the programs. The
+/// system opens the lock if its window ends in the middle of it.
+fn lock(path: &Path) -> io::Result<Option<fs::File>> {
+    const PATIENCE: Duration = Duration::from_secs(10);
+    let file =
+        fs::File::options().read(true).write(true).create(true).truncate(false).open(path)?;
+    let end = Instant::now() + PATIENCE;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            // Some network folders have no locks.
+            Err(fs::TryLockError::Error(_)) => return Ok(None),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "another window is still updating them",
+                ));
+            }
+        }
+    }
 }
 
 /// Windows locks a program for a moment while it starts.
@@ -101,6 +129,7 @@ mod tests {
         let mut names: Vec<_> = fs::read_dir(dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != "sync.lock")
             .collect();
         names.sort();
         names
@@ -167,8 +196,27 @@ mod tests {
     fn removes_leftovers() {
         let source = installed("1");
         let bin = tempfile::tempdir().unwrap();
-        fs::write(bin.path().join("tandra-mcp.old-1"), "old").unwrap();
+        for name in ["tandra-mcp.old-1", "tandra.new", "tandra-mcp.new-12"] {
+            fs::write(bin.path().join(name), "old").unwrap();
+        }
         sync(source.path(), bin.path()).unwrap();
+        assert_eq!(names(bin.path()).len(), 2);
+    }
+
+    #[test]
+    fn two_windows_can_start_at_once() {
+        let bin = tempfile::tempdir().unwrap();
+        let sources = [installed("1"), installed("2")];
+        std::thread::scope(|scope| {
+            let (sources, bin) = (&sources, bin.path());
+            for first in 0..4 {
+                scope.spawn(move || {
+                    for n in 0..15 {
+                        sync(sources[(first + n) % 2].path(), bin).unwrap();
+                    }
+                });
+            }
+        });
         assert_eq!(names(bin.path()).len(), 2);
     }
 

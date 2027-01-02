@@ -149,3 +149,32 @@ fn a_shell_is_busy_only_while_it_runs_something() {
     screen.wait_for_exit();
     assert!(!terminals.is_busy(screen.id));
 }
+
+/// What the program has started must not go on in the background.
+#[test]
+fn closing_also_ends_what_the_program_has_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let terminals = Terminals::default();
+    let mut screen = Screen::open(&terminals, dir.path());
+    screen.type_line("echo rea''dy");
+    screen.wait_for("ready");
+    // It writes into the file as long as it lives.
+    screen.type_line(if cfg!(windows) {
+        "cmd /c \"for /l %i in (0,0,1) do @(echo x>>alive.txt & ping -n 2 127.0.0.1 >nul)\""
+    } else {
+        "sh -c 'while true; do echo x >> alive.txt; sleep 1; done'"
+    });
+    let file = dir.path().join("alive.txt");
+    let size = || std::fs::metadata(&file).map_or(0, |about| about.len());
+    let end = Instant::now() + Duration::from_secs(20);
+    while size() == 0 {
+        assert!(Instant::now() < end, "it has not started");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    terminals.close(screen.id);
+    screen.wait_for_exit();
+    std::thread::sleep(Duration::from_secs(1));
+    let before = size();
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(size(), before, "it still runs");
+}

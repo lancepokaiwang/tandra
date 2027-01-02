@@ -184,6 +184,14 @@ fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
+/// Looks for damage in a database without changing anything.
+pub fn check_database(file: &Path) -> Result<()> {
+    let conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    let found: String = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+    if found == "ok" { Ok(()) } else { Err(Error::Invalid(found)) }
+}
+
 /// The database of a version that kept it in AppData, if there is one.
 fn old_database() -> Option<PathBuf> {
     if !cfg!(windows) {

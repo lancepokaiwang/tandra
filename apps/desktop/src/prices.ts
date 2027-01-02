@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { readText, write } from './keeping'
 import type { Spent } from './api'
 
 /** US dollars for a million tokens. */
@@ -120,7 +121,7 @@ const valid = (price: unknown): price is Partial<Price> =>
 
 function read(): Prices {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(KEY) ?? '{}')
+    const saved: unknown = JSON.parse(readText(KEY) ?? '{}')
     return Object.fromEntries(Object.entries(saved ?? {}).filter(([, price]) => valid(price)))
   } catch {
     // Broken prices are the same as none.
@@ -135,7 +136,7 @@ export function useOwnPrices(): [Prices, (model: string, price: Partial<Price> |
     const { [model]: _, ...rest } = own
     const next = price ? { ...rest, [model]: price } : rest
     setOwn(next)
-    localStorage.setItem(KEY, JSON.stringify(next))
+    write(KEY, next)
   }
   return [own, change]
 }

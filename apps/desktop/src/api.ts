@@ -222,6 +222,30 @@ export const listTasks = (projectId: number) => invoke<Task[]>('project_tasks', 
 export const listConversations = (projectId: number) =>
   invoke<Conversations[]>('project_conversations', { projectId })
 
+/** The words, and what stands around them. */
+export type Excerpt = { before: string; hit: string; after: string }
+export type Found = {
+  /** The newest first. */
+  hits: { conversation: Conversation; excerpts: Excerpt[] }[]
+  /** Whether there can be others. */
+  more: boolean
+  /** How many files could not be read. */
+  failed: number
+}
+
+let lastRun = 0
+/** A higher number ends all before it. It also has to be higher than those before a reload. */
+const nextRun = () => (lastRun = Math.max(lastRun + 1, Date.now()))
+
+/** Looks for what was said. The result is null if it was stopped. */
+export function searchConversations(projectId: number, words: string, onStep: (step: [done: number, all: number]) => void) {
+  const run = nextRun()
+  const channel = new Channel<[number, number]>(onStep)
+  return { run, result: invoke<Found | null>('search_conversations', { projectId, words, run, onStep: channel }) }
+}
+/** Ends the search with this number, and older ones. */
+export const stopSearch = (run: number) => invoke<void>('stop_search', { run })
+
 /** Asks the tool itself to delete it, or moves its files to the recycle bin. */
 export const deleteConversation = (projectId: number, { tool, id }: Conversation) =>
   invoke<void>('delete_conversation', { projectId, tool, id })
@@ -918,6 +942,24 @@ export const readSetup = (projectId: number | null, language: string) => invoke<
 /** Fails if other changes would be needed now than those that were shown. */
 export const applySetup = (projectId: number | null, digest: string, language: string) =>
   invoke<void>('setup_apply', { projectId, digest, language })
+
+/** What works together on this computer. Folders of the user are not named. */
+export type Diagnosis = {
+  parts: { name: 'programs' | 'tandra.db' | 'tokens.db'; state: 'good' | 'none' | 'bad'; detail: string | null }[]
+  tools: {
+    tool: Subscription
+    installed: boolean
+    path: string | null
+    version: string | null
+    /** Which `tandra-mcp` the settings of the tool name. */
+    server: 'ours' | 'same' | 'other' | 'gone' | 'none' | 'unknown'
+    server_path: string | null
+  }[]
+  /** Variables that move the settings of a tool. */
+  moved: string[]
+  report: string
+}
+export const diagnose = () => invoke<Diagnosis>('diagnose_toolchain')
 
 export const readTokens = () => invoke<Tokens>('tokens')
 

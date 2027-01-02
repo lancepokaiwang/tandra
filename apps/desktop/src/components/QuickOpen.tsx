@@ -26,31 +26,10 @@ const MOST_BUSY = 5
 type Chat = { project: number; conversation: Conversation }
 type Item = { key: string; group?: string; icon: IconName; label: string; where?: string; at: number; run: () => void }
 
-/** On a Mac, Ctrl+K belongs to the text field. */
-const isMac = /Mac/.test(navigator.platform)
-export const QUICK_KEYS = isMac ? '⌘K' : 'Ctrl+K'
-
-/** Calls `open` for Ctrl+K and `help` for F1, except where a program or a dialog needs the keys. */
-export function useQuickKeys(open: () => void, help: () => void) {
-  const latest = useRef({ open, help })
-  latest.current = { open, help }
-  useEffect(() => {
-    const press = (e: KeyboardEvent) => {
-      const wanted = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
-      const asksHelp = e.key === 'F1' && !e.ctrlKey && !e.metaKey
-      const asksQuick = e.key.toLowerCase() === 'k' && wanted
-      if (!(asksHelp || asksQuick) || e.shiftKey || e.altKey || e.defaultPrevented) return
-      if ((e.target as Element).closest?.('.screen') || document.querySelector('dialog[open]')) return
-      // An open menu has the keys.
-      if (asksHelp && document.querySelector('[role=menu]')) return
-      e.preventDefault()
-      if (asksHelp) latest.current.help()
-      else latest.current.open()
-    }
-    window.addEventListener('keydown', press)
-    return () => window.removeEventListener('keydown', press)
-  }, [])
-}
+/** The conversations of each project, and when they were read. */
+export type RecentChats = Map<number, { at: number; conversations: Conversation[] }>
+/** They are not read again for so long, because that reads the records of three tools. */
+const KNOWN_MS = 15_000
 
 const keyOf = ({ tool, id }: Conversation) => `conversation ${tool} ${id}`
 
@@ -73,6 +52,8 @@ export function QuickOpen(props: {
   onSettings: () => void
   onHelp: (part: string) => void
   language: Language
+  /** What was read for the last search, which this one also fills. */
+  recent: RecentChats
   onClose: () => void
 }) {
   const t = useTexts()
@@ -103,9 +84,14 @@ export function QuickOpen(props: {
     const readNext = async () => {
       for (let one = waiting.shift(); one && !gone; one = waiting.shift()) {
         const { id } = one
-        const tools = await listConversations(id).catch(() => [])
+        const known = props.recent.get(id)
+        const fresh = known && Date.now() - known.at < KNOWN_MS ? known.conversations : undefined
+        const tools = fresh ? undefined : await listConversations(id).catch(() => undefined)
+        // One that could not be read is asked for again the next time.
+        if (tools) props.recent.set(id, { at: Date.now(), conversations: tools.flatMap((tool) => tool.conversations) })
         if (gone) return
-        setRead((all) => [...all, ...tools.flatMap((tool) => tool.conversations).map((conversation) => ({ project: id, conversation }))])
+        const conversations = fresh ?? (tools && props.recent.get(id)?.conversations) ?? []
+        setRead((all) => [...all, ...conversations.map((conversation) => ({ project: id, conversation }))])
         setUnread((count) => count - 1)
       }
     }

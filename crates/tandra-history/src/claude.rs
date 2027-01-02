@@ -120,7 +120,7 @@ pub fn transcript(home: &Path, project: &Project, cache: &Cache, id: &str) -> Ve
 
 type Found = Vec<(PathBuf, Conversation)>;
 
-fn transcripts(home: &Path, project: &Project, cache: &Cache) -> Result<Found, String> {
+pub fn transcripts(home: &Path, project: &Project, cache: &Cache) -> Result<Found, String> {
     let folders = match fs::read_dir(home.join("projects")) {
         Ok(folders) => folders,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -267,7 +267,7 @@ fn question(entry: &Value) -> Option<String> {
 
 /// Claude Code's own tags have names like `command-name` or `ide_selection`,
 /// unlike a question that starts with `<div>`.
-fn is_wrapped(text: &str) -> bool {
+pub fn is_wrapped(text: &str) -> bool {
     let Some(tag) = text.trim_start().strip_prefix('<') else { return false };
     let name: String =
         tag.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect();

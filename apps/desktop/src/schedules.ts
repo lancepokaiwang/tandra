@@ -1,4 +1,5 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { readText, write } from './keeping'
 import type { Plan, Subscription } from './api'
 
 export type Rule =
@@ -135,7 +136,7 @@ export function due(
 
 function read(): Schedule[] {
   try {
-    const all: unknown = JSON.parse(localStorage.getItem(KEY) ?? '[]')
+    const all: unknown = JSON.parse(readText(KEY) ?? '[]')
     return Array.isArray(all) ? (all as Schedule[]) : []
   } catch {
     return []
@@ -170,13 +171,16 @@ type Runs = {
   onRun: (schedule: Schedule) => void
   /** Called once for each time that cannot start. */
   onBlocked: (schedule: Schedule) => void
+  /** There was no room to write down that it runs now, so it does not. */
+  onUnwritten: (schedule: Schedule) => void
 }
 
 export function useSchedules(ready: boolean, runs: Runs): Schedules {
   const [all, setAll] = useState(() => afterStart(read()))
   const change = (next: Schedule[]) => {
-    localStorage.setItem(KEY, JSON.stringify(next))
+    const written = write(KEY, next)
     setAll(next)
+    return written
   }
   const latest = useRef(runs)
   latest.current = runs
@@ -196,13 +200,23 @@ export function useSchedules(ready: boolean, runs: Runs): Schedules {
       }
       if (all === before) return
       // Written down first: it must not run twice, whatever happens next.
-      change(all)
-      for (const one of run) latest.current.onRun(one)
+      if (change(all)) {
+        for (const one of run) latest.current.onRun(one)
+        return
+      }
+      const missed = (one: Schedule) => run.find(({ id }) => id === one.id)
+      change(all.map((one) => (missed(one) ? { ...one, last: missed(one)!.last, missed: missed(one)!.next } : one)))
+      for (const one of run) latest.current.onUnwritten(one)
     }
     look()
     const timer = setInterval(look, LOOK_MS)
     return () => clearInterval(timer)
   }, [ready])
+  // The same object until something changes, because every chat reads it.
+  return useMemo(() => actions(all, change), [all])
+}
+
+function actions(all: Schedule[], change: (next: Schedule[]) => unknown): Schedules {
   const miss = (id: string) =>
     change(read().map((one) => (one.id === id ? { ...one, missed: one.last ?? one.missed } : one)))
   return {

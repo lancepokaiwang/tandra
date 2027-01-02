@@ -17,7 +17,8 @@ pub(crate) fn leave(mut set: impl FnMut(&str, Option<&str>)) {
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn leave(_set: impl FnMut(&str, Option<&str>)) {}
 
-pub(crate) fn leave_std(command: &mut std::process::Command) {
+/// For a program that is not a part of Tandra.
+pub fn leave_std(command: &mut std::process::Command) {
     leave(|name, value| {
         match value {
             Some(value) => command.env(name, value),

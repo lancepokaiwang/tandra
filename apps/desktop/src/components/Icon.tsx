@@ -42,6 +42,7 @@ const PATHS = {
   clear: 'M4 7h16M10 11v5M14 11v5M6 7l1 13h10l1-13M9 7V4h6v3',
   settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5zM9 14.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5z',
   check: 'M5 13l4 4L19 7',
+  alert: 'M12 4l9 16H3zM12 10v4M12 17v.1',
   task: 'M4 6l1.500 1.500L8 5M4 13l1.500 1.500L8 12M4 20l1.500 1.500L8 19M12 6h8M12 13h8M12 20h8',
   panel: 'M4 5h16v14H4zM9.500 5v14',
   // The list of a project. Not like `panel`, which is for the whole window.

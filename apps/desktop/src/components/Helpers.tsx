@@ -67,7 +67,7 @@ export function Activity(props: {
   )
   return (
     <div className={`under-way ${asks ? 'asks' : ''}`}>
-      <p role="status">
+      <p>
         {(chat.busy || asks || now.length > 0) && (
           <>
             {asks ? <span className="dot" /> : chat.resting ? <Icon name="clock" size={13} /> : <span className="spinner" />}

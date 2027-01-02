@@ -100,6 +100,8 @@ pub struct ContextNote {
     /// `None` if there was no room. The search gives it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
+    /// Who saved it last: `user` or the name of an agent.
+    pub from: &'static str,
     /// Only with the content, because a note can be replaced only by who has read it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
@@ -130,6 +132,20 @@ pub struct Match {
     /// Only to the second if the text is cut. So it never is the `updated_at`
     /// that replaces a task or a note, which only who has read it all may do.
     pub at: String,
+}
+
+impl Match {
+    /// What a search for only this record asks for, except for a task.
+    pub fn name(&self) -> String {
+        let kind = match self.kind {
+            RecordKind::Task => return format!("#{}", self.id),
+            RecordKind::Handoff => "handoff",
+            RecordKind::Progress => "progress",
+            RecordKind::Decision => "decision",
+            RecordKind::Note => "note",
+        };
+        format!("{kind}:{}", self.id)
+    }
 }
 
 impl Store {
@@ -196,11 +212,12 @@ impl Store {
 
     pub(crate) fn context_notes(&self, project_id: i64) -> Result<Vec<ContextNote>> {
         let mut room = CONTEXT_NOTES;
-        let fit = |Note { id, title, content, updated_at, .. }: Note| {
+        let fit = |Note { id, title, content, from, updated_at }: Note| {
             let left = room.checked_sub(content.chars().count());
             room = left.unwrap_or(room);
             let updated_at = left.map(|_| updated_at);
-            ContextNote { id, title, content: left.map(|_| content), updated_at }
+            let from = from.map_or("user", Agent::as_str);
+            ContextNote { id, title, content: left.map(|_| content), from, updated_at }
         };
         Ok(self.notes(project_id)?.into_iter().map(fit).collect())
     }
@@ -347,7 +364,7 @@ impl Store {
             let size = one.text.chars().count();
             if one.kind == RecordKind::Note && size <= room {
                 room -= size;
-            } else if let Some(part) = excerpt(&one.text, &words) {
+            } else if let Some(part) = excerpt(&one.text, &words, EXCERPT) {
                 // Not before they are sorted, which needs all of the time.
                 one.at = to_the_second(&one.at);
                 one.text = part;
@@ -394,10 +411,11 @@ fn to_the_second(at: &str) -> String {
     at.split_once('.').map_or_else(|| at.to_owned(), |(seconds, _)| format!("{seconds}Z"))
 }
 
-/// The part of a long text around the first match, or `None` if it is short.
-fn excerpt(text: &str, words: &[String]) -> Option<String> {
+/// `size` characters of a longer text around the first match, or `None` if it
+/// is short. The words are in lower case.
+pub fn excerpt(text: &str, words: &[String], size: usize) -> Option<String> {
     let chars: Vec<char> = text.trim().chars().collect();
-    if chars.len() <= EXCERPT {
+    if chars.len() <= size {
         return None;
     }
     // Letter by letter, because the lower case of a text can be longer.
@@ -410,8 +428,8 @@ fn excerpt(text: &str, words: &[String]) -> Option<String> {
         })
         .min()
         .unwrap_or(0);
-    let start = at.saturating_sub(EXCERPT / 4).min(chars.len() - EXCERPT);
-    let end = start + EXCERPT;
+    let start = at.saturating_sub(size / 4).min(chars.len() - size);
+    let end = start + size;
     let part: String = chars[start..end].iter().collect();
     let (before, after) =
         (if start > 0 { "…" } else { "" }, if end < chars.len() { "…" } else { "" });

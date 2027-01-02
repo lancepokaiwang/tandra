@@ -3,7 +3,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
-use tandra_cli::setup::{Change, apply, plan_setup, preview, reformats};
+use tandra_cli::setup::{
+    Change, Outcome, SetupError, apply, apply_each, plan_setup, preview, reformats, steps,
+};
 use tempfile::TempDir;
 
 struct Env {
@@ -497,6 +499,7 @@ fn the_window_gets_the_plan_as_json_and_writes_only_what_it_has_shown() {
     assert_eq!(first["changes"][0]["is_new"], true);
     assert!(first["changes"][0]["preview"].as_str().unwrap().contains("tandra-mcp"));
     assert_eq!(first["connected"]["claude"], false);
+    assert_eq!(first["servers"]["claude"], serde_json::Value::Null);
     assert!(!e.claude().exists());
 
     write(&e.claude(), r#"{"a": 1}"#);
@@ -511,6 +514,10 @@ fn the_window_gets_the_plan_as_json_and_writes_only_what_it_has_shown() {
     assert_eq!(last["changes"], serde_json::json!([]));
     let all = serde_json::json!({ "claude": true, "codex": true, "antigravity": true });
     assert_eq!(last["connected"], all);
+    assert!(last["server"].as_str().unwrap().contains("tandra-mcp"));
+    for agent in ["claude", "codex", "antigravity"] {
+        assert_eq!(last["servers"][agent], last["server"], "{agent}");
+    }
 }
 
 #[test]
@@ -622,4 +629,149 @@ fn setup_does_not_call_the_settings_instructions() {
     let out = String::from_utf8(out.stdout).unwrap();
     let lines: Vec<_> = out.lines().filter(|l| l.starts_with("Instructions go to:")).collect();
     assert!(!lines.is_empty() && lines.iter().all(|l| l.ends_with(".md")), "{out}");
+}
+
+/// What was in the files must not be on a shared screen.
+#[test]
+fn the_command_shows_what_changes_but_no_old_text() {
+    let e = Env::new();
+    write(
+        &e.claude(),
+        r#"{"mcpServers":{"tandra":{"command":"old-DEMO1","env":{"K":"DEMO2"},"args":["--key","DEMO3"]}}}"#,
+    );
+    write(
+        &e.codex(),
+        "[mcp_servers.tandra]\ncommand = \"old-DEMO4\" # DEMO5\n\
+         args = [\"--label\", \"DEMO6\"]\nenv = { K = \"\"\"a\nDEMO7\"\"\" }\n",
+    );
+    write(&e.antigravity(), r#"{"mcpServers":{}}"#);
+    fs::write(
+        e.project.path().join("AGENTS.md"),
+        "<!-- tandra:start -->\nDEMO8\n<!-- tandra:end -->\n",
+    )
+    .unwrap();
+    fs::write(e.project.path().join("CLAUDE.md"), "first\nDEMO9   \n\n\n").unwrap();
+    for lang in ["en", "zh-TW"] {
+        let o = run_setup_in(&e, e.project.path(), None, lang, "n\n");
+        assert!(o.status.success());
+        let out = String::from_utf8(o.stdout).unwrap();
+        let all = format!("{out}{}", String::from_utf8(o.stderr).unwrap());
+        assert!(!all.contains("DEMO") && !all.contains("--label"), "{all}");
+        for shown in ["tandra-mcp", "mcp__tandra__*", "default_tools_approval_mode", "add_handoff"]
+        {
+            assert!(out.contains(shown), "{shown}: {out}");
+        }
+        if lang == "en" {
+            for shown in [
+                "the old one is hidden",
+                "Removes the 2 old arguments",
+                "Removes a comment",
+                "Replaces the instructions of Tandra",
+                "Adds the instructions of Tandra at the end",
+                "Removes the spaces and empty lines at the end",
+            ] {
+                assert!(out.contains(shown), "{shown}: {out}");
+            }
+        }
+    }
+}
+
+#[test]
+fn what_is_set_by_the_user_is_not_shown_as_a_change() {
+    let e = Env::new();
+    write(
+        &e.codex(),
+        "[mcp_servers.tandra]\nargs = []\ndefault_tools_approval_mode = \"prompt\"\n",
+    );
+    let out = String::from_utf8(run_setup(&e, "n\n").stdout).unwrap();
+    assert!(!out.contains("default_tools_approval_mode"), "{out}");
+    assert!(!out.contains("arguments") && !out.contains("is hidden"), "{out}");
+}
+
+/// Nothing is written that the summary does not tell.
+#[test]
+fn an_unknown_change_is_not_described() {
+    let change = |name: &str, before: &str, after: &str| Change {
+        path: PathBuf::from(name),
+        before: Some(before.into()),
+        after: after.into(),
+    };
+    for c in [
+        change("a.json", r#"{"a":1}"#, r#"{"a":2}"#),
+        change("a.toml", "a = 1\n", "a = 2\n"),
+        change("a.toml", "", "[mcp_servers.tandra]\ncommand = \"c\"\nmore = 1\n"),
+        change("a.md", "a", "b"),
+    ] {
+        assert!(steps(&c).is_err(), "{c:?}");
+    }
+    let e = Env::new();
+    // Another file than this one names the servers, so the entry stays.
+    write(&claude_rules(&e), r#"{"mcpServers":{"tandra":{"command":"x"}}}"#);
+    for c in e.plan() {
+        assert!(!steps(&c).unwrap().is_empty(), "{c:?}");
+    }
+}
+
+#[test]
+fn a_failure_names_the_backup_of_each_file() {
+    let e = Env::new();
+    let file = |name: &str| e.home.path().join(name);
+    fs::write(file("old"), "1").unwrap();
+    fs::write(file("old.tandra-bak"), "0").unwrap();
+    let change = |path: PathBuf, before: Option<&str>| Change {
+        path,
+        before: before.map(Into::into),
+        after: "2".into(),
+    };
+    // A folder must be where a file is, so writing fails.
+    let changes = [
+        change(file("old"), Some("1")),
+        change(file("new"), None),
+        change(file("old").join("x"), None),
+        change(file("later"), None),
+    ];
+    let (outcomes, result) = apply_each(&changes);
+    assert!(matches!(result, Err(SetupError::Partial { .. })));
+    assert_eq!(
+        outcomes,
+        [
+            Outcome::Written { backup: Some(file("old.tandra-bak.2")) },
+            Outcome::Written { backup: None },
+            Outcome::NotCreated { left: false },
+            Outcome::NotTried,
+        ]
+    );
+    assert!(!file("later").exists());
+}
+
+#[test]
+fn nothing_was_tried_if_a_file_changed_after_the_preview() {
+    let e = Env::new();
+    let path = e.home.path().join("a");
+    fs::write(&path, "1").unwrap();
+    let change = Change { path, before: Some("0".into()), after: "2".into() };
+    let (outcomes, result) = apply_each(&[change]);
+    assert_eq!(outcomes, [Outcome::NotTried]);
+    assert!(matches!(result, Err(SetupError::ChangedSincePreview { .. })));
+}
+
+/// The command itself, with a file that can be read but not replaced.
+#[cfg(windows)]
+#[test]
+fn the_command_lists_the_backups_when_it_fails() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let e = Env::new();
+    write(&e.claude(), "{}");
+    write(&e.codex(), "");
+    // Others may read it, but neither write nor delete it.
+    let _open = fs::OpenOptions::new().read(true).share_mode(1).open(e.codex()).unwrap();
+    let o = run_setup(&e, "y\n");
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8(o.stderr).unwrap();
+    let bak = |path: PathBuf| format!("{}.tandra-bak", path.display());
+    for shown in [bak(e.claude()), bak(e.codex()), e.antigravity().display().to_string()] {
+        assert!(err.contains(&shown), "{shown}: {err}");
+    }
+    assert!(err.contains("Not tried") && err.contains("Compare"), "{err}");
+    assert!(!e.antigravity().exists());
 }

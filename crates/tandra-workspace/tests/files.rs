@@ -232,3 +232,107 @@ fn finds_the_files_that_an_agent_means() {
     assert!(find("win.ini", &[share], &[share.trim_end_matches("win.ini")]).is_empty());
     assert!(find("report.html", &[r"\\server\share\report.html"], &[]).is_empty());
 }
+
+#[test]
+fn saving_leaves_nothing_else_in_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.txt");
+    fs::write(&file, "one").unwrap();
+    // It has the old text until the new one is complete.
+    let mut reader = fs::File::open(&file).unwrap();
+    write_file(dir.path(), "a.txt", "two", "one").unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "two");
+    assert_eq!(std::io::read_to_string(&mut reader).unwrap(), "one");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_file_that_must_not_be_changed_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.txt");
+    fs::write(&file, "one").unwrap();
+    let mut rights = fs::metadata(&file).unwrap().permissions();
+    rights.set_readonly(true);
+    fs::set_permissions(&file, rights.clone()).unwrap();
+    assert!(write_file(dir.path(), "a.txt", "two", "one").is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "one");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    #[allow(clippy::permissions_set_readonly_false, reason = "the file is deleted at once")]
+    rights.set_readonly(false);
+    fs::set_permissions(&file, rights).unwrap();
+}
+
+/// Some programs keep a file open so that it cannot be replaced, only written.
+#[cfg(windows)]
+#[test]
+fn a_file_that_cannot_be_replaced_is_still_saved() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARE_READ_AND_WRITE: u32 = 3;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.txt");
+    fs::write(&file, "one").unwrap();
+    let held = fs::File::options().read(true).share_mode(SHARE_READ_AND_WRITE).open(&file);
+    write_file(dir.path(), "a.txt", "two", "one").unwrap();
+    drop(held);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "two");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+/// While the window waits for its turn, an agent can write the file.
+#[cfg(windows)]
+#[test]
+fn a_change_during_the_saving_is_not_lost() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARE_READ_AND_WRITE: u32 = 3;
+    // The program that holds the file can let it go in between.
+    for lets_go in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        fs::write(&file, "one").unwrap();
+        let held = fs::File::options().read(true).share_mode(SHARE_READ_AND_WRITE).open(&file);
+        let mut held = Some(held.unwrap());
+        let saved = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                fs::write(&file, "agent").unwrap();
+                if lets_go {
+                    held.take();
+                }
+            });
+            write_file(dir.path(), "a.txt", "two", "one")
+        });
+        assert!(matches!(saved, Err(Error::Changed)), "{lets_go} {saved:?}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "agent");
+        drop(held);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn a_file_with_two_names_keeps_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let (file, same) = (dir.path().join("a.txt"), dir.path().join("same.txt"));
+    fs::write(&file, "one").unwrap();
+    fs::hard_link(&file, &same).unwrap();
+    write_file(dir.path(), "a.txt", "two", "one").unwrap();
+    assert_eq!(fs::read_to_string(&same).unwrap(), "two");
+}
+
+#[cfg(unix)]
+#[test]
+fn saving_keeps_the_rights_and_the_links() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.sh");
+    fs::write(&file, "one").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o750)).unwrap();
+    fs::hard_link(&file, dir.path().join("same.sh")).unwrap();
+    std::os::unix::fs::symlink(&file, dir.path().join("link.sh")).unwrap();
+    write_file(dir.path(), "link.sh", "two", "one").unwrap();
+    assert!(fs::symlink_metadata(dir.path().join("link.sh")).unwrap().is_symlink());
+    assert_eq!(fs::read_to_string(dir.path().join("same.sh")).unwrap(), "two");
+    fs::remove_file(dir.path().join("same.sh")).unwrap();
+    write_file(dir.path(), "a.sh", "three", "two").unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "three");
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o750);
+}

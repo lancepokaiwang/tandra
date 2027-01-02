@@ -7,6 +7,7 @@ mod antigravity;
 mod claude;
 mod codex;
 mod paths;
+mod search;
 mod sessions;
 mod tokens;
 
@@ -15,6 +16,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 pub use claude::Subagent;
+pub use search::{Excerpt, Found, Hit};
 pub use sessions::{Running, Session, State, Watch};
 pub use tokens::{Ledger, Spent, Tokens};
 
@@ -120,6 +122,26 @@ impl History {
         }?;
         all.sort_by_key(|c| std::cmp::Reverse(c.at));
         Ok(all)
+    }
+
+    /// Looks for `words` in what was said in the conversations of `project` with
+    /// Claude Code, and with Codex as far as they are not archived. `step` hears
+    /// how many are done, of how many. `None` once `go_on` says no.
+    pub fn search(
+        &self,
+        project: &Path,
+        words: &str,
+        go_on: &(dyn Fn() -> bool + Sync),
+        step: &(dyn Fn(usize, usize) + Sync),
+    ) -> Option<Found> {
+        // The list of the conversations says if one of the tools failed.
+        let place = paths::Project::new(project);
+        let claude = claude::transcripts(&self.homes.claude, &place, &self.claude);
+        let codex = codex::list(&self.homes.codex, &place).unwrap_or_default();
+        let mut all = claude.unwrap_or_default();
+        all.extend(search::codex_files(&self.homes.codex, codex));
+        all.sort_by_key(|(_, c)| std::cmp::Reverse(c.at));
+        search::search(all, words, go_on, step)
     }
 }
 
