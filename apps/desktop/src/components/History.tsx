@@ -2,13 +2,17 @@ import type { ReactNode } from 'react'
 import { type Checkpoint, listDecisions, readTaskHistory, type Task } from '../api'
 import { useLoaded } from '../hooks'
 import { describeError, timeAgo, useTexts } from '../i18n'
+import { pathInProject } from '../markdown'
 import { dispatchLabel } from './Dispatch'
 import { Icon, type IconName } from './Icon'
 
 /** They change seldom, so they are not read at every refresh. */
 const EVERY = 5
 
-export function ProgressParts({ progress }: { progress: Checkpoint }) {
+/** Opens a file of the project, if its folder is there. */
+export type OpenFile = { root: string; open: ((path: string) => void) | undefined }
+
+export function ProgressParts({ progress, files }: { progress: Checkpoint; files: OpenFile }) {
   const t = useTexts()
   return (
     <dl>
@@ -23,11 +27,20 @@ export function ProgressParts({ progress }: { progress: Checkpoint }) {
       {progress.files.length > 0 && (
         <>
           <dt>{t.changedFiles}</dt>
-          {progress.files.map((file) => (
-            <dd key={file} className="path">
-              {file}
-            </dd>
-          ))}
+          {progress.files.map((file) => {
+            const path = files.open && pathInProject(files.root, file)
+            return (
+              <dd key={file} className="path">
+                {path ? (
+                  <button className="ghost" title={file} onClick={() => files.open!(path)}>
+                    {file}
+                  </button>
+                ) : (
+                  file
+                )}
+              </dd>
+            )
+          })}
         </>
       )}
     </dl>
@@ -35,7 +48,7 @@ export function ProgressParts({ progress }: { progress: Checkpoint }) {
 }
 
 /** What has happened to a task: each change, handoff and dispatch, newest first. */
-export function TaskTimeline({ task, refresh }: { task: Task; refresh: number }) {
+export function TaskTimeline({ task, refresh, files }: { task: Task; refresh: number; files: OpenFile }) {
   const t = useTexts()
   const { value, error } = useLoaded(`${task.project_id} ${task.id}`, Math.floor(refresh / EVERY), () =>
     readTaskHistory(task.project_id, task.id),
@@ -78,7 +91,7 @@ export function TaskTimeline({ task, refresh }: { task: Task; refresh: number })
       what: (
         <details>
           <summary>{t.savedProgress(t.agents[one.from])}</summary>
-          <ProgressParts progress={one} />
+          <ProgressParts progress={one} files={files} />
         </details>
       ),
     })),

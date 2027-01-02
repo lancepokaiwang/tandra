@@ -543,10 +543,7 @@ pub(crate) fn patch_task(
                 old.paused_by_user = false;
             }
             Some(Status::InProgress) => {
-                return Err(Error::Invalid(format!(
-                    "task {task_id} is paused: {reason}. If the user wants it to go on, \
-                     call resume_task first"
-                )));
+                return Err(Error::Paused { id: task_id, reason: reason.clone() });
             }
             _ => {}
         }

@@ -570,6 +570,7 @@ const en = {
     closed: 'The chat was closed.',
     done_before_start: 'The task was done before it could start.',
     no_folder: 'The folder of the project was not found.',
+    not_installed: 'The program of this AI was not found on this computer. Install it first.',
   },
   handedTo: (agent: string) => `The task was handed to ${agent}.`,
   dispatchActs: {
@@ -644,6 +645,9 @@ const en = {
   scheduleNotSent: (title: string, reason: string) => `The scheduled message "${title}" was not sent. ${reason}`.trim(),
   openItsChat: (title: string) => `Open "${title}"`,
   scheduleInTerminal: (title: string) => `The scheduled message "${title}" was skipped, because its conversation runs in a terminal.`,
+  scheduleStillRuns: (title: string) =>
+    `The schedule "${title}" was skipped, because its last chat still works, or waits for your permission or choice.`,
+  scheduleNotStarted: (title: string, reason: string) => `The schedule "${title}" did not start. ${reason}`.trim(),
   schedules: 'Schedules',
   scheduleMissed: 'A schedule did not run',
   schedulesHint: 'Tandra starts a new chat at these times, or goes on with the one that a schedule belongs to, as long as it is open. A time that has passed for more than 10 minutes is skipped.',
@@ -965,6 +969,9 @@ const en = {
   chatWith: (tool: string) => `Chat with ${tool}`,
   chatStart: (tool: string) => `Tell ${tool} what to do in this project.`,
   chatOpening: (tool: string) => `Opening ${tool}…`,
+  slowStart: (tool: string) =>
+    `Still waiting for ${tool} to start. It may be loading tools or waiting for you to sign in. Nothing was stopped.`,
+  slowErrors: 'Recent error output',
   chatWorking: (tool: string) => `${tool} is working…`,
   chatAsks: (tool: string) => `${tool} needs your answer`,
   chatBehind: (count: number) => `Still running in the background: ${count}`,
@@ -993,6 +1000,9 @@ const en = {
     question: 'The agent has a question',
   },
   choices: { allow: 'Allow', allow_always: 'Always allow', deny: 'Deny' },
+  denyAndSay: 'Deny and say why…',
+  denyReason: 'What the AI should do instead',
+  denySend: 'Deny and send',
   settingKinds: { model: 'Model', effort: 'Effort', mode: 'Permissions' },
   settingValues: {
     default: 'Ask first',
@@ -1702,6 +1712,7 @@ const zhTW: Texts = {
     closed: '聊天已關閉。',
     done_before_start: '任務在開始前就已經完成。',
     no_folder: '找不到專案的資料夾。',
+    not_installed: '這台電腦找不到這個 AI 的程式，請先安裝。',
   },
   handedTo: (agent) => `任務已交接給 ${agent}。`,
   dispatchActs: {
@@ -1774,6 +1785,8 @@ const zhTW: Texts = {
   scheduleNotSent: (title, reason) => `定時訊息「${title}」沒有送出。${reason}`,
   openItsChat: (title) => `開啟「${title}」`,
   scheduleInTerminal: (title) => `略過定時訊息「${title}」，因為它的對話正在終端機裡進行。`,
+  scheduleStillRuns: (title) => `略過排程「${title}」，因為上一次的對話還在工作，或在等你允許或選擇。`,
+  scheduleNotStarted: (title, reason) => `排程「${title}」沒有開始。${reason}`,
   schedules: '排程',
   scheduleMissed: '排程沒有執行',
   schedulesHint: 'Tandra 開著時，會在這些時間開新對話執行，或把訊息送回原本的對話。錯過超過 10 分鐘就略過。',
@@ -2065,6 +2078,8 @@ const zhTW: Texts = {
   chatWith: (tool) => `與 ${tool} 的對話`,
   chatStart: (tool) => `告訴 ${tool} 要在這個專案做什麼。`,
   chatOpening: (tool) => `正在開啟 ${tool}…`,
+  slowStart: (tool) => `還在等 ${tool} 啟動，可能正在載入工具，或在等你登入。沒有中斷任何工作。`,
+  slowErrors: '最近的錯誤輸出',
   chatWorking: (tool) => `${tool} 執行中…`,
   chatAsks: (tool) => `${tool} 等你回覆`,
   chatBehind: (count) => `背景還有 ${count} 項在執行`,
@@ -2092,6 +2107,9 @@ const zhTW: Texts = {
     question: '有問題要問你',
   },
   choices: { allow: '允許', allow_always: '一律允許', deny: '拒絕' },
+  denyAndSay: '拒絕並說明…',
+  denyReason: '要 AI 改成怎麼做',
+  denySend: '拒絕並送出',
   settingKinds: { model: '模型', effort: '思考強度', mode: '權限' },
   settingValues: {
     default: '先詢問',

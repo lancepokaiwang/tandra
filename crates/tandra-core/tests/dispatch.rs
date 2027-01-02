@@ -1243,3 +1243,37 @@ fn a_removed_project_leaves_nothing_behind_and_can_be_added_again() {
     assert_eq!(s.list_projects().unwrap()[1].name, "new name");
     assert!(matches!(s.rename_project(again.id, " "), Err(Error::Invalid(_))));
 }
+
+/// A task that is finished with a handoff counts like one that is set to done.
+#[test]
+fn a_handoff_that_finishes_the_task_lets_later_work_start() {
+    let (s, p) = store_with_project();
+    let (first, second) = (task(&s, p), task(&s, p));
+    let work = queued(&s, p, first, Agent::Codex, &[]).id;
+    queued(&s, p, second, Agent::Codex, &[first]);
+    let claimed = s.claim_dispatch("app").unwrap().unwrap().dispatch;
+    assert_eq!(claimed.id, work);
+    let handoff = NewHandoff {
+        task_id: first,
+        from: Agent::Codex,
+        to: None,
+        done: "d".into(),
+        next: String::new(),
+        request: None,
+    };
+    let saved = s.hand_over(p, handoff, Some(Status::Done)).unwrap();
+    assert_eq!(saved.status, Some(Status::Done));
+    assert_eq!(s.task_events(first).unwrap().last().unwrap().to, Status::Done);
+    s.report_dispatch(work, "app", claimed.attempts, Progress::Rested).unwrap().unwrap();
+    let review = s.claim_dispatch("app").unwrap().unwrap().dispatch;
+    assert_eq!((review.kind, review.task_id), (DispatchKind::Review, first));
+    let accepted = Review {
+        dispatch_id: review.id,
+        from: Agent::ClaudeCode,
+        accept: true,
+        note: String::new(),
+    };
+    s.review_dispatch(p, accepted).unwrap();
+    s.report_dispatch(review.id, "app", review.attempts, Progress::Rested).unwrap();
+    assert_eq!(s.claim_dispatch("app").unwrap().unwrap().dispatch.task_id, second);
+}

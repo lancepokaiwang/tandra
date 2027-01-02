@@ -140,6 +140,12 @@ pub enum Error {
     InUse(String),
     #[error("invalid input: {0}")]
     Invalid(String),
+    /// Agents read this text. People resume a task in the window.
+    #[error(
+        "invalid input: task {id} is paused: {reason}. If the user wants it to go on, call \
+         resume_task first"
+    )]
+    Paused { id: i64, reason: String },
     #[error(
         "cannot copy the old records from {}: {detail}; fix or move that file, then try again",
         path.display()

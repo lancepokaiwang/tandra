@@ -13,9 +13,10 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -30,6 +31,10 @@ pub use wishes::Wish;
 pub enum ChatEvent {
     /// The tool is ready, and this is the conversation it uses.
     Ready { conversation: Option<String>, model: Option<String> },
+    /// The tool takes long to start. These are the last lines of its errors.
+    Slow { errors: String },
+    /// It has started after all.
+    Started,
     /// Adds to the text with this id, or replaces it.
     Text { id: String, role: Role, text: String, append: bool },
     /// Something the agent does. `None` leaves what was there.
@@ -495,6 +500,9 @@ pub struct Answer {
     /// By the id of the question.
     #[serde(default)]
     pub answers: HashMap<String, Vec<String>>,
+    /// Why not. Only Claude Code can be told.
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 /// What to do after something has happened.
@@ -595,16 +603,37 @@ struct Chat {
     root: PathBuf,
     resume: Option<String>,
     fork: Option<Fork>,
+    /// So long may the tool take to start before the user hears of it.
+    patience: Duration,
     emit: Emit,
     state: Mutex<State>,
 }
+
+const PATIENCE: Duration = Duration::from_secs(20);
+/// So many lines of errors are kept, and so many say why a tool has ended.
+const ERRORS: usize = 30;
+const LAST_ERRORS: usize = 5;
+/// No line of errors is longer, in characters.
+const ERROR_WIDTH: usize = 500;
 
 struct State {
     translator: Box<dyn Translator>,
     /// `None` before the start and after the end.
     process: Option<(Child, Sender<Value>)>,
+    /// While the tool has not said that it is there.
+    starting: Option<Starting>,
     closed: bool,
 }
+
+struct Starting {
+    /// Ends the wait when it is dropped.
+    _wait: Sender<()>,
+    /// The user has heard that it takes long.
+    told: bool,
+}
+
+/// What a tool has written to its errors last.
+type Errors = Arc<Mutex<VecDeque<String>>>;
 
 impl Chats {
     /// `history` holds the earlier lines of a conversation with Claude Code,
@@ -636,10 +665,12 @@ impl Chats {
             root: root.to_owned(),
             resume: resume.map(str::to_owned),
             fork: fork.clone(),
+            patience: PATIENCE,
             emit: Arc::new(emit),
             state: Mutex::new(State {
                 translator: translator(program, root, resume, fork, history, helpers, wishes)?,
                 process: None,
+                starting: None,
                 closed: false,
             }),
         });
@@ -775,6 +806,9 @@ impl Chat {
                 let _ = input.send(line);
             }
         }
+        if out.events.iter().any(|event| matches!(event, ChatEvent::Ready { .. })) {
+            self.started(state);
+        }
         if let Some(error) = out.fatal {
             out.events.push(ChatEvent::Closed { error: Some(error) });
         }
@@ -783,11 +817,44 @@ impl Chat {
             (self.emit)(out.events);
             if closed {
                 state.closed = true;
+                state.starting = None;
                 if let Some((child, _)) = state.process.take() {
                     crate::usage::end(child);
                 }
             }
         }
+    }
+
+    fn started(&self, state: &mut State) {
+        if state.starting.take().is_some_and(|starting| starting.told) {
+            (self.emit)(vec![ChatEvent::Started]);
+        }
+    }
+
+    /// Tells the user if the tool takes long, and what it complains about.
+    fn watch_start(self: &Arc<Self>, state: &mut State, errors: Errors) {
+        let (wait, started) = channel::<()>();
+        state.starting = Some(Starting { _wait: wait, told: false });
+        let chat = Arc::clone(self);
+        thread::spawn(move || {
+            let mut said = None;
+            while started.recv_timeout(if said.is_none() {
+                chat.patience
+            } else {
+                chat.patience / 4
+            }) == Err(RecvTimeoutError::Timeout)
+            {
+                let errors = last_lines(&errors, ERRORS);
+                if said.as_ref() == Some(&errors) {
+                    continue;
+                }
+                let mut state = chat.lock();
+                let Some(starting) = &mut state.starting else { return };
+                starting.told = true;
+                (chat.emit)(vec![ChatEvent::Slow { errors: errors.clone() }]);
+                said = Some(errors);
+            }
+        });
     }
 
     fn run(self: &Arc<Self>, state: &mut State) -> Result<()> {
@@ -832,8 +899,13 @@ impl Chat {
                 }
             }
         });
-        let errors = thread::spawn(move || last_lines(errors));
+        let kept = Errors::default();
+        let reader = thread::spawn({
+            let kept = Arc::clone(&kept);
+            move || read_errors(errors, &kept)
+        });
         state.process = Some((child, tx));
+        self.watch_start(state, Arc::clone(&kept));
         self.with(state, |translator, out| translator.start(out));
         let chat = Arc::clone(self);
         thread::spawn(move || {
@@ -842,17 +914,24 @@ impl Chat {
             while let Ok(1..) = output.read_until(b'\n', &mut line) {
                 // A login shell may print other things first.
                 if let Ok(message) = serde_json::from_slice::<Value>(&line) {
-                    chat.with(&mut chat.lock(), |translator, out| translator.line(&message, out));
+                    let mut state = chat.lock();
+                    // It is only ready with the first message of the user.
+                    if chat.program == Program::Claude {
+                        chat.started(&mut state);
+                    }
+                    chat.with(&mut state, |translator, out| translator.line(&message, out));
                 }
                 line.clear();
             }
-            chat.ended(errors.join().unwrap_or_default());
+            let _ = reader.join();
+            chat.ended(last_lines(&kept, LAST_ERRORS));
         });
         Ok(())
     }
 
     fn ended(&self, errors: String) {
         let mut state = self.lock();
+        state.starting = None;
         let Some((child, _)) = state.process.take() else { return };
         crate::usage::end(child);
         if !state.closed {
@@ -865,6 +944,7 @@ impl Chat {
     fn close(&self) {
         let mut state = self.lock();
         state.closed = true;
+        state.starting = None;
         if let Some((child, _)) = state.process.take() {
             crate::usage::end(child);
         }
@@ -872,21 +952,28 @@ impl Chat {
 }
 
 /// Reads all of it, and keeps the end, where the reason is.
-fn last_lines(errors: impl Read) -> String {
-    let mut last = VecDeque::new();
+fn read_errors(errors: impl Read, kept: &Errors) {
     let mut errors = BufReader::new(errors);
     let mut line = Vec::new();
     while let Ok(1..) = errors.read_until(b'\n', &mut line) {
-        let text = String::from_utf8_lossy(&line).trim().to_owned();
-        if !text.is_empty() {
-            last.push_back(text);
-        }
-        if last.len() > 5 {
-            last.pop_front();
-        }
+        let text: String =
+            String::from_utf8_lossy(&line).trim().chars().take(ERROR_WIDTH).collect();
         line.clear();
+        if text.is_empty() {
+            continue;
+        }
+        let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.push_back(text);
+        if kept.len() > ERRORS {
+            kept.pop_front();
+        }
     }
-    Vec::from(last).join("\n")
+}
+
+fn last_lines(errors: &Errors, count: usize) -> String {
+    let errors = errors.lock().unwrap_or_else(PoisonError::into_inner);
+    let lines: Vec<_> = errors.iter().skip(errors.len().saturating_sub(count)).cloned().collect();
+    lines.join("\n")
 }
 
 /// An id that nobody else has. Not a secret.

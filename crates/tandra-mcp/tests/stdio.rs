@@ -844,3 +844,70 @@ fn finished_tasks_are_listed_without_their_text() {
         json!({ "id": review, "kind": "review", "to": "claude-code", "status": "running", "accepted": true })
     );
 }
+
+/// An agent that stops should not need a second call, which it may forget.
+#[test]
+fn a_handoff_can_change_the_status_too() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let task = s.ok(
+        "create_task",
+        json!({ "project_path": PROJECT, "title": "a", "checklist": ["one", "two"] }),
+    );
+    let (one, two) = (&task["checklist"][0]["id"], &task["checklist"][1]["id"]);
+    s.ok("check_items", json!({ "project_path": PROJECT, "task_id": 1, "items": [one] }));
+    let mut hand = |extra: Value| {
+        let mut arguments = json!({
+            "project_path": PROJECT, "task_id": 1, "from": "codex", "done": "d", "next": "n"
+        });
+        arguments.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        s.call("add_handoff", arguments)["result"].clone()
+    };
+    let parsed = |r: &Value| -> Value {
+        assert_ne!(r["isError"], true, "{r}");
+        serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let plain = parsed(&hand(json!({})));
+    assert!(plain.get("status").is_none() && plain.get("open_items").is_none(), "{plain}");
+    let waiting = parsed(&hand(json!({ "status": "waiting" })));
+    assert_eq!((&waiting["status"], &waiting["done"]), (&json!("waiting"), &json!("d")));
+    assert!(waiting.get("open_items").is_none(), "{waiting}");
+
+    // With an agent that goes on, the task becomes `todo` anyway.
+    let both = hand(json!({ "status": "done", "to": "codex" }));
+    assert_eq!(both["isError"], true, "{both}");
+    assert!(both.to_string().contains("`to`"), "{both}");
+
+    let done = parsed(&hand(json!({ "status": "done" })));
+    assert_eq!(done["status"], "done");
+    assert_eq!(done["open_items"], json!([{ "id": two, "text": "two", "done": false }]));
+    let read = s.ok("get_task", json!({ "project_path": PROJECT, "task_id": 1 }));
+    assert_eq!(read["status"], "done");
+    assert_eq!(read["handoffs"].as_array().unwrap().len(), 3, "the refused one is not kept");
+    let started = s.call(
+        "add_handoff",
+        json!({
+            "project_path": PROJECT, "task_id": 1, "from": "codex", "done": "d", "next": "n",
+            "status": "in_progress"
+        }),
+    );
+    assert!(started.get("error").is_some() || started["result"]["isError"] == true, "{started}");
+}
+
+#[test]
+fn a_folder_of_no_project_may_be_a_worktree() {
+    let dir = data_dir_with_project();
+    let mut s = Server::start(dir.path());
+    let r = s.call("get_project_context", json!({ "project_path": "/elsewhere" }));
+    let text = r["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("tandra project add"), "{text}");
+    assert!(
+        text.ends_with(
+            "If this is a git worktree, pass the matching folder of the main working tree as \
+             project_path, only for these tools, and go on working in the worktree."
+        ),
+        "{text}"
+    );
+    let other = s.call("get_task", json!({ "project_path": PROJECT, "task_id": 9 }));
+    assert!(!other.to_string().contains("worktree"), "{other}");
+}

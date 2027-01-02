@@ -209,3 +209,80 @@ test('one that cannot run stays in the notifications, also when the line at the 
   await userEvent.click(await screen.findByRole('button', { name: /排程沒有執行.*Look/ }))
   expect(await screen.findByRole('heading', { name: '排程' })).toBeTruthy()
 })
+
+/** One that begins a conversation of its own each time. */
+const alone = (more = {}) => due({ chat: undefined, ...more })
+const news = () => screen.queryAllByRole('alert').map((one) => one.textContent).join()
+
+test('a schedule does not start again while its last chat goes on', async () => {
+  render(<App />)
+  await openProject('one')
+  alone()
+  await waitFor(() => expect(backend.sent('chat_send')).toHaveLength(1))
+  backend.say(READY, { type: 'working' })
+  alone()
+  await waitFor(() => expect(news()).toContain('略過排程「Look」'))
+  expect(backend.sent('chat_open')).toHaveLength(1)
+  // Written down first, and then marked as skipped.
+  expect(saved()).toMatchObject([{ on: true, last: expect.any(String), missed: expect.any(String) }])
+
+  // A question of the agent is not the end of it.
+  backend.say({ type: 'ask', id: 'q', title: 'run', detail: 'rm', choices: ['allow', 'deny'], always: [], questions: [], helper: null })
+  alone()
+  await waitFor(() => expect(saved()[0].missed).toBeTruthy())
+  expect(backend.sent('chat_open')).toHaveLength(1)
+
+  backend.say({ type: 'answered', id: 'q' }, { type: 'text', id: 'x', role: 'agent', text: 'ok', append: false }, IDLE)
+  alone()
+  await waitFor(() => expect(backend.sent('chat_open')).toHaveLength(2))
+  expect(saved()).toMatchObject([{ missed: null }])
+})
+
+test('another schedule starts beside it', async () => {
+  render(<App />)
+  await openProject('one')
+  alone()
+  await waitFor(() => expect(backend.sent('chat_send')).toHaveLength(1))
+  backend.say(READY, { type: 'working' })
+  alone({ id: 'b' })
+  await waitFor(() => expect(backend.sent('chat_open')).toHaveLength(2))
+})
+
+test('a schedule whose AI does not start is marked', async () => {
+  backend.answers.chat_open = () => {
+    throw { code: 'not_installed', detail: 'codex is not installed' }
+  }
+  render(<App />)
+  await openProject('one')
+  alone()
+  await waitFor(() => expect(news()).toMatch(/排程「Look」沒有開始.*沒有安裝/))
+  expect(saved()).toMatchObject([{ on: true, missed: expect.any(String) }])
+})
+
+test('the hours can be cleared and written again', async () => {
+  render(<App />)
+  await click('排程')
+  await click('新增排程')
+  const dialog = within(await screen.findByRole('dialog', { hidden: true }))
+  await userEvent.type(dialog.getByLabelText('標題'), 'Look')
+  await userEvent.type(dialog.getByLabelText('要 AI 做什麼'), 'look')
+  await userEvent.selectOptions(dialog.getByLabelText('重複'), 'hourly')
+  const hours = dialog.getByLabelText<HTMLInputElement>(/小時/)
+  const save = dialog.getByRole<HTMLButtonElement>('button', { name: '儲存', hidden: true })
+  await userEvent.clear(hours)
+  expect(hours.value).toBe('')
+  expect(save.disabled).toBe(true)
+  await userEvent.type(hours, '12')
+  expect(hours.value).toBe('12')
+  await userEvent.type(hours, '00')
+  expect(save.disabled).toBe(true)
+  await userEvent.tab()
+  expect(hours.value).toBe('168')
+  await userEvent.clear(hours)
+  await userEvent.tab()
+  expect(hours.value).toBe('1')
+  await userEvent.clear(hours)
+  await userEvent.type(hours, '5')
+  await userEvent.click(save)
+  expect(saved()).toMatchObject([{ rule: { kind: 'hourly', every: 5 } }])
+})

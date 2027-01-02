@@ -68,6 +68,10 @@ function Left({ progress }: { progress: Progress | null }) {
   )
 }
 
+/** `onlyOpen` leaves out those whose work is done. */
+export type ChatFilter = { text: string; onlyOpen: boolean }
+export const NO_FILTER: ChatFilter = { text: '', onlyOpen: false }
+
 /** Past conversations of one project. Reads them only while it is on screen. */
 export function Conversations(props: {
   projectId: number
@@ -102,6 +106,9 @@ export function Conversations(props: {
   onRename: (conversation: Conversation) => void
   onFork: (conversation: Conversation) => void
   onArchive: (conversations: Conversation[], on: boolean) => void
+  /** Kept outside, because the list goes away with its tab. */
+  filter: ChatFilter
+  onFilter: (change: Partial<ChatFilter>) => void
 }) {
   const t = useTexts()
   const { conversationOrder: order, names, archived } = useSettings()
@@ -114,8 +121,7 @@ export function Conversations(props: {
     // Without the links, the list is only less clear.
     () => Promise.all([listConversations(props.projectId), listDispatchLinks(props.projectId).catch(() => [])]),
   )
-  const [wanted, setWanted] = useState('')
-  const [onlyOpen, setOnlyOpen] = useState(false)
+  const { text: wanted, onlyOpen } = props.filter
   /** The one that was asked for last. A new object for each request. */
   const [asked, setAsked] = useState<{ key: string }>()
   const lit = asked?.key
@@ -128,14 +134,12 @@ export function Conversations(props: {
     const path = pathTo(treeOf(value), `${reveal.tool} ${reveal.id}`)
     const stored = readable(value).some((c) => isArchived(archived, c) && c.tool === reveal.tool && c.id === reveal.id)
     if (stored) {
-      setWanted('')
-      setOnlyOpen(false)
+      props.onFilter(NO_FILTER)
       setArchiveOpen(true)
       setAsked({ key: `${reveal.tool} ${reveal.id}` })
       props.onRevealed(true)
     } else if (path) {
-      setWanted('')
-      setOnlyOpen(false)
+      props.onFilter(NO_FILTER)
       setAsked({ key: path.at(-1)! })
       props.onUnfold(path.slice(0, -1))
       props.onRevealed(true)
@@ -286,7 +290,7 @@ export function Conversations(props: {
   }
   return (
     <div className="conversations" ref={list}>
-      {tree.length + stored.length > 0 && <Filter label={t.filterConversations} value={wanted} onChange={setWanted} />}
+      {tree.length + stored.length > 0 && <Filter label={t.filterConversations} value={wanted} onChange={(text) => props.onFilter({ text })} />}
       {away && (
         <p role="status" className="hint">
           {t.answerThere(t.programs[away.tool])}
@@ -311,7 +315,7 @@ export function Conversations(props: {
               ))}
             </div>
           )}
-          <button className="only" aria-pressed={onlyOpen} onClick={() => setOnlyOpen(!onlyOpen)}>
+          <button className="only" aria-pressed={onlyOpen} onClick={() => props.onFilter({ onlyOpen: !onlyOpen })}>
             {t.unfinished}
           </button>
         </div>

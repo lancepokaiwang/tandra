@@ -2834,6 +2834,9 @@ ol.steps-to {
 .switch:checked::before {
   translate: 16px;
 }
+.switch[aria-disabled='true'] {
+  opacity: 0.5;
+}
 
 @keyframes enter {
   from {
@@ -4565,6 +4568,26 @@ ol.steps-to {
   flex: 1 1 160px;
   padding: calc(5 * var(--u)) calc(10 * var(--u));
 }
+.ask .why-not {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(8 * var(--u));
+  margin-top: calc(8 * var(--u));
+}
+.slow {
+  color: var(--muted);
+  font-size: calc(13 * var(--f));
+}
+.slow p {
+  margin: 0;
+}
+.slow pre {
+  max-height: 220px;
+  margin: calc(6 * var(--u)) 0 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .ended {
   display: flex;
   align-items: center;
@@ -5957,6 +5980,14 @@ fieldset.found small {
   font-family: var(--mono);
   font-size: calc(12 * var(--f));
   overflow-wrap: anywhere;
+}
+.task-view dd.path button {
+  padding: 0;
+  white-space: normal;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 /* Notes about the project */

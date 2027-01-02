@@ -21,7 +21,7 @@ fn after(work: impl FnOnce(&mut Out)) -> Out {
 }
 
 fn yes(choice: Choice) -> Answer {
-    Answer { choice, answers: HashMap::new() }
+    Answer { choice, answers: HashMap::new(), reason: None }
 }
 
 fn text(id: &str, role: Role, text: &str, append: bool) -> ChatEvent {
@@ -149,7 +149,9 @@ fn codex_asks_a_question_with_choices() {
     let labels: Vec<_> = questions[0].options.iter().map(|o| o.label.as_str()).collect();
     assert_eq!(labels, ["A", "B"]);
     let answers = HashMap::from([("q".to_owned(), vec!["B".to_owned()])]);
-    let out = after(|out| codex.answer("7", &Answer { choice: Choice::Allow, answers }, out));
+    let out = after(|out| {
+        codex.answer("7", &Answer { choice: Choice::Allow, answers, reason: None }, out)
+    });
     assert_eq!(out.write[0]["result"]["answers"]["q"]["answers"][0], "B");
 }
 
@@ -260,7 +262,16 @@ fn claude_asks_before_it_acts() {
     assert_eq!(response["response"]["updatedPermissions"][0]["type"], "addRules");
     hear(&mut claude, ask);
     let out = after(|out| claude.answer("r", &yes(Choice::Deny), out));
-    assert_eq!(out.write[0]["response"]["response"]["behavior"], "deny");
+    let response = &out.write[0]["response"]["response"];
+    assert_eq!(response, &json!({"behavior": "deny", "message": "The user said no."}));
+    for (reason, message) in
+        [("  ", "The user said no."), (" keep dist \n", "The user said no, and wrote: keep dist")]
+    {
+        hear(&mut claude, ask);
+        let no = Answer { reason: Some(reason.into()), ..yes(Choice::Deny) };
+        let out = after(|out| claude.answer("r", &no, out));
+        assert_eq!(out.write[0]["response"]["response"]["message"], message);
+    }
 }
 
 #[test]
@@ -269,7 +280,9 @@ fn claude_gets_the_answers_to_its_questions() {
     let ask = r#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which?","multiSelect":true,"options":[{"label":"A"},{"label":"B"}]}]}}}"#;
     hear(&mut claude, ask);
     let answers = HashMap::from([("Which?".to_owned(), vec!["A".to_owned(), "B".to_owned()])]);
-    let out = after(|out| claude.answer("r", &Answer { choice: Choice::Allow, answers }, out));
+    let out = after(|out| {
+        claude.answer("r", &Answer { choice: Choice::Allow, answers, reason: None }, out)
+    });
     let input = &out.write[0]["response"]["response"]["updatedInput"];
     assert_eq!(input["answers"]["Which?"], "A, B");
     assert_eq!(input["questions"][0]["question"], "Which?");
@@ -531,17 +544,30 @@ fn a_message_can_be_stopped_before_the_tool_is_ready() {
 
 /// Runs a script in place of the tool.
 fn run(script: &str) -> (tempfile::TempDir, Arc<Chat>, Receiver<Vec<ChatEvent>>) {
+    run_as(Program::Codex, Duration::from_secs(60), script)
+}
+
+fn run_as(
+    program: Program,
+    patience: Duration,
+    script: &str,
+) -> (tempfile::TempDir, Arc<Chat>, Receiver<Vec<ChatEvent>>) {
     let folder = tempfile::tempdir().unwrap();
     let (tx, rx) = channel();
     let chat = Arc::new(Chat {
-        program: Program::Codex,
+        program,
         root: folder.path().to_owned(),
         resume: None,
         fork: None,
+        patience,
         emit: Arc::new(move |events| drop(tx.send(events))),
         state: Mutex::new(State {
-            translator: Box::new(codex::Codex::new(folder.path(), None)),
+            translator: match program {
+                Program::Claude => Box::new(claude::Claude::default()),
+                _ => Box::new(codex::Codex::new(folder.path(), None)),
+            },
             process: None,
+            starting: None,
             closed: false,
         }),
     });
@@ -561,6 +587,51 @@ fn a_tool_that_ends_says_why() {
     let closed = events.recv_timeout(Duration::from_secs(20)).unwrap();
     assert_eq!(closed, [ChatEvent::Closed { error: Some("no such option".into()) }]);
     assert!(chat.lock().process.is_none());
+}
+
+/// Waits for some seconds, in which the tool says nothing.
+const PAUSE: &str = if cfg!(windows) { "ping -n 4 127.0.0.1 >nul" } else { "sleep 3" };
+
+fn script(lines: &[&str]) -> String {
+    lines.join(if cfg!(windows) { "\r\n" } else { "\n" })
+}
+
+#[test]
+fn a_slow_start_shows_what_the_tool_complains_about() {
+    let first = (1..=31).map(|n| format!("echo line {n} 1>&2")).collect::<Vec<_>>();
+    let mut lines: Vec<&str> = first.iter().map(String::as_str).collect();
+    lines.extend([PAUSE, "echo later 1>&2", PAUSE]);
+    let patience = Duration::from_millis(1500);
+    let (_folder, _chat, events) = run_as(Program::Codex, patience, &script(&lines));
+    let next = || events.recv_timeout(Duration::from_secs(20)).unwrap();
+    let all = (2..=31).map(|n| format!("line {n}")).collect::<Vec<_>>();
+    assert_eq!(next(), [ChatEvent::Slow { errors: all.join("\n") }]);
+    // Said again only when there is more.
+    let more = format!("{}\nlater", all[1..].join("\n"));
+    assert_eq!(next(), [ChatEvent::Slow { errors: more }]);
+    let end = "line 28\nline 29\nline 30\nline 31\nlater";
+    assert_eq!(next(), [ChatEvent::Closed { error: Some(end.into()) }]);
+}
+
+#[test]
+fn a_tool_that_answers_after_all_takes_the_warning_away() {
+    let line = if cfg!(windows) { r#"echo {"type":"x"}"# } else { r#"echo '{"type":"x"}'"# };
+    let patience = Duration::from_millis(500);
+    let (_folder, chat, events) = run_as(Program::Claude, patience, &script(&[PAUSE, line, PAUSE]));
+    let next = || events.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(next(), [ChatEvent::Slow { errors: String::new() }]);
+    assert_eq!(next(), [ChatEvent::Started]);
+    assert_eq!(next(), [ChatEvent::Closed { error: None }]);
+    drop(chat);
+}
+
+#[test]
+fn a_tool_that_starts_in_time_gets_no_warning() {
+    let line = if cfg!(windows) { r#"echo {"type":"x"}"# } else { r#"echo '{"type":"x"}'"# };
+    let patience = Duration::from_millis(1500);
+    let (_folder, _chat, events) = run_as(Program::Claude, patience, &script(&[line, PAUSE]));
+    let end = events.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(end, [ChatEvent::Closed { error: None }]);
 }
 
 #[test]

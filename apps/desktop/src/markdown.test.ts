@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { insideProject, localPath, renderMarkdown, resolveLink } from './markdown'
+import { insideProject, localPath, renderMarkdown, resolveLink, pathInProject } from './markdown'
 
 test('links are resolved from the folder of the file', () => {
   expect(resolveLink('docs/a.md', 'b.md#part')).toBe('docs/b.md')
@@ -54,4 +54,15 @@ test('a link can name a file outside of the project', () => {
     expect(localPath(link)).toBeNull()
   }
   expect(renderMarkdown('[x](javascript:alert(1))')).not.toContain('<a')
+})
+
+test('finds the files of the project that an agent names', () => {
+  const of = (file: string) => pathInProject('C:\\work\\one', file)
+  expect(of('src\\a.ts')).toBe('src/a.ts')
+  expect(of('c:/Work/One/src/a.ts')).toBe('src/a.ts')
+  expect(of('src/a.ts:12')).toBe('src/a.ts')
+  expect(of('src/a.ts:12:3')).toBe('src/a.ts')
+  for (const no of ['src/', 'C:\\work\\one', 'file:///C:/work/one/a.ts', 'https://example.com/a.ts', '../a.ts', 'src/*.ts', '/etc/a', 'D:\\a.ts', '']) {
+    expect(of(no), no).toBeNull()
+  }
 })

@@ -59,6 +59,8 @@ export type ChatState = {
   ready: boolean
   /** The tool has ended. */
   closed: boolean
+  /** The tool takes long to start. These are its last errors, if there are any. */
+  slow: string | null
   /** The last problem, for the user. It need not have ended anything. */
   error: unknown
   /** The error that has ended the last turn or the tool, until the next message. */
@@ -164,6 +166,7 @@ export const START: ChatState = {
   busy: false,
   ready: false,
   closed: false,
+  slow: null,
   error: undefined,
   failure: undefined,
   conversation: null,
@@ -357,6 +360,12 @@ export function reduce(before: ChatState, events: ChatEvent[], cut = false): Cha
   }
   for (const event of events) {
     switch (event.type) {
+      case 'slow':
+        state.slow = event.errors
+        break
+      case 'started':
+        state.slow = null
+        break
       case 'ready':
         state.ready = true
         state.conversation = event.conversation ?? state.conversation
@@ -516,6 +525,7 @@ export function reduce(before: ChatState, events: ChatEvent[], cut = false): Cha
             : old,
         )
         state.closed = true
+        state.slow = null
         state.error = state.failure = event.error ?? undefined
     }
   }
@@ -589,6 +599,7 @@ export class Chats {
   private leaving = new Map<string, Set<Chat>>()
   private listeners = new Set<() => void>()
   private sent = 0
+  private ended = 0
   private queued = 0
   /** Messages whose time had come, until it is known whether the agent has them. */
   private underWay = new Map<string, { id: string; item: string }[]>()
@@ -635,6 +646,7 @@ export class Chats {
         const now = this.state(key)
         if (now?.conversation !== before?.conversation) this.keepMode(key)
         this.keepTitle(key, events)
+        if (events.some(({ type }) => type === 'idle' || type === 'closed')) this.ended++
         // The next model does not have it, but the turn could go on for hours.
         if (before && now && isPersistent(before) && !isPersistent(now) && now.busy && now.endless) this.interrupt(key)
         this.goOn(key)
@@ -1270,10 +1282,32 @@ export class Chats {
     })
   }
 
+  /**
+   * Waits until the tool has answered a first message. Gives the error if it
+   * never will, which is empty if the tool has not said why.
+   */
+  began(key: string): Promise<{ error: unknown } | null> {
+    return new Promise((resolve) => {
+      const look = () => {
+        const state = this.state(key)
+        const answered = !state || state.items.some(({ id }) => !id.startsWith(SENT))
+        const failed = !answered && (state.closed || state.failure !== undefined)
+        if (!answered && !failed && state.busy) return
+        this.listeners.delete(look)
+        resolve(failed ? { error: state.failure ?? state.error } : null)
+      }
+      this.listeners.add(look)
+      look()
+    })
+  }
+
   /** Shows a problem that did not come from the tool. */
   report(key: string, error: unknown) {
     this.change(key, (state) => ({ ...state, error }))
   }
+
+  /** Counts the turns that have ended, also those after which a waiting message was sent at once. */
+  turnsEnded = () => this.ended
 
   working = () => [...this.all.values()].filter(({ state }) => isWorking(state)).length
 

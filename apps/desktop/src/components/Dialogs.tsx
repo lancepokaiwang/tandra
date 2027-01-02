@@ -1,6 +1,8 @@
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
-import { type Agent, chooseFolder, type Project, type Subscription, type Task, type TaskChange } from '../api'
+import { type Agent, chooseFolder, listTasks, type Project, type Subscription, type Task, type TaskChange } from '../api'
+import { useLoaded } from '../hooks'
 import { describeError, useTexts } from '../i18n'
+import { isBelow, isLater } from '../tasks'
 import { Icon } from './Icon'
 import { IconDesigner, LivingIcon } from './IconDesigner'
 
@@ -198,6 +200,48 @@ export function ChecklistField(props: { value: string; onChange: (value: string)
   )
 }
 
+/** The bigger task, or 0. */
+export function ParentField(props: { tasks: Task[]; value: number; onChange: (parent: number) => void }) {
+  const t = useTexts()
+  if (props.tasks.length === 0) return null
+  return (
+    <label className="field">
+      {t.partOf}
+      <select value={props.value || ''} onChange={(e) => props.onChange(Number(e.target.value))}>
+        <option value="">{t.noWhole}</option>
+        {props.tasks.map((task) => (
+          <option key={task.id} value={task.id}>
+            #{task.id} {task.title}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
+
+export function EarlierField(props: { tasks: Task[]; value: number[]; onChange: (after: number[]) => void }) {
+  const t = useTexts()
+  const { value } = props
+  if (props.tasks.length === 0) return null
+  return (
+    <fieldset className="field earlier-tasks">
+      <legend>{t.comesAfter}</legend>
+      {props.tasks.map(({ id, title }) => (
+        <label key={id}>
+          <input
+            type="checkbox"
+            checked={value.includes(id)}
+            onChange={(e) => props.onChange(e.target.checked ? [...value, id] : value.filter((one) => one !== id))}
+          />
+          #{id} {title}
+        </label>
+      ))}
+    </fieldset>
+  )
+}
+
+const inOrder = (ids: number[]) => ids.toSorted((a, b) => a - b)
+
 export function TaskDialog(props: { task: Task; onSave: (change: TaskChange) => unknown; onClose: Close }) {
   const t = useTexts()
   const { task } = props
@@ -207,6 +251,14 @@ export function TaskDialog(props: { task: Task; onSave: (change: TaskChange) => 
   const [assignee, setAssignee] = useState(task.assignee)
   const [before] = useState(() => (task.checklist ?? []).map((item) => item.text).join('\n'))
   const [checklist, setChecklist] = useState(before)
+  const [parent, setParent] = useState(task.parent_id ?? 0)
+  const [after, setAfter] = useState(task.after ?? [])
+  const loaded = useLoaded(`${task.project_id}`, 0, () => listTasks(task.project_id))
+  const all = loaded.value ?? []
+  // One that is done is only there if it was chosen before.
+  const wholes = all.filter((one) => (one.status !== 'done' || one.id === task.parent_id) && !isBelow(one, task, all))
+  const earlier = all.filter((one) => (one.status !== 'done' || task.after?.includes(one.id)) && !isLater(one, task, all))
+  const order = inOrder(after)
   // Only what the user has changed, because an agent may have changed the rest.
   const change = (): TaskChange => ({
     ...(title.trim() !== task.title && { title: title.trim() }),
@@ -214,6 +266,8 @@ export function TaskDialog(props: { task: Task; onSave: (change: TaskChange) => 
     ...(status !== task.status && { status }),
     ...(assignee !== task.assignee && { assignee }),
     ...(linesOf(checklist).join('\n') !== before && { checklist: linesOf(checklist), checklistBefore: linesOf(before) }),
+    ...(parent !== (task.parent_id ?? 0) && { parentId: parent }),
+    ...(order.join() !== inOrder(task.after ?? []).join() && { after: order }),
   })
   return (
     <Dialog form title={t.editTaskTitle} onClose={props.onClose}>
@@ -250,7 +304,14 @@ export function TaskDialog(props: { task: Task; onSave: (change: TaskChange) => 
                 ))}
               </select>
             </label>
+            <ParentField tasks={wholes} value={parent} onChange={setParent} />
           </div>
+          <EarlierField tasks={earlier} value={after} onChange={setAfter} />
+          {loaded.error !== undefined && (
+            <p role="alert" className="error">
+              {describeError(loaded.error, t)}
+            </p>
+          )}
         </Form>
       )}
     </Dialog>

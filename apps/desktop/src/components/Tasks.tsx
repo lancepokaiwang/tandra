@@ -4,7 +4,7 @@ import { describeError, timeAgo, useTexts } from '../i18n'
 import { before, blockers, inOrder, isOver, isPaused, needOf, partsOf, stateName, wholeOf } from '../tasks'
 import { Checklist } from './Checklist'
 import { Filter } from './Filter'
-import { Decisions, ProgressParts, TaskTimeline } from './History'
+import { type OpenFile, Decisions, ProgressParts, TaskTimeline } from './History'
 import { type DispatchAct, DispatchView, dispatchLabel, isActive } from './Dispatch'
 import { Empty } from './Empty'
 import { Icon } from './Icon'
@@ -275,6 +275,7 @@ export function TaskView(props: {
   onHandOver: (task: Task, to: Subscription) => void
   onAct: (task: Task, act: DispatchAct) => void
   onTask: (id: number) => void
+  files: OpenFile
 }) {
   const { task, tasks } = props
   const t = useTexts()
@@ -422,7 +423,7 @@ export function TaskView(props: {
             {t.savedProgress(t.agents[progress.from])}
             <small>{timeAgo(progress.at, t)}</small>
           </h4>
-          <ProgressParts progress={progress} />
+          <ProgressParts progress={progress} files={props.files} />
         </section>
       )}
       {handoff && (
@@ -440,7 +441,7 @@ export function TaskView(props: {
           </dl>
         </section>
       )}
-      <TaskTimeline task={task} refresh={props.refresh} />
+      <TaskTimeline task={task} refresh={props.refresh} files={props.files} />
     </article>
   )
 }

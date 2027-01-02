@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+use tandra_core::{Agent, NewCheckpoint, NewHandoff, NewTask, Status, Store, TaskPatch};
 use tempfile::TempDir;
 
 struct Env {
@@ -121,13 +122,202 @@ fn output_and_help_follow_the_language() {
     assert!(stdout(&help).contains("專案"));
 }
 
+impl Env {
+    fn store(&self) -> (Store, i64) {
+        let store = Store::open(self.data.path()).unwrap();
+        let project = store.list_projects().unwrap()[0].id;
+        (store, project)
+    }
+
+    fn zh(&self, args: &[&str]) -> String {
+        stdout(&self.run(self.work.path(), "zh-TW", args))
+    }
+}
+
+fn set(status: Status) -> TaskPatch {
+    TaskPatch { status: Some(status), ..Default::default() }
+}
+
+/// A paused task looks like any other one that is to do, or waits.
+#[test]
+fn lists_mark_paused_tasks() {
+    let e = Env::new();
+    e.ok(&["project", "add", "."]);
+    for title in ["by user", "by agent", "waits", "waits paused", "done paused"] {
+        e.ok(&["task", "add", title]);
+    }
+    let (s, p) = e.store();
+    s.pause_task(p, 1, "r", true).unwrap();
+    s.pause_task(p, 2, "r", false).unwrap();
+    s.update_task(p, 3, set(Status::Waiting)).unwrap();
+    s.pause_task(p, 4, "r", false).unwrap();
+    s.update_task(p, 4, set(Status::Waiting)).unwrap();
+    s.pause_task(p, 5, "r", true).unwrap();
+    s.update_task(p, 5, set(Status::Done)).unwrap();
+    let open = [
+        "#4 [waiting for you] [paused] waits paused",
+        "#3 [waiting for you] waits",
+        "#2 [to do] [paused] by agent",
+        "#1 [to do] [paused by you] by user",
+    ];
+    assert_eq!(e.ok(&["task", "list"]).lines().collect::<Vec<_>>(), open);
+    let all = e.ok(&["task", "list", "--all"]);
+    assert_eq!(all.lines().next(), Some("#5 [done] [paused by you] done paused"));
+    let context = e.ok(&["context"]);
+    for line in open {
+        assert!(context.contains(line), "{context}");
+    }
+    let zh = e.zh(&["task", "list"]);
+    assert!(zh.contains("#2 [待辦] [已暫停] by agent"), "{zh}");
+    assert!(zh.contains("#1 [待辦] [你已暫停] by user"), "{zh}");
+}
+
+/// People have no tool to resume a task, but the window has a button.
+#[test]
+fn a_paused_task_says_where_to_resume_it() {
+    let e = Env::new();
+    e.ok(&["project", "add", "."]);
+    e.ok(&["task", "add", "a"]);
+    let (s, p) = e.store();
+    s.pause_task(p, 1, "r", true).unwrap();
+    let start = ["task", "update", "1", "--status", "in_progress"];
+    let o = e.run(e.work.path(), "zh-TW", &start);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(
+        stderr(&o).trim_end(),
+        "錯誤：任務 #1 已暫停。若要恢復，請在桌面版的任務頁按「繼續」。"
+    );
+    let o = e.run(e.work.path(), "en", &start);
+    assert_eq!(
+        stderr(&o).trim_end(),
+        "Error: task #1 is paused. To go on with it, press Resume on its page in the desktop app."
+    );
+    assert!(stdout(&o).is_empty());
+    assert_eq!(s.list_tasks(p, false).unwrap()[0].status, Status::Todo);
+    // Agents still read what they have to call.
+    let error = s.update_task(p, 1, set(Status::InProgress)).unwrap_err().to_string();
+    assert!(error.starts_with("invalid input: task 1 is paused: r."), "{error}");
+    assert!(error.contains("resume_task"), "{error}");
+}
+
+/// A title with a line break looked like two tasks.
+#[test]
+fn control_characters_cannot_change_a_list() {
+    let e = Env::new();
+    e.ok(&["project", "add", "."]);
+    let title = "a\n#9 [done] b\r\u{1b}[2Jc";
+    e.ok(&["task", "add", title, "--desc", "one\r\ntwo\u{1b}[2J"]);
+    let list = e.ok(&["task", "list"]);
+    assert_eq!(list, "#1 [to do] a\\n#9 [done] b\\r\\u{1b}[2Jc\n");
+    let context = e.ok(&["context"]);
+    assert!(context.contains("    one\n    two\\u{1b}[2J\n"), "{context:?}");
+    let (s, p) = e.store();
+    assert_eq!(s.list_tasks(p, false).unwrap()[0].title, title);
+}
+
+/// Marks of the direction can make a line look like another one.
+#[test]
+fn marks_of_the_direction_are_written_out() {
+    let e = Env::new();
+    e.ok(&["project", "add", "."]);
+    e.ok(&["task", "add", "a\u{202e}b\u{2066}c\u{200f}d 中文 👩\u{200d}💻"]);
+    let list = e.ok(&["task", "list"]);
+    assert_eq!(list, "#1 [to do] a\\u{202e}b\\u{2066}c\\u{200f}d 中文 👩\u{200d}💻\n");
+}
+
+#[test]
+fn shows_all_of_one_task() {
+    let e = Env::new();
+    e.ok(&["project", "add", "."]);
+    let (s, p) = e.store();
+    let new = NewTask {
+        title: "a".into(),
+        description: "line one\nline two".into(),
+        assignee: Some(Agent::Codex),
+        checklist: vec!["first".into(), "second".into()],
+        ..Default::default()
+    };
+    let task = s.create(p, new).unwrap();
+    s.check_items(p, 1, &[task.checklist[0].id], true).unwrap();
+    let empty = e.ok(&["task", "show", "1"]);
+    assert!(empty.starts_with("#1 [to do] a  @codex\n"), "{empty}");
+    assert!(empty.contains("\nDescription\n  line one\n  line two\n"), "{empty}");
+    assert!(empty.contains("\nChecklist (1/2)\n  [x] first\n  [ ] second\n"), "{empty}");
+    assert!(empty.contains("\nLatest handoff\n  (none)\n"), "{empty}");
+    assert!(empty.contains("\nLatest progress\n  (none)\n"), "{empty}");
+    assert!(!empty.contains("Paused"), "{empty}");
+
+    let save = |done: &str| {
+        let new = NewCheckpoint {
+            task_id: 1,
+            from: Agent::ClaudeCode,
+            done: done.into(),
+            next: "pn".into(),
+            files: vec!["src/a.rs".into()],
+        };
+        s.save_progress(p, new).unwrap()
+    };
+    let hand = |done: &str| {
+        let new = NewHandoff {
+            task_id: 1,
+            from: Agent::Codex,
+            to: None,
+            done: done.into(),
+            next: "hn".into(),
+            request: Some("secret-code".into()),
+        };
+        s.add_handoff(p, new).unwrap()
+    };
+    let progress = save("saved");
+    let fresh = e.ok(&["task", "show", "1"]);
+    let head = format!("  progress:{}  claude-code  {}\n", progress.id, progress.at);
+    assert!(fresh.contains(&head), "{fresh}");
+    assert!(fresh.contains("    Done: saved\n    Next: pn\n    Files: src/a.rs\n"), "{fresh}");
+    hand("older");
+    let handoff = hand("handed");
+    s.pause_task(p, 1, "no time", true).unwrap();
+    let shown = e.ok(&["task", "show", "1"]);
+    assert!(shown.starts_with("#1 [to do] [paused by you] a  @codex\n"), "{shown}");
+    assert!(shown.contains("\nPaused because\n  no time\n"), "{shown}");
+    let head = format!("  handoff:{}  codex  {}\n", handoff.id, handoff.at);
+    assert!(shown.contains(&head), "{shown}");
+    assert!(shown.contains("    Done: handed\n    Next: hn\n"), "{shown}");
+    assert!(!shown.contains("older") && !shown.contains("secret-code"), "{shown}");
+    // The handoff came later, so it has the last word.
+    assert!(shown.contains(&format!("{}  (may be out of date)\n", progress.at)), "{shown}");
+
+    s.update_task(p, 1, set(Status::Done)).unwrap();
+    let zh = e.zh(&["task", "show", "1"]);
+    for part in ["#1 [完成]", "說明\n", "完成條件（1/2）", "最近交接", "最近進度", "可能已過期"]
+    {
+        assert!(zh.contains(part), "{part}: {zh}");
+    }
+}
+
+#[test]
+fn shows_no_task_of_another_project() {
+    let e = Env::new();
+    for name in ["a", "b"] {
+        let folder = e.work.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        e.ok(&["project", "add", folder.to_str().unwrap()]);
+    }
+    let run = |folder: &str, args: &[&str]| e.run(&e.work.path().join(folder), "en", args);
+    assert!(run("a", &["task", "add", "x"]).status.success());
+    assert!(run("a", &["task", "show", "1"]).status.success());
+    let o = run("b", &["task", "show", "1"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("task 1 was not found"), "{}", stderr(&o));
+    let help = e.run(e.work.path(), "zh-TW", &["task", "--help"]);
+    assert!(stdout(&help).contains("顯示一件任務"), "{}", stdout(&help));
+}
+
 /// Windows keeps a private copy of new AppData files for packaged apps, so the
 /// default folder is elsewhere and older records are copied over once.
 #[cfg(windows)]
 mod old_records {
     use super::*;
     use std::path::PathBuf;
-    use tandra_core::Store;
 
     struct Profile {
         home: TempDir,

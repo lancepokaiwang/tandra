@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { type Agent, createTask, listTasks, type Project } from '../api'
 import { useLoaded } from '../hooks'
 import { useTexts } from '../i18n'
-import { AGENTS, ChecklistField, Dialog, Form, linesOf } from './Dialogs'
+import { AGENTS, ChecklistField, Dialog, EarlierField, Form, linesOf, ParentField } from './Dialogs'
 
 /** Lets the user write a task by hand. Without a `project`, they choose one. */
 export function NewTaskDialog(props: {
@@ -17,16 +17,16 @@ export function NewTaskDialog(props: {
   const [description, setDescription] = useState('')
   const [checklist, setChecklist] = useState('')
   const [assignee, setAssignee] = useState<Agent | ''>('')
-  const [parent, setParent] = useState('')
+  const [parent, setParent] = useState(0)
   const [after, setAfter] = useState<number[]>([])
-  const tasks = useLoaded(`${project}`, 0, () => listTasks(project))
+  const tasks = useLoaded(`${project}`, 0, () => listTasks(project), 0, project === 0)
   const open = tasks.value?.filter((task) => task.status !== 'done') ?? []
   const create = async () => {
     const id = await createTask(project, {
       title: title.trim(),
       description: description.trim(),
       assignee: assignee || null,
-      parentId: parent ? Number(parent) : null,
+      parentId: parent || null,
       after,
       checklist: linesOf(checklist),
     })
@@ -44,7 +44,7 @@ export function NewTaskDialog(props: {
                 onChange={(e) => {
                   setProject(Number(e.target.value))
                   // They belong to the other project.
-                  setParent('')
+                  setParent(0)
                   setAfter([])
                 }}
               >
@@ -77,35 +77,9 @@ export function NewTaskDialog(props: {
                 ))}
               </select>
             </label>
-            {open.length > 0 && (
-              <label className="field">
-                {t.partOf}
-                <select value={parent} onChange={(e) => setParent(e.target.value)}>
-                  <option value="">{t.noWhole}</option>
-                  {open.map((task) => (
-                    <option key={task.id} value={task.id}>
-                      #{task.id} {task.title}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
+            <ParentField tasks={open} value={parent} onChange={setParent} />
           </div>
-          {open.length > 0 && (
-            <fieldset className="field earlier-tasks">
-              <legend>{t.comesAfter}</legend>
-              {open.map(({ id, title }) => (
-                <label key={id}>
-                  <input
-                    type="checkbox"
-                    checked={after.includes(id)}
-                    onChange={(e) => setAfter(e.target.checked ? [...after, id] : after.filter((one) => one !== id))}
-                  />
-                  #{id} {title}
-                </label>
-              ))}
-            </fieldset>
-          )}
+          <EarlierField tasks={open} value={after} onChange={setAfter} />
         </Form>
       )}
     </Dialog>

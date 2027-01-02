@@ -6,8 +6,8 @@ use serde::Serialize;
 use crate::db::now;
 use crate::task::{find_task, patch_task};
 use crate::{
-    Agent, BriefTask, Checkpoint, ContextNote, Dispatch, DispatchKind, DispatchStatus, Error,
-    Pause, Project, Result, Status, Store, Task, TaskEvent, TaskPatch,
+    Agent, BriefTask, CheckItem, Checkpoint, ContextNote, Dispatch, DispatchKind, DispatchStatus,
+    Error, Pause, Project, Result, Status, Store, Task, TaskEvent, TaskPatch,
 };
 
 const CONTEXT_HANDOFFS: i64 = 5;
@@ -38,6 +38,19 @@ pub struct Handoff {
     pub at: String,
     /// See [`NewHandoff::request`].
     pub request: Option<String>,
+}
+
+/// What [`Store::hand_over`] has saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HandedOver {
+    #[serde(flatten)]
+    pub handoff: Handoff,
+    /// The new status, if one was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<Status>,
+    /// What is not checked although the task is done now.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub open_items: Vec<CheckItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -185,6 +198,33 @@ impl Store {
         let handoff = insert_handoff(&tx, project_id, h)?;
         tx.commit()?;
         Ok(handoff)
+    }
+
+    /// Like [`Store::add_handoff`], and gives the task a new status with it.
+    pub fn hand_over(
+        &self,
+        project_id: i64,
+        h: NewHandoff,
+        status: Option<Status>,
+    ) -> Result<HandedOver> {
+        if h.to.is_some() && status.is_some() {
+            return Err(Error::Invalid(
+                "give `to` or `status`, not both: a task that is handed to an agent becomes `todo`"
+                    .into(),
+            ));
+        }
+        let tx = self.write_tx()?;
+        let handoff = insert_handoff(&tx, project_id, h)?;
+        let mut open_items = Vec::new();
+        if status.is_some() {
+            let patch = TaskPatch { status, ..Default::default() };
+            let task = patch_task(&tx, project_id, handoff.task_id, patch)?;
+            if task.status == Status::Done {
+                open_items = task.checklist.into_iter().filter(|item| !item.done).collect();
+            }
+        }
+        tx.commit()?;
+        Ok(HandedOver { handoff, status, open_items })
     }
 
     /// Newest task first. `context` only holds the project's latest handoffs,

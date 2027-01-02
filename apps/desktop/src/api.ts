@@ -320,6 +320,10 @@ export type TaskChange = Partial<Pick<Task, 'title' | 'description' | 'status' |
   checklist?: string[]
   /** The list that was changed. What an agent has added since then stays. */
   checklistBefore?: string[]
+  /** The bigger task, or 0 for none. */
+  parentId?: number
+  /** All that have to be done first. */
+  after?: number[]
 }
 export const updateTask = ({ project_id, id }: Task, { assignee, ...change }: TaskChange) =>
   invoke<void>('update_task', {
@@ -590,7 +594,12 @@ export type Setting = {
 }
 /** What a new chat should start with, if the tool offers it. */
 export type Wish = { kind: Setting['kind']; value: string }
-export type Answer = { choice: Choice; answers: Record<string, string[]> }
+export type Answer = {
+  choice: Choice
+  answers: Record<string, string[]>
+  /** Why not. Only Claude Code can be told. */
+  reason?: string
+}
 /** What the user can call with a slash. The window describes those without a description. */
 export type Command = { name: string; description: string | null; hint: string | null; skill: boolean }
 
@@ -632,6 +641,10 @@ export type Act =
 
 export type ChatEvent =
   | { type: 'ready'; conversation: string | null; model: string | null }
+  /** The tool takes long to start, and this is what it has complained about. */
+  | { type: 'slow'; errors: string }
+  /** It has started after all. */
+  | { type: 'started' }
   | ({ type: 'text'; append: boolean } & ChatText)
   | ({ type: 'tool' } & Omit<ChatTool, 'title' | 'state'> & {
         title: string | null

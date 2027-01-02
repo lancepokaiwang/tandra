@@ -39,6 +39,27 @@ export const partsOf = (task: Task, all: Task[]) => all.filter((one) => one.pare
 /** The bigger task, if it is still there. */
 export const wholeOf = (task: Task, all: Task[]) => all.find((one) => one.id === task.parent_id)
 
+/** Whether going on from a task, again and again, leads to another one. */
+function leadsTo(from: Task, to: Task, all: Task[], next: (task: Task) => number[]): boolean {
+  const seen = new Set<number>()
+  const open = [from.id]
+  for (const id of open) {
+    if (id === to.id) return true
+    if (seen.has(id)) continue
+    seen.add(id)
+    const task = all.find((one) => one.id === id)
+    if (task) open.push(...next(task))
+  }
+  return false
+}
+
+/** Whether it is the other task, or a part of it or of its parts. */
+export const isBelow = (task: Task, whole: Task, all: Task[]) =>
+  leadsTo(task, whole, all, (one) => (one.parent_id ? [one.parent_id] : []))
+
+/** Whether it is the other task, or has to wait for it. */
+export const isLater = (task: Task, first: Task, all: Task[]) => leadsTo(task, first, all, (one) => one.after ?? [])
+
 export type Step = { task: Task; step: number }
 
 /** In the order of the work. Those with the same step can be done at the same time. */

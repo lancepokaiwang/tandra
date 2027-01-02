@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, test } from 'vitest'
 import { App } from './App'
@@ -198,4 +198,94 @@ test('a project without notes offers the first one', async () => {
   await click(/^專案記事/)
   expect(await screen.findByText(/AI 會把環境/)).toBeTruthy()
   expect(await button('新增記事')).toBeTruthy()
+})
+
+const other = (id: number, more = {}) => ({ ...TASK, id, title: `Task ${id}`, parent_id: null, after: [], ...more })
+const edit = async () => {
+  await openTask()
+  await click('編輯…')
+  return within(await screen.findByRole('dialog', { name: '編輯任務' }))
+}
+
+test('the place of a task among the others can still be changed', async () => {
+  tasks(
+    { ...TASK, parent_id: 2, after: [3] },
+    other(2, { status: 'done' }),
+    other(3, { status: 'done' }),
+    other(4),
+    other(5, { status: 'done' }),
+    // A part of it, and a part of that.
+    other(8, { parent_id: 7 }),
+    other(9, { parent_id: 8 }),
+    // Waits for it, and for that.
+    other(10, { after: [7] }),
+    other(11, { after: [10] }),
+  )
+  const dialog = await edit()
+  const parent = (await dialog.findByLabelText('屬於')) as HTMLSelectElement
+  expect([...parent.options].map((one) => one.value)).toEqual(['', '2', '4', '10', '11'])
+  expect(parent.value).toBe('2')
+  const boxes = () => dialog.getAllByRole<HTMLInputElement>('checkbox')
+  // One that is done stays, or saving would take it away.
+  expect(boxes().map((box) => [box.parentElement!.textContent, box.checked])).toEqual([
+    ['#3 Task 3', true],
+    ['#4 Task 4', false],
+    ['#8 Task 8', false],
+    ['#9 Task 9', false],
+  ])
+  await userEvent.selectOptions(parent, '')
+  await userEvent.click(boxes()[1]!)
+  await userEvent.click(dialog.getByRole('button', { name: '儲存' }))
+  await waitFor(() => expect(backend.sent('update_task')).toEqual([{ projectId: 1, taskId: 7, parentId: 0, after: [3, 4] }]))
+})
+
+test('a place that stays the same is not written', async () => {
+  tasks({ ...TASK, parent_id: 4, after: [4, 3] }, other(3), other(4))
+  const dialog = await edit()
+  const boxes = await dialog.findAllByRole('checkbox')
+  // There and back again.
+  await userEvent.click(boxes[0]!)
+  await userEvent.click(boxes[0]!)
+  await userEvent.type(dialog.getByLabelText('標題'), '!')
+  await userEvent.click(dialog.getByRole('button', { name: '儲存' }))
+  await waitFor(() => expect(backend.sent('update_task')).toEqual([{ projectId: 1, taskId: 7, title: 'Login page!' }]))
+})
+
+test('the files of the progress open next to the task', async () => {
+  const files = ['src/main.rs', 'C:\\Work\\One\\docs\\a b.md', './notes.txt', 'C:\\other\\x.rs', '../up.rs', 'src/*.ts']
+  const progress = { id: 1, task_id: 7, from: 'codex', done: 'd', next: '', files, at: new Date().toISOString() }
+  tasks({ ...TASK, latest_progress: progress })
+  await openTask()
+  const part = within(await screen.findByRole('region', { name: '最新進度' }))
+  expect(part.getAllByRole('button').map((one) => one.textContent)).toEqual(files.slice(0, 3))
+  // What is not in the project stays text.
+  for (const file of files.slice(3)) expect(part.getByText(file).tagName).toBe('DD')
+  for (const file of files.slice(0, 3)) await userEvent.click(part.getByRole('button', { name: file }))
+  const read = () => backend.sent('project_file').map(({ path }) => path)
+  await waitFor(() => expect(new Set(read())).toEqual(new Set(['src/main.rs', 'docs/a b.md', 'notes.txt'])))
+  expect(screen.getByRole('heading', { name: '#7 Login page' })).toBeTruthy()
+})
+
+test('the form for a new task asks for no tasks without a project', async () => {
+  const { NewTaskDialog } = await import('./components/NewTask')
+  render(<NewTaskDialog projects={[]} onCreated={() => {}} onClose={() => {}} />)
+  await screen.findByRole('dialog')
+  expect(backend.sent('project_tasks')).toEqual([])
+})
+
+test('the switch for dispatches says that it is being saved', async () => {
+  let finish = (_: null) => {}
+  backend.answers.set_auto_dispatch = () => new Promise((resolve) => (finish = resolve))
+  await openTasks()
+  const box = screen.getByRole<HTMLInputElement>('checkbox', { name: '自動派工' })
+  expect(box.getAttribute('aria-disabled')).toBe('false')
+  await userEvent.click(box)
+  expect(box.getAttribute('aria-disabled')).toBe('true')
+  await userEvent.click(box)
+  expect(backend.sent('set_auto_dispatch')).toHaveLength(1)
+  // The keys still work here afterwards.
+  expect(document.activeElement).toBe(box)
+  await act(async () => finish(null))
+  await waitFor(() => expect(box.getAttribute('aria-disabled')).toBe('false'))
+  expect(box.checked).toBe(true)
 })

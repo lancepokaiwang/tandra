@@ -170,3 +170,15 @@ export function insideProject(root: string, link: string): string {
   // The rest treats it as a link again.
   return short.split('/').map(encodeURIComponent).join('/').replaceAll('%23', '#')
 }
+
+/** The path of a file from the folder of the project, or nothing if it is elsewhere, a folder, or names many files. */
+export function pathInProject(root: string, file: string): string | null {
+  const plain = (text: string) => text.trim().replaceAll('\\', '/')
+  let path = plain(file).replace(/(:\d+){1,2}$/, '')
+  const folder = `${plain(root).replace(/\/$/, '')}/`
+  if (path.toLowerCase().startsWith(folder.toLowerCase())) path = path.slice(folder.length)
+  else if (/^([a-z]:|[a-z]+:\/\/|\/|~)/i.test(path)) return null
+  if (path.endsWith('/')) return null
+  const parts = path.split('/').filter((part) => part !== '' && part !== '.')
+  return parts.length === 0 || parts.includes('..') || path.includes('*') ? null : parts.join('/')
+}

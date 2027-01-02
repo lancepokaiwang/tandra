@@ -645,7 +645,15 @@ impl Translator for Claude {
         let Some(request) = self.asked.remove(id) else { return };
         let mut input = request["input"].clone();
         let response = match answer.choice {
-            Choice::Deny => json!({"behavior": "deny", "message": "The user said no."}),
+            Choice::Deny => {
+                let reason = answer.reason.as_deref().map_or("", str::trim);
+                let message = if reason.is_empty() {
+                    "The user said no.".to_owned()
+                } else {
+                    format!("The user said no, and wrote: {reason}")
+                };
+                json!({"behavior": "deny", "message": message})
+            }
             choice => {
                 if !answer.answers.is_empty() {
                     let answers =

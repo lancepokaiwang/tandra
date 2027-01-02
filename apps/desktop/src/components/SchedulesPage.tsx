@@ -164,6 +164,31 @@ export function SchedulesPage(props: {
   )
 }
 
+const MAX_HOURS = 168
+
+/** Lets the user write what they want, and makes it a number that is allowed when they leave. */
+function NumberInput(props: { min: number; max: number; value: number; onChange: (value: number) => void }) {
+  const { min, max, value, onChange } = props
+  const [text, setText] = useState(String(value))
+  return (
+    <input
+      type="number"
+      min={min}
+      max={max}
+      value={text}
+      onChange={(e) => {
+        setText(e.target.value)
+        onChange(Number(e.target.value))
+      }}
+      onBlur={() => {
+        const allowed = Math.min(max, Math.max(min, Math.round(value) || min))
+        setText(String(allowed))
+        onChange(allowed)
+      }}
+    />
+  )
+}
+
 export function ScheduleDialog(props: {
   schedule: Schedule | undefined
   /** The conversation for a new one. */
@@ -197,7 +222,8 @@ export function ScheduleDialog(props: {
   /** Was switched off because nothing was left to run. Another time is a new start. */
   const over = !!old && !old.on && nextRun(old.rule, new Date()) === null
   const on = !old || old.on || (over && !same)
-  const ready = (kind !== 'minutes' || minutes >= 5) && !!title.trim() && !!prompt.trim() && (coming || (!on && same))
+  const counts = kind === 'hourly' ? Number.isInteger(every) && every >= 1 && every <= MAX_HOURS : kind !== 'minutes' || minutes >= 5
+  const ready = counts && !!title.trim() && !!prompt.trim() && (coming || (!on && same))
   const save = () =>
     props.onSave({
       id: old?.id ?? crypto.randomUUID(),
@@ -265,26 +291,13 @@ export function ScheduleDialog(props: {
             {kind === 'hourly' && (
               <label className="field">
                 {t.everyHours}
-                <input
-                  type="number"
-                  min={1}
-                  max={168}
-                  value={every}
-                  onChange={(e) => setEvery(Math.min(168, Math.max(1, Math.round(Number(e.target.value)) || 1)))}
-                />
+                <NumberInput min={1} max={MAX_HOURS} value={every} onChange={setEvery} />
               </label>
             )}
             {kind === 'minutes' && (
               <label className="field">
                 {t.everyMinutes}
-                <input
-                  type="number"
-                  min={5}
-                  max={1440}
-                  value={minutes}
-                  onChange={(e) => setMinutes(Number(e.target.value))}
-                  onBlur={() => setMinutes(Math.min(1440, Math.max(5, Math.round(minutes) || 5)))}
-                />
+                <NumberInput min={5} max={1440} value={minutes} onChange={setMinutes} />
               </label>
             )}
             {kind === 'weekly' && (

@@ -72,7 +72,8 @@ struct UpdateTaskParams {
     task_id: i64,
     title: Option<String>,
     description: Option<String>,
-    /// Use `waiting` when you need an answer from the user.
+    /// Use `waiting` when you need an answer from the user, and write the
+    /// question in a handoff.
     status: Option<Status>,
     /// Agent responsible for the task.
     assignee: Option<Agent>,
@@ -88,6 +89,25 @@ struct UpdateTaskParams {
     updated_at: Option<String>,
 }
 
+/// Nobody starts a task with a handoff, so `in_progress` is not here.
+#[derive(Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum HandoffStatus {
+    Todo,
+    Waiting,
+    Done,
+}
+
+impl From<HandoffStatus> for Status {
+    fn from(status: HandoffStatus) -> Status {
+        match status {
+            HandoffStatus::Todo => Status::Todo,
+            HandoffStatus::Waiting => Status::Waiting,
+            HandoffStatus::Done => Status::Done,
+        }
+    }
+}
+
 #[derive(Deserialize, schemars::JsonSchema)]
 struct AddHandoffParams {
     /// Absolute path of the folder you are working in, as on the user's
@@ -99,6 +119,10 @@ struct AddHandoffParams {
     /// The agent that should continue. The task is assigned to it and set to
     /// `todo`. Leave out to keep the task as it is.
     to: Option<Agent>,
+    /// Also sets the status of the task, so that you need no update_task:
+    /// `waiting` when you need an answer from the user, `done` when it is
+    /// finished. Not together with `to`.
+    status: Option<HandoffStatus>,
     /// What is finished.
     done: String,
     /// What comes next, with enough detail to continue without asking.
@@ -314,6 +338,7 @@ impl Tandra {
         description = "Record what is done and what comes next on a task, so another agent can continue. Always call this before you stop."
     )]
     fn add_handoff(&self, Parameters(p): Parameters<AddHandoffParams>) -> ToolResult {
+        let status = p.status.map(Status::from);
         let handoff = NewHandoff {
             task_id: p.task_id,
             from: p.from,
@@ -322,7 +347,7 @@ impl Tandra {
             next: p.next,
             request: p.request,
         };
-        self.run(&p.project_path, |store, project| store.add_handoff(project.id, handoff))
+        self.run(&p.project_path, |store, project| store.hand_over(project.id, handoff, status))
     }
 
     #[tool(
@@ -494,6 +519,10 @@ fn explain(error: Error, store: &Store) -> String {
                 if known.is_empty() { "none".into() } else { known.join(", ") }
             )
         }
+        Error::UnknownProject(_) => format!(
+            "{error}. If this is a git worktree, pass the matching folder of the main working \
+             tree as project_path, only for these tools, and go on working in the worktree."
+        ),
         _ => error.to_string(),
     }
 }

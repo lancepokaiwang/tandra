@@ -176,6 +176,10 @@ fn spawn_fresh_copy(command: &mut Command) -> Child {
 /// Runs the real command from a folder that also holds a stand-in server
 /// binary, with the home folder pointed at a temp folder.
 fn run_setup(e: &Env, answer: &str) -> Output {
+    run_setup_in(e, e.project.path(), Some(e.project.path()), "en", answer)
+}
+
+fn run_setup_in(e: &Env, cwd: &Path, given: Option<&Path>, lang: &str, answer: &str) -> Output {
     let bin = tempfile::tempdir().unwrap();
     let suffix = std::env::consts::EXE_SUFFIX;
     let exe = bin.path().join(format!("tandra{suffix}"));
@@ -184,11 +188,12 @@ fn run_setup(e: &Env, answer: &str) -> Output {
     let mut command = Command::new(exe);
     command
         .arg("setup")
-        .arg(e.project.path())
+        .args(given)
+        .current_dir(cwd)
         .env("HOME", e.home.path())
         .env("USERPROFILE", e.home.path())
         .env("TANDRA_DATA_DIR", e.home.path().join("data"))
-        .env("TANDRA_LANG", "en")
+        .env("TANDRA_LANG", lang)
         .env_remove("CLAUDE_CONFIG_DIR")
         .env("CODEX_HOME", "elsewhere")
         .stdin(Stdio::piped())
@@ -564,4 +569,57 @@ fn the_window_keeps_another_server_that_works() {
     assert_ne!(new, "/gone/tandra-mcp");
     // The command line still moves all of them, for example to the copy that updates itself.
     assert!(e.plan().iter().any(|c| c.path == e.claude()));
+}
+
+/// Inside a project, the records are of the folder above, but the
+/// instructions go into this one.
+#[test]
+fn setup_shows_the_project_next_to_the_files_that_it_writes() {
+    let e = Env::new();
+    let text = |o: &Output| String::from_utf8(o.stdout.clone()).unwrap();
+    let unknown = text(&run_setup(&e, "n\n"));
+    assert!(!unknown.contains("Registered project:"), "{unknown}");
+
+    let store = tandra_core::Store::open(&e.home.path().join("data")).unwrap();
+    let root = store.add_project("p", e.project.path().to_str().unwrap()).unwrap().path;
+    let sub = e.project.path().join("src");
+    fs::create_dir(&sub).unwrap();
+    fs::write(sub.join("CLAUDE.md"), "# Rules\n").unwrap();
+    let hint = "To set up the folder of the project";
+
+    let nested = text(&run_setup_in(&e, &sub, None, "en", "n\n"));
+    assert!(nested.contains(&format!("Registered project: {root}\n")), "{nested}");
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        // The system may spell the current folder in its own way.
+        let line =
+            nested.lines().find(|l| l.starts_with("Instructions go to:") && l.ends_with(name));
+        assert!(line.unwrap().contains("src"), "{nested}");
+    }
+    assert!(nested.contains(hint), "{nested}");
+    let first = nested.find("Registered project:").unwrap();
+    assert!(first < nested.find("[y/N]").unwrap(), "{nested}");
+    let zh = text(&run_setup_in(&e, &sub, None, "zh-TW", "n\n"));
+    assert!(zh.contains(&format!("登記的專案：{root}\n")) && zh.contains("指示檔寫入："), "{zh}");
+
+    // Who names the folder means it, and in the root there is nothing to say.
+    let named = text(&run_setup_in(&e, e.project.path(), Some(&sub), "en", "n\n"));
+    assert!(named.contains("Registered project:") && !named.contains(hint), "{named}");
+    let at_root = text(&run_setup_in(&e, e.project.path(), None, "en", "y\n"));
+    assert!(at_root.contains("Registered project:") && !at_root.contains(hint), "{at_root}");
+    // Without a change of the instructions, there is no place to compare.
+    fs::remove_file(e.claude()).unwrap();
+    let again = text(&run_setup_in(&e, e.project.path(), None, "en", "n\n"));
+    assert!(again.contains(".claude.json") && !again.contains("Registered project:"), "{again}");
+}
+
+/// Claude Code keeps its settings in the home folder, next to the instructions.
+#[test]
+fn setup_does_not_call_the_settings_instructions() {
+    let e = Env::new();
+    let store = tandra_core::Store::open(&e.home.path().join("data")).unwrap();
+    store.add_project("home", e.home.path().to_str().unwrap()).unwrap();
+    let out = run_setup_in(&e, e.home.path(), None, "en", "n\n");
+    let out = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<_> = out.lines().filter(|l| l.starts_with("Instructions go to:")).collect();
+    assert!(!lines.is_empty() && lines.iter().all(|l| l.ends_with(".md")), "{out}");
 }

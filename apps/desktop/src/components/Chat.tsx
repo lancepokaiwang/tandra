@@ -294,6 +294,7 @@ export function ChatView(props: {
               key={ask.id}
               ask={ask}
               helper={chat.helpers.find((one) => one.id === ask.helper)}
+              explains={tool === 'claude'}
               onAnswer={(answer) => reply(ask.id, answer)}
             />
           ))}
@@ -319,6 +320,17 @@ export function ChatView(props: {
             <p role="status" className="hint">
               {chat.hint}
             </p>
+          )}
+          {chat.slow !== null && (
+            <div className="slow">
+              <p role="status">{t.slowStart(name)}</p>
+              {chat.slow && (
+                <details>
+                  <summary>{t.slowErrors}</summary>
+                  <pre>{chat.slow}</pre>
+                </details>
+              )}
+            </div>
           )}
           {chat.error !== undefined && (
             <p role="alert" className="error">
@@ -636,16 +648,20 @@ const Changes = ({ text }: { text: string }) => (
   </pre>
 )
 
-function Question(props: { ask: Ask; helper?: Helper; onAnswer: (answer: Answer) => Promise<boolean> }) {
+/** `explains` says that the tool can be told why not. */
+function Question(props: { ask: Ask; helper?: Helper; explains: boolean; onAnswer: (answer: Answer) => Promise<boolean> }) {
   const { ask, helper, onAnswer } = props
   const t = useTexts()
   const [chosen, setChosen] = useState<Record<string, string[]>>({})
   const [own, setOwn] = useState<Record<string, string>>({})
   const [done, setDone] = useState(false)
-  const answer = (choice: Answer['choice'], answers: Answer['answers'] = {}) => {
+  /** What the user writes to a refusal. Missing until they want to. */
+  const [reason, setReason] = useState<string>()
+  const explain = ask.questions.length === 0 && props.explains && ask.choices.includes('deny')
+  const answer = (choice: Answer['choice'], answers: Answer['answers'] = {}, reason?: string) => {
     setDone(true)
     // If it did not arrive, the user can try again.
-    onAnswer({ choice, answers }).then((arrived) => arrived || setDone(false))
+    onAnswer({ choice, answers, ...(reason && { reason }) }).then((arrived) => arrived || setDone(false))
   }
   const answers = Object.fromEntries(
     ask.questions.map(({ id }) => {
@@ -738,7 +754,31 @@ function Question(props: { ask: Ask; helper?: Helper; onAnswer: (answer: Answer)
             </button>
           ))
         )}
+        {explain && (
+          <button disabled={done} aria-expanded={reason !== undefined} onClick={() => setReason(reason === undefined ? '' : undefined)}>
+            {t.denyAndSay}
+          </button>
+        )}
       </footer>
+      {explain && reason !== undefined && (
+        <form
+          className="why-not"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (reason.trim() && !done) answer('deny', {}, reason.trim())
+          }}
+        >
+          <input
+            autoFocus
+            autoComplete="off"
+            aria-label={t.denyReason}
+            placeholder={t.denyReason}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+          />
+          <button disabled={done || !reason.trim()}>{t.denySend}</button>
+        </form>
+      )}
     </div>
   )
 }

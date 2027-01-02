@@ -11,9 +11,13 @@ const FAILED_CLAIMS = 3
 const LOST = { code: 'dispatch_lost', detail: 'this chat no longer runs its dispatch' }
 const STOPPED = { code: 'dispatch_stopped', detail: 'the dispatch was stopped' }
 
+/** The window has better words for these than the backend. */
+const TRANSLATED: unknown[] = ['not_installed']
+
 /** Errors of the backend have a code and a detail, those of a tool are text. */
 function errorText(error: unknown): string {
   if (typeof error === 'object' && error !== null) {
+    if ('code' in error && TRANSLATED.includes(error.code)) return String(error.code)
     if ('detail' in error && error.detail) return String(error.detail)
     if ('message' in error && error.message) return String(error.message)
     if ('code' in error) return String(error.code)

@@ -53,7 +53,7 @@ import { BROWSE_WIDTH, PREVIEW_MIN, type ChangeSettings, nameIn, useSettings, wi
 import { Changes } from './Changes'
 import type { Restart } from './Chat'
 import { CloudDialog } from './Cloud'
-import { Conversations, DeleteDialog, type Doomed } from './Conversations'
+import { type ChatFilter, Conversations, DeleteDialog, NO_FILTER, type Doomed } from './Conversations'
 import { AutoDispatchSwitch, type DispatchAct, isActive, isUnstarted } from './Dispatch'
 import { RenameChatDialog } from './Dialogs'
 import { Editor } from './Editor'
@@ -70,6 +70,10 @@ import { type CloudRequest, Terminals } from './Terminals'
 const WORK_MIN = 215
 const TERMINALS_MIN = 120
 const SPLITTER = 8
+/** Reading the changes can take half a second of several programs, so it is not done all the time. */
+const CHANGES_MS = 2_000
+/** While they are not on the screen, only their number is. */
+const CHANGES_BEHIND_MS = 5_000
 /** A chat without a tab ends so long after its last word. */
 const BEHIND_MS = 10_000
 
@@ -92,6 +96,8 @@ export type Target =
   | { remind: Schedule; behind: boolean }
   | { open: { tool: Subscription; id: string } }
   | { begin: { tool: Subscription; message?: string; behind?: boolean } }
+  /** A schedule that begins a conversation of its own. */
+  | { start: Schedule; behind: boolean }
 
 /** What the user can see of a project. */
 export type Visible = { chats: string[]; tasks: number[]; terminal: Program | null }
@@ -202,6 +208,7 @@ export function ProjectView(props: {
     if (settings.selfSchedule) chats.grantPlans()
   }, [chats, settings.selfSchedule])
   const working = useSyncExternalStore(chats.subscribe, chats.working)
+  const turnsEnded = useSyncExternalStore(chats.subscribe, chats.turnsEnded)
   const [running, setRunning] = useState(0)
   /** Conversations that go on in a terminal: the tool and the id. */
   const [inTerminals, setInTerminals] = useState<string[]>([])
@@ -501,6 +508,7 @@ export function ProjectView(props: {
   const [gone, setGone] = useState<string[]>([])
   /** The groups of conversations that the user looks into. All others are folded away. */
   const [unfolded, setUnfolded] = useState<string[]>([])
+  const [filter, setFilter] = useState<ChatFilter>(NO_FILTER)
   const [height, setHeight] = useState(300)
   /** The refresh icon turns once for each click. */
   const [turns, setTurns] = useState(0)
@@ -508,7 +516,12 @@ export function ProjectView(props: {
   /** Files are not read while the folder is missing. */
   const files = useRef(refresh)
   if (exists) files.current = refresh
-  const status = useLoaded(`${project.id}`, files.current, () => readChanges(project.id))
+  const looking = (tab === 'changes' && browse) || shown?.type === 'change'
+  const [seen] = useRefresh(active && exists, looking ? CHANGES_MS : CHANGES_BEHIND_MS)
+  const [asked, setAsked] = useState(0)
+  /** Counts what makes new changes likely. */
+  const hurry = asked + turnsEnded
+  const status = useLoaded(`${project.id}`, seen, () => readChanges(project.id), hurry, !exists)
   const git = status.value
   const root = git?.find((repo) => repo.path === '')
   const changes = git?.flatMap((repo) => repo.changes) ?? []
@@ -550,6 +563,23 @@ export function ProjectView(props: {
     } catch (error) {
       onError(error)
     }
+  }
+  /** The last chat of each schedule. */
+  const started = useRef(new Map<string, string>())
+  const startSchedule = async (one: Schedule, behind: boolean) => {
+    const last = chats.state(started.current.get(one.id) ?? '')
+    const skip = (why: string) => {
+      latest.current.schedules.miss(one.id)
+      latest.current.onMissed(one, why)
+    }
+    // Two of them would do the same work in the same files. The user may want that.
+    if (behind && last && goesOn(last)) return skip(t.scheduleStillRuns(one.title))
+    const key = newChat(one.tool, one.prompt, behind)
+    started.current.set(one.id, key)
+    const failed = await chats.began(key)
+    if (!failed || !behind) return
+    const { error } = failed
+    skip(t.scheduleNotStarted(one.title, error === undefined ? '' : typeof error === 'string' ? error : describeError(error, t)))
   }
   /** Goes on with the conversation, in the back if nobody looks at it. */
   const remind = async (one: Schedule, behind: boolean) => {
@@ -641,6 +671,10 @@ export function ProjectView(props: {
     }
     if ('begin' in target) {
       newChat(target.begin.tool, target.begin.message, target.begin.behind)
+      return
+    }
+    if ('start' in target) {
+      startSchedule(target.start, target.behind)
       return
     }
     if ('remind' in target) {
@@ -898,6 +932,7 @@ export function ProjectView(props: {
               title={t.refresh}
               onClick={() => {
                 refreshNow()
+                setAsked((n) => n + 1)
                 props.pulls.ask(project.id)
                 setTurns(turns + 1)
               }}
@@ -925,7 +960,7 @@ export function ProjectView(props: {
                 selected={shown?.type === 'change' ? shown.change.path : undefined}
                 onOpen={(change) => show({ type: 'change', change })}
                 visible={tab === 'changes' && exists}
-                refresh={refresh}
+                refresh={seen + hurry}
                 commit={shown?.type === 'commit' ? shown : undefined}
                 onCommit={(repo, commit) => show({ type: 'commit', repo, hash: commit.hash, title: titleOfCommit(commit) })}
               />
@@ -934,7 +969,7 @@ export function ProjectView(props: {
           {!exists && (tab === 'files' || tab === 'changes') && <p className="hint">{t.missingFolder}</p>}
           <div className="scroll" hidden={tab !== 'tasks'}>
             <Broken>
-              <AutoDispatchSwitch project={project} onChange={switchDispatch} />
+              <AutoDispatchSwitch project={project} saving={saving} onChange={switchDispatch} />
               <Tasks
                 projectId={project.id}
                 refresh={refresh}
@@ -967,6 +1002,8 @@ export function ProjectView(props: {
               <Broken>
                 <Conversations
                   gone={gone}
+                  filter={filter}
+                  onFilter={(change) => setFilter((old) => ({ ...old, ...change }))}
                   unfolded={unfolded}
                   reveal={reveal}
                   onRevealed={(found) => {
@@ -1032,6 +1069,7 @@ export function ProjectView(props: {
           panes={shownIn}
           onChange={setPanes}
           refresh={refresh}
+          changesRefresh={seen + hurry}
           tasks={tasks.value}
           changes={changes}
           runs={runs}

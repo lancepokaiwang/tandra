@@ -421,10 +421,10 @@ export function App() {
     general ? select(general.id) : generalProject().then(enter).catch(setActionError)
   /** Its project works in the back, so the user is not taken away from what they do. */
   const run = (one: Schedule, behind: boolean) => {
-    const { project, tool, prompt } = one
+    const { project } = one
     setVisited((ids) => (ids.includes(project) ? ids : [...ids, project]))
     if (one.chat) setTarget({ project, remind: one, behind })
-    else setTarget({ project, begin: { tool, message: prompt, behind } })
+    else setTarget({ project, start: one, behind })
   }
   /** Nobody may be there to read the line at the top, so it is news, too. */
   const missed = ({ project, title }: Schedule, why: string) => {

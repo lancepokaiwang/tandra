@@ -42,6 +42,8 @@ type Props = {
   panes: Panes
   onChange: (change: (panes: Panes) => Panes) => void
   refresh: number
+  /** The same for the changes, which are read less often. */
+  changesRefresh: number
   tasks: Task[] | undefined
   /** The files with changes, in the order of the list. */
   changes: FileChange[]
@@ -364,12 +366,17 @@ const Content = (props: Props & { at: number; tab: Tab; visible: boolean; onGoal
   // A tab in the back stays as it is, and catches up when it is shown.
   const refresh = useRef(props.refresh)
   if (visible) refresh.current = props.refresh
+  const changesRefresh = useRef(props.changesRefresh)
+  if (visible) changesRefresh.current = props.changesRefresh
   /** The page that leads to it stays open. */
   const openFile = (path: string, preview = true) =>
     props.onChange((p) => {
       const kept = panes.keep(p, p.focus, p.groups[p.focus]!.current)
       return panes.open(kept, { type: 'file', path, preview })
     })
+  /** Next to this page, which then stays in sight. */
+  const openBeside = (path: string) =>
+    props.onChange((p) => panes.openBeside(p, props.tab.key, { type: 'file', path, preview: true }))
   const menu = (e: MouseEvent) => {
     const text = getSelection()?.toString() ?? ''
     const copy: MenuItem = { label: t.copy, icon: 'copy', disabled: !text, run: () => copyText(text) }
@@ -398,10 +405,7 @@ const Content = (props: Props & { at: number; tab: Tab; visible: boolean; onGoal
       quiet={more.quiet}
       from={more.from}
       mode={more.mode}
-      // Next to the chat, which then stays in sight.
-      onOpenFile={(path) =>
-        props.onChange((p) => panes.openBeside(p, props.tab.key, { type: 'file', path, preview: true }))
-      }
+      onOpenFile={openBeside}
       onPassOn={(to) => props.onPassOn(props.tab.key, tool, to)}
       onChoose={(task) => props.onChoose(props.tab.key, task)}
       onUse={() => props.onChange((p) => panes.keep(p, p.focus, props.tab.key))}
@@ -446,7 +450,7 @@ const Content = (props: Props & { at: number; tab: Tab; visible: boolean; onGoal
           <DiffView
             projectId={project.id}
             change={now}
-            refresh={refresh.current}
+            refresh={changesRefresh.current}
             missing={!project.exists}
             onStep={others ? step : undefined}
             onEdit={() => openFile(item.change.path, false)}
@@ -473,6 +477,7 @@ const Content = (props: Props & { at: number; tab: Tab; visible: boolean; onGoal
           onAct={props.onAct}
           chats={props.chatsOfTask(task)}
           onTask={props.onTask}
+          files={{ root: project.path, open: project.exists ? openBeside : undefined }}
         />
       )
       break

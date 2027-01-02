@@ -464,9 +464,9 @@ pub fn chat_answer(app: State<App>, id: u32, ask: String, answer: Answer) -> Res
 }
 
 /// Asks for what a helper has done, which comes with the other events.
-#[tauri::command(async)]
-pub fn chat_look(app: State<App>, id: u32, helper: String) -> Result<()> {
-    Ok(app.chats.look(id, &helper)?)
+#[tauri::command]
+pub async fn chat_look(handle: AppHandle, id: u32, helper: String) -> Result<()> {
+    with_app(handle, move |app| Ok(app.chats.look(id, &helper)?)).await
 }
 
 #[tauri::command(async)]
@@ -503,6 +503,14 @@ pub async fn in_background<T: Send + 'static>(
 ) -> Result<T> {
     let done = tauri::async_runtime::spawn_blocking(work).await;
     done.unwrap_or_else(|e| Err(CommandError { code: "io", detail: e.to_string() }))
+}
+
+/// For what runs git or reads many files, which can take long in a big project.
+async fn with_app<T: Send + 'static>(
+    handle: AppHandle,
+    work: impl FnOnce(&App) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    in_background(move || work(&handle.state::<App>())).await
 }
 
 /// A folder of our own for temporary things.
@@ -710,13 +718,17 @@ fn icon_folder() -> Result<PathBuf> {
     Ok(default_data_dir()?.join("icons"))
 }
 
-#[tauri::command(async)]
-pub fn project_icon(app: State<App>, project_id: i64) -> Result<Option<ProjectIcon>> {
+fn icon_of(app: &App, project_id: i64) -> Result<Option<ProjectIcon>> {
     if let Some(url) = own_icon(&icon_folder()?, project_id) {
         return Ok(Some(ProjectIcon { url, own: true }));
     }
     let found = find_icon(&app.root(project_id)?);
     Ok(found.map(|url| ProjectIcon { url, own: false }))
+}
+
+#[tauri::command]
+pub async fn project_icon(handle: AppHandle, project_id: i64) -> Result<Option<ProjectIcon>> {
+    with_app(handle, move |app| icon_of(app, project_id)).await
 }
 
 /// Without a path, the one of the project itself counts again.
@@ -731,7 +743,7 @@ pub fn set_project_icon(
         Some(path) => keep_icon(&icon_folder()?, project_id, &path)?,
         None => forget_icon(&icon_folder()?, project_id)?,
     }
-    project_icon(app, project_id)
+    icon_of(&app, project_id)
 }
 
 /// Lets an AI draw icons, which uses some of the subscription. A project that
@@ -768,7 +780,7 @@ fn read_me(root: &Path) -> String {
 pub fn keep_drawing(app: State<App>, project_id: i64, svg: String) -> Result<Option<ProjectIcon>> {
     app.root(project_id)?;
     keep_svg(&icon_folder()?, project_id, &svg)?;
-    project_icon(app, project_id)
+    icon_of(&app, project_id)
 }
 
 /// Gives its number.
@@ -864,6 +876,8 @@ pub fn update_task(
     unassign: Option<bool>,
     checklist: Option<Vec<String>>,
     checklist_before: Option<Vec<String>>,
+    parent_id: Option<i64>,
+    after: Option<Vec<i64>>,
 ) -> Result<()> {
     let unassign = unassign.unwrap_or_default();
     let resume = matches!(status, Some(Status::InProgress | Status::Done));
@@ -875,8 +889,9 @@ pub fn update_task(
         unassign,
         checklist,
         checklist_before,
+        parent_id,
+        after,
         resume,
-        ..Default::default()
     };
     app.store()?.update_task(project_id, task_id, patch)?;
     Ok(())
@@ -897,26 +912,29 @@ pub fn project_file(app: State<App>, project_id: i64, path: String) -> Result<Pr
     Ok(preview(&app.root(project_id)?, &path)?)
 }
 
-#[tauri::command(async)]
-pub fn project_changes(app: State<App>, project_id: i64) -> Result<Vec<Repository>> {
-    app.repositories(project_id)
+#[tauri::command]
+pub async fn project_changes(handle: AppHandle, project_id: i64) -> Result<Vec<Repository>> {
+    with_app(handle, move |app| app.repositories(project_id)).await
 }
 
 /// A picture as it was before it was changed.
-#[tauri::command(async)]
-pub fn project_old_picture(
-    app: State<App>,
+#[tauri::command]
+pub async fn project_old_picture(
+    handle: AppHandle,
     project_id: i64,
     repo: String,
     path: String,
 ) -> Result<Option<Preview>> {
-    let (root, path) = app.in_repository(project_id, &repo, &path)?;
-    Ok(old_picture(&root, path)?)
+    with_app(handle, move |app| {
+        let (root, path) = app.in_repository(project_id, &repo, &path)?;
+        Ok(old_picture(&root, path)?)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub fn project_files(app: State<App>, project_id: i64) -> Result<Vec<String>> {
-    Ok(list_files(&app.root(project_id)?)?)
+#[tauri::command]
+pub async fn project_files(handle: AppHandle, project_id: i64) -> Result<Vec<String>> {
+    with_app(handle, move |app| Ok(list_files(&app.root(project_id)?)?)).await
 }
 
 #[tauri::command(async)]
@@ -956,75 +974,87 @@ pub fn project_open_in(
     Ok(open_in(opener, &app.root(project_id)?, &path)?)
 }
 
-#[tauri::command(async)]
-pub fn project_pulls(app: State<App>, project_id: i64) -> Result<Option<Pulls>> {
-    Ok(open_pulls(&app.root(project_id)?)?)
+#[tauri::command]
+pub async fn project_pulls(handle: AppHandle, project_id: i64) -> Result<Option<Pulls>> {
+    with_app(handle, move |app| Ok(open_pulls(&app.root(project_id)?)?)).await
 }
 
-#[tauri::command(async)]
-pub fn project_diff(
-    app: State<App>,
+#[tauri::command]
+pub async fn project_diff(
+    handle: AppHandle,
     project_id: i64,
     repo: String,
     path: String,
     old_path: Option<String>,
 ) -> Result<Diff> {
-    let (root, path) = app.in_repository(project_id, &repo, &path)?;
-    let old_path = match &old_path {
-        Some(old) if !repo.is_empty() => Some(below(&repo, old)?),
-        old => old.as_deref(),
-    };
-    Ok(git_diff(&root, path, old_path)?)
+    with_app(handle, move |app| {
+        let (root, path) = app.in_repository(project_id, &repo, &path)?;
+        let old_path = match &old_path {
+            Some(old) if !repo.is_empty() => Some(below(&repo, old)?),
+            old => old.as_deref(),
+        };
+        Ok(git_diff(&root, path, old_path)?)
+    })
+    .await
 }
 
 /// The commits of a repository in the project, or `None` if they are still those
 /// that `known` stands for.
-#[tauri::command(async)]
-pub fn project_history(
-    app: State<App>,
+#[tauri::command]
+pub async fn project_history(
+    handle: AppHandle,
     project_id: i64,
     repo: String,
     all: bool,
     limit: usize,
     known: Option<String>,
 ) -> Result<Option<CommitLog>> {
-    Ok(git_history(&app.repository(project_id, &repo)?, all, limit, known.as_deref())?)
+    with_app(handle, move |app| {
+        Ok(git_history(&app.repository(project_id, &repo)?, all, limit, known.as_deref())?)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub fn project_commit(
-    app: State<App>,
+#[tauri::command]
+pub async fn project_commit(
+    handle: AppHandle,
     project_id: i64,
     repo: String,
     hash: String,
 ) -> Result<CommitDetails> {
-    Ok(git_commit(&app.repository(project_id, &repo)?, &hash)?)
+    with_app(handle, move |app| Ok(git_commit(&app.repository(project_id, &repo)?, &hash)?)).await
 }
 
 /// Unlike in `project_diff`, the paths start at the repository.
-#[tauri::command(async)]
-pub fn project_commit_diff(
-    app: State<App>,
+#[tauri::command]
+pub async fn project_commit_diff(
+    handle: AppHandle,
     project_id: i64,
     repo: String,
     hash: String,
     path: String,
     old_path: Option<String>,
 ) -> Result<Diff> {
-    let root = app.repository(project_id, &repo)?;
-    Ok(commit_diff(&root, &hash, &path, old_path.as_deref())?)
+    with_app(handle, move |app| {
+        let root = app.repository(project_id, &repo)?;
+        Ok(commit_diff(&root, &hash, &path, old_path.as_deref())?)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub fn project_commit_picture(
-    app: State<App>,
+#[tauri::command]
+pub async fn project_commit_picture(
+    handle: AppHandle,
     project_id: i64,
     repo: String,
     hash: String,
     path: String,
     before: bool,
 ) -> Result<Option<Preview>> {
-    Ok(commit_picture(&app.repository(project_id, &repo)?, &hash, &path, before)?)
+    with_app(handle, move |app| {
+        Ok(commit_picture(&app.repository(project_id, &repo)?, &hash, &path, before)?)
+    })
+    .await
 }
 
 #[tauri::command(async)]

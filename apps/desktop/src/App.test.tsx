@@ -413,7 +413,7 @@ test('the refresh button reads files and changes at once', async () => {
   expect(calls.filter(([c]) => c === 'project_dir').length).toBe(dirs + 1)
 })
 
-test('changes are read every second, and less often without the focus', async () => {
+test('changes are read every five seconds, less often without the focus, and never while hidden', async () => {
   const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
   // Only the interval, because React needs the other timers.
@@ -433,11 +433,11 @@ test('changes are read every second, and less often without the focus', async ()
     render(<App />)
     await openProject('one')
     await screen.findByText('only-in-1.md')
-    expect(await readsIn(3)).toBe(3)
+    expect(await readsIn(15)).toBe(3)
     focus.mockReturnValue(false)
-    expect(await readsIn(6)).toBe(2)
+    expect(await readsIn(30)).toBe(2)
     hidden.mockReturnValue(true)
-    expect(await readsIn(6)).toBe(0)
+    expect(await readsIn(30)).toBe(0)
   } finally {
     vi.useRealTimers()
     focus.mockRestore()
@@ -2849,7 +2849,7 @@ test('a chat that cannot be opened fails the run once', async () => {
   render(<App />)
   await round()
   await round()
-  expect(reports().filter((said) => said !== 'working')).toEqual(['failed: codex is not installed'])
+  expect(reports().filter((said) => said !== 'working')).toEqual(['failed: not_installed'])
 })
 
 test('a run in a project that was added outside of the window loads the list and starts', async () => {

@@ -188,7 +188,7 @@ export function DispatchView(props: {
   )
 }
 
-export function AutoDispatchSwitch(props: { project: Project; onChange: (on: boolean) => void }) {
+export function AutoDispatchSwitch(props: { project: Project; saving: boolean; onChange: (on: boolean) => void }) {
   const t = useTexts()
   const id = useId()
   return (
@@ -202,6 +202,8 @@ export function AutoDispatchSwitch(props: { project: Project; onChange: (on: boo
         className="switch"
         type="checkbox"
         aria-describedby={`${id}hint`}
+        // A button that is really off would lose the focus.
+        aria-disabled={props.saving}
         checked={props.project.auto_dispatch}
         onChange={(e) => props.onChange(e.target.checked)}
       />

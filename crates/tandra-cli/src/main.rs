@@ -9,7 +9,7 @@ use tandra_cli::servers::Places;
 use tandra_cli::setup::{
     SetupError, apply, describe, digest, plan_missing, plan_setup, preview, reformats,
 };
-use tandra_core::{Context, Error, Project, Status, Store, Task, TaskPatch};
+use tandra_core::{Context, Error, Project, Status, Store, Task, TaskDetails, TaskPatch};
 
 #[derive(Parser)]
 #[command(name = "tandra", version)]
@@ -57,6 +57,9 @@ enum TaskCommand {
         all: bool,
     },
     Update(UpdateArgs),
+    Show {
+        id: i64,
+    },
 }
 
 #[derive(Args)]
@@ -121,6 +124,9 @@ fn localized_command(lang: Lang) -> clap::Command {
                 })
                 .mut_subcommand("list", |c| {
                     c.about(h(Msg::HelpTaskList)).mut_arg("all", |a| a.help(h(Msg::HelpTaskAll)))
+                })
+                .mut_subcommand("show", |c| {
+                    c.about(h(Msg::HelpTaskShow)).mut_arg("id", |a| a.help(h(Msg::HelpTaskId)))
                 })
                 .mut_subcommand("update", |c| {
                     c.about(h(Msg::HelpTaskUpdate))
@@ -221,6 +227,10 @@ fn run(command: Command, lang: Lang) -> Result<(), String> {
                 println!("{}", task_line(task, lang));
             }
         }
+        Command::Task(TaskCommand::Show { id }) => {
+            let details = here().and_then(|p| store.task_details(p.id, id)).map_err(failed)?;
+            print_task(&details, lang);
+        }
         Command::Task(TaskCommand::Update(UpdateArgs { id, status, title, desc })) => {
             let patch = TaskPatch { title, description: desc, status, ..Default::default() };
             let task = here().and_then(|p| store.update_task(p.id, id, patch)).map_err(failed)?;
@@ -296,13 +306,14 @@ fn setup(args: &SetupArgs, lang: Lang) -> Result<(), String> {
     }
     let registered =
         open_store(lang).and_then(|store| store.resolve_project(&project.to_string_lossy()));
-    match registered {
-        Ok(_) => {}
+    let registered = match registered {
+        Ok(registered) => Some(registered),
         Err(Error::UnknownProject(_)) => {
             eprintln!("{}", t(lang, Msg::SetupUnregistered(&project)));
+            None
         }
         Err(e) => return Err(t(lang, Msg::Failed(&e))),
-    }
+    };
     let failed = |e| t(lang, Msg::SetupFailed(&e));
     let changes = plan_setup(&home, project.as_path(), &server).map_err(failed)?;
     if changes.is_empty() {
@@ -315,6 +326,23 @@ fn setup(args: &SetupArgs, lang: Lang) -> Result<(), String> {
         if reformats(c) {
             println!("{}\n", t(lang, Msg::SetupReformat));
         }
+    }
+    // The records may be of a folder above, but the instructions go into this one.
+    let instructions: Vec<_> = changes
+        .iter()
+        .filter(|c| c.path.parent() == Some(project.as_path()))
+        // In the home folder, settings are next to them.
+        .filter(|c| c.path.extension().is_some_and(|e| e == "md"))
+        .collect();
+    if let Some(registered) = registered.filter(|_| !instructions.is_empty()) {
+        println!("{}", t(lang, Msg::SetupProject(&registered.path)));
+        for c in &instructions {
+            println!("{}", t(lang, Msg::SetupInstructions(&c.path)));
+        }
+        if args.project.is_none() && are_different(Path::new(&registered.path), &project) {
+            println!("{}", t(lang, Msg::SetupOtherFolder));
+        }
+        println!();
     }
     print!("{}", t(lang, Msg::SetupConfirm));
     let mut answer = String::new();
@@ -329,6 +357,11 @@ fn setup(args: &SetupArgs, lang: Lang) -> Result<(), String> {
     apply(&changes).map_err(failed)?;
     println!("{}", t(lang, Msg::SetupDone));
     Ok(())
+}
+
+/// Only if that is certain: one folder can be spelled in many ways.
+fn are_different(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a != b)
 }
 
 /// Makes a path absolute and removes `..`, which `std::path::absolute` keeps
@@ -348,7 +381,79 @@ fn absolute(path: &Path) -> Result<PathBuf, Error> {
 fn task_line(task: &Task, lang: Lang) -> String {
     let status = t(lang, Msg::StatusName(task.status));
     let assignee = task.assignee.map(|a| format!("  @{}", a.as_str())).unwrap_or_default();
-    format!("#{} [{status}] {}{assignee}", task.id, task.title)
+    let paused = match task.paused {
+        Some(_) => format!(" [{}]", t(lang, Msg::PausedMark { by_user: task.paused_by_user })),
+        None => String::new(),
+    };
+    format!("#{} [{status}]{paused} {}{assignee}", task.id, visible(&task.title, false))
+}
+
+/// Writes control characters and marks of the direction out, so that a text
+/// cannot add a line to a list or change how the terminal shows it. With `lines`, line breaks and tabs stay.
+fn visible(text: &str, lines: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let hidden = c.is_control()
+            || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if hidden && !(lines && matches!(c, '\n' | '\t')) {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The latest handoff and progress are enough here: the window has them all.
+fn print_task(d: &TaskDetails, lang: Lang) {
+    let task = &d.task;
+    let heading = |msg| println!("\n{}", t(lang, msg));
+    let nothing = || println!("  {}", t(lang, Msg::Nothing));
+    let text = |text: &str| println!("  {}", indent_by(text, 2));
+    println!("{}", task_line(task, lang));
+    if let Some(reason) = &task.paused {
+        heading(Msg::HeadingPaused);
+        text(reason);
+    }
+    heading(Msg::HeadingDescription);
+    if task.description.trim().is_empty() {
+        nothing()
+    } else {
+        text(&task.description)
+    }
+    let items = &task.checklist;
+    let done = items.iter().filter(|item| item.done).count();
+    heading(Msg::HeadingChecklist { done, all: items.len() });
+    if items.is_empty() {
+        nothing();
+    }
+    for item in items {
+        println!("  [{}] {}", if item.done { 'x' } else { ' ' }, visible(&item.text, false));
+    }
+    let part = |msg: Msg| println!("    {}", indent(&t(lang, msg)));
+    heading(Msg::HeadingHandoff);
+    let handoff = d.handoffs.first();
+    if let Some(h) = handoff {
+        let to = h.to.map(|a| format!(" -> {}", a.as_str())).unwrap_or_default();
+        println!("  handoff:{}  {}{to}  {}", h.id, h.from.as_str(), h.at);
+        part(Msg::HandoffDone(&h.done));
+        part(Msg::HandoffNext(&h.next));
+    } else {
+        nothing();
+    }
+    heading(Msg::HeadingProgress);
+    if let Some(p) = d.progress.first() {
+        let old = handoff.is_some_and(|h| h.at >= p.at);
+        let old = if old { format!("  {}", t(lang, Msg::ProgressOld)) } else { String::new() };
+        println!("  progress:{}  {}  {}{old}", p.id, p.from.as_str(), p.at);
+        part(Msg::HandoffDone(&p.done));
+        part(Msg::HandoffNext(&p.next));
+        if !p.files.is_empty() {
+            part(Msg::ProgressFiles(&p.files.join(", ")));
+        }
+    } else {
+        nothing();
+    }
 }
 
 fn print_context(c: &Context, lang: Lang) {
@@ -384,5 +489,11 @@ fn print_context(c: &Context, lang: Lang) {
 
 /// Keeps the later lines of multi-line text under the first one.
 fn indent(text: &str) -> String {
-    text.trim_end().replace('\n', "\n    ")
+    indent_by(text, 4)
+}
+
+fn indent_by(text: &str, spaces: usize) -> String {
+    visible(&text.replace("\r\n", "\n"), true)
+        .trim_end()
+        .replace('\n', &format!("\n{}", " ".repeat(spaces)))
 }
